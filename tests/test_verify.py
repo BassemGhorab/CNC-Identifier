@@ -24,7 +24,7 @@ from OCP.TopoDS import TopoDS  # noqa: E402
 
 from cncid import contracts as c  # noqa: E402
 from cncid import verify  # noqa: E402
-from cncid.verify import milling, surface  # noqa: E402
+from cncid.verify import milling, openings, simulate, surface  # noqa: E402
 
 B0 = {"B": 0, "C": 0}
 
@@ -673,6 +673,64 @@ def test_boring_bar_hits_the_shoulder():
     v = verify.run(part, feats, retool(rec, 1, shank_dia=15.5))
     assert "boring_bar_in_material" in kinds(v) and not v["safe"]
     assert "boring_bar_in_material" in kinds(verify.run(part, feats, retool(rec, 1, stickout=20)))
+
+
+def milled_bore(mill, first=(0, 0), tool=None):
+    """A blind 30 mm bore opened with an end mill, then its chamfer turned by a bar that goes in at a rapid."""
+    part = as_part("blind", cad.clean(cad.turned([(0, -12), (15, -12), (15, 0, "c", 1), (25, 0), (25, -30), (0, -30)])))
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+    k = 0.4 * (1 - math.sqrt(.5))
+    bar = {"kind": "turn_id", "tip": [1, -1], "nose_r": 0.4, "insert_angle": 55, "lead_angle": 93, "edge_len": 7, "min_bore": 22, "shank_dia": 16, "stickout": 40}
+    chamfer = [rapid(13, 0, 5), rapid(14.5, 0, 5), rapid(14.5, 0, -8), rapid(14.5, 0, 5), rapid(17 + k, 0, 5), rapid(17 + k, 0, 1.2), line(17 + k, 0, 1 - k),
+               line(14.8 + k, 0, -1.2 - k), line(13, 0, -1.2 - k), rapid(13, 0, 5)]
+    rec = program({"form": "round_bar", "dia": 50, "z": [0, -30]}, {1: c.frames.IDENTITY},
+                  {1: {"kind": "end_mill", "dia": 16, "corner_r": 0, "flute_len": 32, **(tool or {})}, 2: bar}, [
+        (1, 1, 1, "mill", "bore_mill", ["F1"], mill), (2, 1, 2, "turn", "id_finish", ["F1"], chamfer)])
+    return verify.run(part, feats, rec)
+
+
+def circles(r, x=0, y=0, depth=12.0, full=True):
+    out = [rapid(x + r, y, 20), rapid(x + r, y, 1), arc((x + r, y, -depth / 2), (x, y, 1), True), arc((x + r, y, -depth), (x, y, 0), True)]
+    out += [arc((x - r, y, -depth), (x, y, -depth), True)] + ([arc((x + r, y, -depth), (x, y, -depth), True)] if full else [])
+    return out + [line(x, y, -depth), rapid(x, y, 20)]
+
+
+def test_a_bar_in_a_milled_bore():
+    v = milled_bore(circles(7))
+    assert v["passed"], v
+    hits = lambda v: kinds(v) & {"rapid_in_material", "boring_bar_in_material", "bore_too_small"}
+    assert "rapid_in_material" in hits(milled_bore(circles(6)))                     # 1 mm too small all round
+    assert "rapid_in_material" in hits(milled_bore(circles(7, x=2)))                # right size, wrong place
+    assert "rapid_in_material" in hits(milled_bore(circles(7, depth=7)))            # not deep enough for the bar
+    half = [rapid(7, 0, 20), rapid(7, 0, 1), line(7, 0, -12), arc((-7, 0, -12), (0, 0, -12), True), line(0, 0, -12), rapid(0, 0, 20)]
+    assert "rapid_in_material" in hits(milled_bore(half))                           # only half way round
+    slot = [m for y in (-7, 0, 7) for m in (rapid(-40, y, 20), rapid(-40, y, -12), line(40, y, -12), rapid(40, y, 20))]
+    assert "bore_too_small" not in hits(milled_bore(slot))                          # 30 wide and right across: the circle of 15 is open
+    narrow = [m for y in (0,) for m in (rapid(-40, y, 20), rapid(-40, y, -12), line(40, y, -12), rapid(40, y, 20))]
+    assert {"rapid_in_material", "bore_too_small"} <= hits(milled_bore(narrow))
+
+
+def test_what_milling_opens_in_the_turning_section():
+    def radius(moves, tool, z, plane=B0, setup=c.frames.IDENTITY):
+        rec = program({"form": "round_bar", "dia": 50, "z": [0, -30]}, {1: setup}, {1: tool}, [(1, 1, 1, "mill", "bore_mill", ["F1"], moves, plane)])
+        sim = simulate.Simulation(rec)
+        got = openings.opened(sim.sweeps, sim.frames, sim.stock, sim.stock.section)
+        cut = got.intersection(shapely.LineString([(0, z), (99, z)]))
+        return cut.bounds[2] if not cut.is_empty else 0.0
+    flat = {"kind": "end_mill", "dia": 16, "corner_r": 0, "flute_len": 32}
+    bull, cone = {"kind": "bull_mill", "dia": 16, "corner_r": 2, "flute_len": 32}, {"kind": "chamfer_mill", "dia": 16, "point_angle": 90, "tip_dia": 0, "flute_len": 8}
+    assert radius(circles(7), flat, -11.9) == pytest.approx(15, abs=0.01)
+    assert radius(circles(7), flat, -12.1) == 0
+    assert 13.8 < radius(circles(7), bull, -11.7) <= 7 + 6 + math.sqrt(4 - 1.7 ** 2)            # inside the rounded foot, never beyond
+    ring = [rapid(3, 0, 20), rapid(3, 0, 1), line(3, 0, -12), *circles(3)[-4:-2], rapid(3, 0, 20)]
+    assert 6.4 < radius(ring, cone, -8.0) <= 7.0                    # 3 + 4: the cone 4 above its tip
+    assert radius(ring, cone, -10.0) == 0                           # 2 above the tip it leaves a core
+    assert radius([*circles(9)[:-2], rapid(9, 0, 20)], flat, -11) == 0                                                   # a core is left standing
+    face = [m for y in (-24, -10, 4, 18) for m in (rapid(-60, y, 20), rapid(-60, y, -2), line(60, y, -2), rapid(60, y, 20))]
+    assert radius(face, flat, -1) >= 25 and radius(face, flat, -2.1) == 0
+    assert radius(circles(7), flat, -28, setup=c.frames.flip(30)) == pytest.approx(15, abs=0.01)
+    assert radius([rapid(0, 0, 40), rapid(0, 0, 26), line(0, 0, -26), rapid(0, 0, 40)], flat, -15, plane={"B": 90, "C": 0}) == 0
+    assert radius([rapid(9, 0, 20), rapid(9, 0, 1), line(9, 0, -12), rapid(9, 0, 20)], flat, -5) == 0
 
 
 def test_sharp_pocket_corner_is_named():

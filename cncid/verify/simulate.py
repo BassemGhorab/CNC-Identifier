@@ -9,7 +9,7 @@ from shapely import affinity
 from shapely.geometry import MultiPoint, Polygon
 
 from ..contracts import frames
-from . import milling, turning
+from . import milling, openings, turning
 
 TOUCH = 0.02                # mm of overlap that counts as a collision
 RADIUS_ERROR = 0.01         # mm between the start and the end radius of an arc
@@ -92,7 +92,8 @@ class Simulation:
         self.sweeps, self.frames, self.warnings, self.collisions = [], [], [], []
         self.unchecked = []                             # what could not be judged: the toolpath is then not safe
         self.turned, self.shots = [], [(-1, self.stock.section)]            # insert sweeps; material section after each op
-        self.section = self.stock.section
+        self.section = self.stock.section               # what stands somewhere round the axis, after every tool so far
+        self.lathe, self.opened = self.stock.section, 0  # the same without what milling opened; milling moves looked at for that
         self.ops, self.op_of, self.queries = [], {}, []
         self.setups, self.tools = {}, {}
         self.cleared, self.waiting = Cleared(self.stock), 0
@@ -113,7 +114,7 @@ class Simulation:
                 self.op_of[i] = op
                 self._move(i, r)
         self._resolve()
-        self.final = turning.clean(self.section)
+        self.final = turning.clean(self.lathe)
 
     # -- operations -------------------------------------------------------------------------------------------------
 
@@ -141,6 +142,9 @@ class Simulation:
             raise Unsupported(f"operation {op['n']}: a drill in turning must stand on the part axis")
         if self.insert and self.insert.inside and not self.insert.bars:
             self._cannot(f"T{t['t']} has no shank_dia, stickout or min_bore: its boring bar is not checked")
+        if self.insert and self.opened < len(self.sweeps):
+            self.section = self.section.difference(openings.opened(self.sweeps, self.frames, self.stock, self.section))
+            self.opened = len(self.sweeps)
         if self.cutter:
             if not self.cutter.cuts:
                 self.warnings.append(f"operation {op['n']}: the thread itself is not in the .stp and is not checked")
@@ -220,7 +224,7 @@ class Simulation:
             if name:
                 self._overlap(i, name + "_in_material", shapely.union(body, holder))
             else:
-                self.section = self.section.difference(body)
+                self.section, self.lathe = self.section.difference(body), self.lathe.difference(body)
                 self.turned.append((i, body, self.insert, sweep(self.insert.front, way)))
                 self._overlap(i, "beyond_insert", holder)
             for bar in (sweep(g, way) for g in self.insert.bars):
@@ -384,7 +388,8 @@ class Simulation:
         z = [s.a[2], s.b[2]]
         shape = MultiPoint([(rho, h + v) for rho, h in prof for v in z]).convex_hull.buffer(s.cut.round, quad_segs=64)
         sign, t = self.m[2, 2], self.m[2, 3]
-        self.section = self.section.difference(affinity.affine_transform(shape, [1, 0, 0, sign, 0, -t * sign]))
+        shape = affinity.affine_transform(shape, [1, 0, 0, sign, 0, -t * sign])
+        self.section, self.lathe = self.section.difference(shape), self.lathe.difference(shape)
 
     # -- answers ----------------------------------------------------------------------------------------------------
 
