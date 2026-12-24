@@ -378,6 +378,10 @@ class Cut:
             under = solid.intersection(shapely.box(-1e4, z + self.nose + 1e-5, 1e4, z + width - self.nose - 1e-5))
             return max(height(back, z + 1e-5), height(front, z - 1e-5), under.bounds[2] if under.area else -math.inf)
 
+        def fits(p):
+            """Nothing but the path's own surface is cut at p, to 1e-4 sideways: on a steep wall the height alone says little."""
+            return min(depth(p.imag + d) for d in (-1e-4, 0, 1e-4)) - p.real < 2e-3
+
         def walls(path, corner):
             """Without the neighbours and the turn round the last edge, given as the centre of that turn."""
             return [s for s in path if s.tag is own and not (s.turn < 0 and abs(s.c - corner) < 1e-6)]
@@ -416,7 +420,7 @@ class Cut:
         down = above(walls(front, own[-1].b - self.nose - 1j * (width - self.nose)), middle - overlap)
         for path in (up, down):
             # what the other corner of the insert would cut into is left standing
-            stop = next((i for i, s in enumerate(path) for p in (at(s, 0.5), s.b) if depth(p.imag) - p.real > 2e-3), len(path))
+            stop = next((i for i, s in enumerate(path) for p in (at(s, 0.5), s.b) if not fits(p)), len(path))
             if not stop:
                 continue                                    # also when there is no path at all
             self.go(complex(top, path[0].a.imag))

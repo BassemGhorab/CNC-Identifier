@@ -412,6 +412,24 @@ def test_groove_with_broken_rims_is_one_operation(over):
 
 
 @pytest.mark.parametrize("over", [False, True])
+@pytest.mark.parametrize("nose", [1.5, 1.45, 0.4])
+def test_half_round_groove(nose, over):
+    """With a full-radius insert (width = 2 x nose) both corners run on the same path, straight down at the rims."""
+    outer = line((0, 0), (20, 0), (20, -20)) + arc((20, -20), (15, -25), (20, -25), False) + arc((15, -25), (20, -30), (20, -25), False)
+    outer = [{**s, "feature": "F2" if s["kind"] == "arc" else "F1"} for s in outer + line((20, -30), (20, -80), (0, -80))]
+    feats = [{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-20, -30], "parent": "F1"}]
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-20, -30), {**GROOVE, "nose_r": nose})], features=feats)
+    job["features"]["features"][0]["z"] = [0, -80]
+    job = swapped(job, 80.0) if over else job
+    _, left, _ = run(job)
+    if nose > 1:
+        return assert_clean(left, job)
+    # a flat 2.2 wide cannot get to the bottom of R5: 0.13 stays there, and only there
+    gouge, uncut = errors(left, section(job["features"]["turned_profile"]))
+    assert gouge < GOUGE and 0.1 < uncut < 0.15
+
+
+@pytest.mark.parametrize("over", [False, True])
 def test_groove_inside_a_wider_groove(over):
     """Two operations: the wide one goes over the narrow one, which is found afterwards inside it."""
     shape = [("F1", (0, 0), (20, 0)), ("F1", (20, 0), (20, -10)), ("F2", (20, -10), (15, -10)), ("F2", (15, -10), (15, -25)),
