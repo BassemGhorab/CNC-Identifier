@@ -11,7 +11,7 @@ import numpy as np
 import shapely
 
 from ..contracts import frames
-from .common import EPS, SIZES, num, tip
+from .common import EPS, Failures, SIZES, num, tip
 
 RULE = SIZES["milling"]
 AREA = ("step", "slot", "pocket", "keyway", "boss", "flat", "angled_face", "outer_profile", "flat_face")
@@ -72,6 +72,41 @@ def remains(cuts, fs):
             for n, c in cuts]
 
 
+def channel(f, faces):
+    """(width of a cutter, highest z, lowest z) of the slots in an outline that the cutters for an outline do not get into, or None."""
+    if not f.get("contour", {}).get("closed"):
+        return None
+    shape = shapely.Polygon(_trace(f["contour"], f["dir"])[:, :2]).buffer(0)
+    air = shape.buffer(30).difference(shape)
+    missed = lambda d: air.difference(air.buffer(-d / 2 + 0.01).buffer(d / 2))       # noqa: E731
+    width, zs = None, []
+    for spot in getattr(g := missed(RULE["outline_cutter"]), "geoms", [g]):
+        if spot.area > 0.3 * RULE["outline_cutter"] ** 2:       # more than a corner that keeps the cutter's radius
+            fits = next((d for d in (8, 6, 5, 4, 3) if missed(d).intersection(spot).area < 0.3 * d * d), None)
+            if fits:
+                width = min(width or fits, fits)
+                zs += [z for g in faces if g["id"] in f["faces"] for z in (g["box"][0][2], g["box"][1][2])
+                       if spot.buffer(1).contains(shapely.box(*g["box"][0][:2], *g["box"][1][:2]))]
+    return (width + 0.7, max(zs), min(zs)) if zs else None
+
+
+def upright(f, faces):
+    """Is this a smooth wall that stands along the tool? No tool sees it as a surface; it is cut like any other wall."""
+    if f["type"] not in ("freeform_surface", "fillet") or "dir" not in f or len(f.get("info", {}).get("dirs", [])) > 1:
+        return False
+    along = [abs(np.dot(g.get("axis") or g.get("normal") or [0, 0, 0], f["dir"])) if g["surface"] in ("cylinder", "plane") else None
+             for g in faces if g["id"] in f["faces"]]
+    kinds = [g["surface"] for g in faces if g["id"] in f["faces"]]
+    return "cylinder" in kinds and all(a is not None and (a > 0.9999 if k == "cylinder" else a < 1e-4) for k, a in zip(kinds, along))
+
+
+def as_wall(f, faces):
+    boxes = [g["box"] for g in faces if g["id"] in f["faces"]]
+    middle = [(min(b[0][i] for b in boxes) + max(b[1][i] for b in boxes)) / 2 for i in range(3)]
+    return {"id": f["id"], "type": "angled_face", "faces": f["faces"], "normal": [0, 0, 0], "dir": f["dir"], "at": [middle],
+            "info": {"wall": True}}
+
+
 def _trace(contour, direction):
     """Points along a contour, arcs included. Arcs are counter-clockwise as seen by the tool."""
     out, axis = [], -np.asarray(direction, float)
@@ -88,9 +123,10 @@ def _trace(contour, direction):
 
 
 class Live:
-    def __init__(self, part, features, side, margin, tap=False, free=math.inf):
+    def __init__(self, part, features, side, margin, tap=False, free=math.inf, failed=Failures()):
         """margin: how far a cleared area may reach past its edges. free: depth to which setup 1 has cut the outside."""
         self.part, self.side, self.margin, self.tap, self.free = part, side, margin, tap, free
+        self.failed = failed
         self.length, self.fs = side.length, {f["id"]: f for f in features["features"]}
         self.box = np.array([part["envelope"]["min"], part["envelope"]["max"]], float)
         self.round = part["envelope"].get("radius") if part["envelope"]["kind"] == "cylinder" else None
@@ -107,8 +143,14 @@ class Live:
         start = -float(frames.point(self.side.matrix[n], f["at"][0])[2])
         return n, start, start + f.get("depth", 0)
 
+    def front(self, n):
+        return self.side.matrix[n][2][2] > 0
+
     def options(self, f):
-        """Setups in which this feature can be cut, the best one first."""
+        """Setups in which this feature can be cut, the best one first; one that has failed before comes last."""
+        return sorted(self._options(f), key=lambda n: self.failed(None, f["id"], self.front(n)))
+
+    def _options(self, f):
         if not axial(f):
             zs = [self.side.z(p[2]) for i in range(len(f["at"])) for p in self.region(f, i)]
             ok = {1: min(zs) > -self.free - EPS, 2: True}
@@ -187,10 +229,18 @@ class Live:
             return setup, Cut(rank, kind, name, [f["id"]], plane, top, bottom, low, {"dia": num(dia), **more})
 
         flat = "tip" not in f and not f.get("through")          # a drill would leave its cone in the floor
-        def cone(mouth, c):
-            angle = c.get("csink_angle", 90)                    # the cutter, flat at its point, goes on into the hole
-            return mouth - tip(c["csink_dia"] - dia, angle), c["csink_dia"], {"angle": angle, "hole_dia": dia}, max(0, tip(dia - 1.5, angle))
-
+        lost = self.failed(("drill",), f["id"], self.front(n), pilot=None)
+        other = next((m for m in (n, 3 - n) if self.tilt(m, -d) < 1e-6), None)      # the setup that sees the far end
+        if f.get("through") and other and not milled and not t and start == 0 and over == RULE["overcut"] and (
+                depth > RULE["deep_hole"] * dia or lost) and not self.failed(("drill",), f["id"], None, half=True):
+            half, far = depth / 2 + RULE["halves_meet"], at + depth * d
+            back_plane, back_view = self.view(other, -d)
+            back = back_view(far[0])[2]
+            out = [cut("drill", f"{base}_DRILLING", top, mouth - half, dia, point, info={"half": True}),
+                   cut("drill", f"{base}_DRILLING", back, back - half, dia, point, setup=other, view=back_view, plane=back_plane, at=far, d=-d,
+                       info={"half": True, "at": far.round(6).tolist()})]
+            return [*out, *self.rims(f, n, backwards, cut)]
+        milled = milled or lost and dia >= RULE["least_milled"]
         if milled or flat:
             pilot = min(SIZES["turning"]["max_pilot"], math.floor(dia - 2) if dia > 6 else math.floor(num(10 * (dia - 1))) / 10)
             deep = bottom + (tip(pilot) + RULE["leave"]["wall"] if flat else 0)
@@ -201,6 +251,16 @@ class Live:
         if t:
             deep = bottom if f.get("through") else mouth - depth + t[2]
             out.append(cut("tap", f"TAP_{t[0]}".replace(".", "_"), top, deep, t[1], info={"pitch": t[2], "thread_dia": t[1]}))
+        return [*out, *self.rims(f, n, backwards, cut)]
+
+    def rims(self, f, n, backwards, cut):
+        """Counterbore and countersinks of a hole, each from its own side. `cut`: see hole()."""
+        out, dia = [], f["dia"]
+
+        def cone(mouth, c):
+            angle = c.get("csink_angle", 90)                    # the cutter, flat at its point, goes on into the hole
+            return mouth - tip(c["csink_dia"] - dia, angle), c["csink_dia"], {"angle": angle, "hole_dia": dia}, max(0, tip(dia - 1.5, angle))
+
         if f.get("cbore_depth") or f.get("csink_dia"):
             at, d = np.array(f["at"], float), np.array(f["dir"], float)
             own = n if not backwards else 3 - n
@@ -248,6 +308,16 @@ class Live:
                       for r in (self.region(f, i) for i in range(len(at))))
         name = f["type"].upper()
         leave = {**RULE["leave"], **({"floor": 0} if f.get("through") else {})}
+        kinds, m = ("pocket_rough", "pocket_finish"), 3 - n
+        if f.get("through") and self.failed(kinds, f["id"]) and self.tilt(m, -d) < 1e-6 and not self.failed(kinds, f["id"], None, half=True):
+            half, out = depth / 2 + RULE["halves_meet"], []     # too deep for the cutter its corners allow: half from each end
+            back_plane, back_view = self.view(m, -d)
+            back = back_view(at[0] + depth * d)[2]
+            for setup, p, z in ((n, plane, top), (m, back_plane, back)):
+                for kind, more in (("rough", {"leave": leave}), ("finish", {})):
+                    out.append((setup, Cut(POCKET, f"pocket_{kind}", f"{name}_{kind.upper()}", [f["id"]], p, z, z - half,
+                                           z - half - RULE["cutter_clearance"] if p["B"] < 1e-6 else low, {**more, "info": {"half": True}})))
+            return out
         return [(n, Cut(POCKET, "pocket_rough", f"{name}_ROUGH", [f["id"]], plane, top, bottom, low, {"leave": leave})),
                 (n, Cut(POCKET, "pocket_finish", f"{name}_FINISH", [f["id"]], plane, top, bottom, low))]
 
@@ -374,7 +444,9 @@ class Live:
         plane, view = self.view(n, f["dir"])
         corners = self._corners(f)
         seen, out = np.array([view(p) for p in corners]), view(np.array(f["normal"])) - view(np.zeros(3))
-        reach = np.maximum(out[:2] * RULE["wall_room"], 0), np.minimum(out[:2] * RULE["wall_room"], 0)
+        out = out[:2] if np.abs(out).max() > 0.1 else np.array([[1, 1], [-1, -1]])      # a round wall: room on all sides
+        reach = np.maximum(out * RULE["wall_room"], 0), np.minimum(out * RULE["wall_room"], 0)
+        reach = tuple(r.max(0) if r.ndim > 1 and i == 0 else r.min(0) if r.ndim > 1 else r for i, r in enumerate(reach))
         limit = [num(v) for v in (*(seen.min(0)[:2] + reach[1] - self.margin), *(seen.max(0)[:2] + reach[0] + self.margin))]
         top, bottom, more = seen[:, 2].max(), seen[:, 2].min(), {"info": {"limit": limit}}
         low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(n, plane, corners, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])

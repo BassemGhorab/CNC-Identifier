@@ -199,8 +199,10 @@ class Profile:
         self.slope, self.slope_z, self.rise, self.rise_z = 0.0, None, 0.0, None
         self.fillet, self.sharp, self.radii = None, [], []
         end = min(m[2][2] * z + m[2][3] for z in op.get("z_range", (0,)))
-        self.way_in = min((p[0] for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
-                           if m[2][2] * p[1] + m[2][3] >= end - 1e-6), default=None)       # tightest place on the way into a bore
+        way = [(p[0], s.get("feature")) for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
+               if m[2][2] * p[1] + m[2][3] >= end - 1e-6]
+        self.way_in = min((r for r, _ in way), default=None)                # tightest place on the way into a bore, and whose it is
+        self.way_owner = {f for r, f in way if r < self.way_in + 1e-6}
         before = None
         profile = features.get("turned_profile", {}).get("inner" if inner else "outer", [])
         for s in profile[::-1] if turned else profile:
@@ -233,12 +235,27 @@ class Profile:
 
 
 def groove(f, features):
-    """(width at the bottom, depth) of a groove, from the half-section if it is there."""
-    profile = features.get("turned_profile", {})
-    lines = [s for s in profile.get("inner" if f["type"] == "id_groove" else "outer", []) if s.get("feature") == f["id"]]
-    radii = [p[0] for s in lines for p in (s["from"], s["to"])]
-    flats = [abs(s["from"][1] - s["to"][1]) for s in lines if s["kind"] == "line" and abs(s["from"][0] - s["to"][0]) < 1e-6]
-    width = min([x for x in [f.get("width"), *flats] if x], default=None)
+    """(width at the bottom, depth, radius of a round floor or None) of a groove, from the half-section if it is there."""
+    inner = f["type"] == "id_groove"
+    lines = [s for s in features.get("turned_profile", {}).get("inner" if inner else "outer", []) if s.get("feature") == f["id"]]
+    flats, arcs, radii, sign = [], [], [], -1 if inner else 1               # sign * radius = height towards the tool
+    for s in lines:
+        a, b = np.array(s["from"], float), np.array(s["to"], float)
+        radii += [sign * a[0], sign * b[0]]
+        if s["kind"] == "line":
+            flats += [(sign * a[0], abs(a[1] - b[1]))] if abs(a[0] - b[0]) < 1e-6 else []
+            continue
+        m, size = np.array(s["centre"], float), math.dist(a, s["centre"])
+        a0, a1 = (math.atan2(*(p - m)) for p in (a, b))                      # Z towards X, as in _directions
+        turn = 1 if s.get("ccw") else -1
+        w = a0 + turn * ((turn * (a1 - a0)) % math.tau) * np.linspace(0, 1, 181)
+        heights = sign * (m[0] + size * np.sin(w))
+        radii += [heights.min(), heights.max()]
+        if heights[90] < sign * (a[0] + b[0]) / 2 - 1e-6:                    # hollow
+            arcs.append((heights.min(), size))
+    floor = min(radii, default=0)
+    round_floor = min((size for h, size in arcs if h < floor + 1e-3), default=None) if not any(h < floor + 1e-3 and w > 0.5 for h, w in flats) else None
+    width = min([x for x in [f.get("width"), *(w for _, w in flats)] if x], default=None)
     parent = next((p for p in features["features"] if p["id"] == f.get("parent")), {})
-    depth = max(radii) - min(radii) if radii else abs(parent["dia"] - f["dia"]) / 2 if "dia" in parent and "dia" in f else f.get("depth")
-    return width, depth
+    depth = max(radii) - floor if radii else abs(parent["dia"] - f["dia"]) / 2 if "dia" in parent and "dia" in f else f.get("depth")
+    return (2 * round_floor if round_floor else width), depth and round(float(depth), 4), round_floor

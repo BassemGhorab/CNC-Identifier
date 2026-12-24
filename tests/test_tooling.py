@@ -554,6 +554,71 @@ def test_groove_beside_a_shoulder_needs_a_longer_insert():
     assert "shoulder" in select(part, features, plan)["refused"][0]["reason"]
 
 
+def round_groove(radius, quarters=True, op="od_groove"):
+    """A half-round groove in a 50 mm shaft (or bore), drawn as one arc or as two quarters."""
+    sign = 1 if op == "od_groove" else -1
+    a, low, b = [25, -20], [25 - sign * radius, -20 - radius], [25, -20 - 2 * radius]
+    arc = lambda p, q: {"kind": "arc", "from": p, "to": q, "centre": [25, -20 - radius], "ccw": sign < 0, "feature": "F2"}      # noqa: E731
+    part, features, plan = turned([(25, 0), (25, -60)], op="od_groove") if sign > 0 else turned(
+        inner=[(25, 0), (25, -60)], op=op, before=[{"type": "drill", "features": ["F1"], "dia": 40, "top": 0, "bottom": -60}])
+    features["turned_profile"]["outer" if sign > 0 else "inner"] = [arc(a, low), arc(low, b)] if quarters else [arc(a, b)]
+    features["features"].append({"id": "F2", "type": op, "faces": ["f2"]})
+    plan["operations"][-1].update(features=["F2"], z_range=[-20, -20 - 2 * radius])
+    return select(part, features, plan)
+
+
+@pytest.mark.parametrize("quarters", [True, False])
+@pytest.mark.parametrize("radius, width", [(5, 3), (8, 5), (1.5, 1.5)])
+def test_round_groove_gets_a_full_radius_insert(radius, width, quarters):
+    tool = round_groove(radius, quarters)["tools"][0]
+    assert tool["width"] == width and tool["nose_r"] == width / 2 < radius and tool["max_depth"] >= radius
+
+
+def test_round_groove_limits():
+    assert round_groove(2, op="id_groove")["tools"][-1]["nose_r"] <= 1
+    assert "floor of the groove" in round_groove(0.6)["refused"][0]["reason"]
+    assert "deep" in round_groove(12)["refused"][0]["reason"]
+
+
+def test_groove_goes_into_the_finished_bore():
+    """The bar needs 20 mm: the bore has them after id_finish, not before."""
+    part, features, plan = turned(inner=[(10, 0), (10, -30)], op="id_groove", before=[
+        {"type": "drill", "features": ["F1"], "dia": 18, "top": 0, "bottom": -30}, {"type": "id_rough", "mode": "turn", "features": ["F1"], "z_range": [0, -30]},
+        {"type": "id_finish", "mode": "turn", "features": ["F1"], "z_range": [0, -30]}])
+    features["features"].append({"id": "F2", "type": "id_groove", "faces": ["f2"], "dia": 28, "width": 3, "parent": "F1", "z": [-10, -13]})
+    features["features"][0]["dia"] = 20
+    plan["operations"][-1].update(features=["F2"], z_range=[-10, -13])
+    result = select(part, features, plan)
+    assert not result["refused"] and by_op(result)[4][0]["min_bore"] == 20
+    plan["operations"] = [o for o in plan["operations"] if o["type"] != "id_finish"]
+    assert "one of 19 mm" in select(part, features, plan)["refused"][0]["reason"]
+
+
+@pytest.mark.parametrize("bore, deep", [(8.2, 1), (10.5, 2), (14, 2.4)])
+def test_small_bores_get_a_small_grooving_bar(bore, deep):
+    part, features, plan = turned(inner=[(bore / 2, 0), (bore / 2, -20)], op="id_groove", before=[
+        {"type": "drill", "features": ["F1"], "dia": bore, "top": 0, "bottom": -20}])
+    features["features"].append({"id": "F2", "type": "id_groove", "faces": ["f2"], "dia": bore + 2 * deep, "width": 1.6, "parent": "F1", "z": [-10, -11.6]})
+    features["features"][0]["dia"] = bore
+    plan["operations"][-1].update(features=["F2"], z_range=[-10, -11.6])
+    tool = by_op(select(part, features, plan))[2][0]
+    assert tool["min_bore"] <= bore and tool["width"] <= 1.6 and tool["max_depth"] >= deep
+
+
+def test_grooving_bar_keeps_room_to_come_off_the_wall():
+    part, features, plan = turned(inner=[(10, 0), (10, -30)], op="id_groove", before=[{"type": "drill", "features": ["F1"], "dia": 20, "top": 0, "bottom": -30}])
+    features["features"][0]["dia"] = 20
+    features["features"].append({"id": "F2", "type": "id_groove", "faces": ["f2"], "dia": 24, "width": 3, "parent": "F1", "z": [-10, -13]})
+    plan["operations"][-1].update(features=["F2"], z_range=[-10, -13])
+    assert by_op(select(part, features, plan))[2][0]["min_bore"] == 16
+
+
+def test_deep_big_holes_get_long_taper_shank_drills():
+    for depth, standard in ((60, "indexable 3xD"), (121, "DIN 341"), (240, "DIN 1870")):
+        tool = select(*milled({"type": "hole", "dia": 24, "depth": depth}, {"type": "drill", "dia": 24, "bottom": -depth}))["tools"][0]
+        assert tool["info"]["standard"] == standard and tool["info"]["reach"] >= depth + 7
+
+
 def test_boring_bar_goes_into_the_drilled_hole():
     bore = [(21, 0), (21, -16), (17.5, -16), (17.5, -45)]
 

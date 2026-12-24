@@ -65,6 +65,24 @@ class Side:
         return {"id": n, "setup_from_part": self.matrix[n], "holding": {"kind": kind, "z": [self.z(v) for v in z], "note": note}}
 
 
+class Failures:
+    """Operations that a later stage refused or could not make in an earlier round, so that this plan can try something else."""
+
+    def __init__(self, entries=()):
+        self.entries = [(e["type"], set(e["features"]), e.get("front"), e.get("info") or {}) for e in entries]
+
+    def __call__(self, kinds, fid, front=None, **info):
+        """Has an operation of one of these types failed on this feature, from this end of the part?"""
+        return any((kinds is None or t in kinds) and fid in fs and (front is None or seen is None or seen == front)
+                   and all(i.get(k) == v for k, v in info.items()) for t, fs, seen, i in self.entries)
+
+    def repeated(self, plan):
+        """How many operations of a plan have failed before."""
+        front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
+        return sum(any(t == o["type"] and fs & set(o["features"]) and seen == front[o["setup"]] and i.get("half") == o.get("info", {}).get("half")
+                       for t, fs, seen, i in self.entries) for o in plan["operations"])
+
+
 def merged(cuts):
     """Area cuts that differ in nothing but the feature become one."""
     out = {}

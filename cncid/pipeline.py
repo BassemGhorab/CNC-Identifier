@@ -40,18 +40,40 @@ def toolpath(part, features, plan, tools, solid=None):
     return c.check_records(records + body)
 
 
+ROUNDS = 3                                                  # how often the Planner may look for another way
+
+
 def attempt(stp, axis, material, tap):
-    """Every stage in memory, for one orientation."""
+    """Every stage in memory, for one orientation.
+
+    When an operation gets no tool or no toolpath, the Planner is told and plans again another way; the round that loses
+    the least is kept and verified.
+    """
     from . import features as features_stage
     from . import geometry, planning, tooling, verify
     solid = geometry.load(stp, axis=axis)
-    r = {"part": c.check("part", solid.data)}
-    r["features"] = c.check("features", features_stage.recognise(solid))
-    r["plan"] = c.check("plan", planning.make_plan(r["part"], r["features"], material=material, tap=tap))
-    r["tools"] = c.check("tools", tooling.select(solid, r["features"], r["plan"]))
-    c.check_chain(r["part"], r["features"], r["plan"], r["tools"])
-    r["cnci"] = toolpath(r["part"], r["features"], r["plan"], r["tools"], solid)
-    r["verify"] = c.check("verify", verify.run(solid, r["features"], r["cnci"]))
+    part = c.check("part", solid.data)
+    feats = c.check("features", features_stage.recognise(solid))
+    avoid, best = [], None
+    for _ in range(ROUNDS):
+        try:
+            plan = c.check("plan", planning.make_plan(part, feats, material=material, tap=tap, avoid=avoid))
+            tools = c.check("tools", tooling.select(solid, feats, plan))
+            c.check_chain(part, feats, plan, tools)
+            records = toolpath(part, feats, plan, tools, solid)
+        except (ValueError, NotImplementedError):
+            if best is None:
+                raise
+            break                                           # no further way; an earlier round stands
+        new = planning.failures(plan, tools, records[0].get("info", {}).get("skipped", []))
+        lost = len(new) + len(plan["not_planned"])
+        if best is None or lost < best[0]:
+            best = lost, {"part": part, "features": feats, "plan": plan, "tools": tools, "cnci": records}
+        if not lost or all(e in avoid for e in new):
+            break
+        avoid = avoid + new
+    r = best[1]
+    r["verify"] = c.check("verify", verify.run(solid, feats, r["cnci"]))
     return r
 
 

@@ -440,8 +440,10 @@ def sleeve(outside, bore, *more):
 @pytest.mark.parametrize("steps", [[(80, 40)], [(70, 30), (90, 15)], [(110, 12), (80, 40)]])
 def test_bores_are_drilled_then_bored(steps, bore):
     plan = planned(*sleeve(steps, bore))
-    assert plan["not_planned"] == [] and len(ops(plan, "drill")) == 1
-    if bore < 14:
+    long = steps[-1][1] + sum(length for _, length in steps[:-1])
+    halves = long > bore * (10 if bore < 14 else 5)
+    assert plan["not_planned"] == [] and [o["setup"] for o in ops(plan, "drill")] == ([1, 2] if halves else [1])
+    if bore < 14 or halves:
         assert ops(plan, "drill")[0]["dia"] == bore and not ops(plan, "id_rough", "id_finish")
     else:
         assert ops(plan, "drill")[0]["dia"] <= min(30, bore - 2) and len(ops(plan, "id_rough", "id_finish")) == 2

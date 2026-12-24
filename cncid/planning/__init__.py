@@ -21,9 +21,9 @@ for the ball below the rounding.
 """
 from .. import contracts as c
 from . import milling, turning
-from .common import EPS, end_of
+from .common import EPS, Failures, end_of
 
-__all__ = ["classify", "make_plan"]
+__all__ = ["classify", "failures", "make_plan"]
 
 
 def _turnable(f, length):
@@ -64,14 +64,26 @@ def _for_milling(features, length):
     return {**features, "features": out}
 
 
-def make_plan(part, features, material="aluminium", tap=False):
+def failures(plan, tools, skipped=()):
+    """What later stages could not do with a plan, for make_plan(avoid=...). `skipped`: info.skipped of the program record.
+
+    Entries of all rounds belong together: pass the old ones along with the new ones."""
+    lost = {r["op"]: r["reason"] for r in [*tools["refused"], *skipped] if "nothing it can remove" not in r["reason"]}
+    front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
+    return [{"type": o["type"], "features": o["features"], "front": front[o["setup"]], "info": o.get("info", {}), "reason": lost[o["id"]]}
+            for o in plan["operations"] if o["id"] in lost]
+
+
+def make_plan(part, features, material="aluminium", tap=False, avoid=()):
+    """avoid: what failed in earlier rounds, from failures(); such operations are replaced by another way if there is one."""
+    failed = Failures(avoid)
     c.check("part", part), c.check("features", features)
     process, reason = classify(part, features)
     if process != "milling" and not features.get("turned_profile", {}).get("outer"):
         process, reason = "milling", "The outside is round, but its half-section is not known, so it is milled instead of turned."
-        body = milling.plan(part, _for_milling(features, -part["envelope"]["min"][2]), tap)
+        body = milling.plan(part, _for_milling(features, -part["envelope"]["min"][2]), tap, failed)
     else:
-        body = (milling if process == "milling" else turning).plan(part, features, tap)
+        body = (milling if process == "milling" else turning).plan(part, features, tap, failed)
     notes = [f"The material is {material}; the .stp file does not say.", *body.pop("notes")]
     tapped = {i for o in body["operations"] if o["type"] == "tap" for i in o["features"]}
     hints = {f["id"]: f"{f['id']} matches {f['thread_hint']}" for f in features["features"] if f.get("thread_hint")}

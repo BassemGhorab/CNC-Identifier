@@ -69,8 +69,9 @@ class Job:
             self._pilot(plan, features)
         if self.type.endswith("groove"):
             sizes = [needs.groove(f, features) for f in self.fs if f["type"].endswith("groove")]
-            self.width = min((w for w, _ in sizes if w), default=None)
-            self.depth = max((d for _, d in sizes if d), default=None)
+            self.width = min((w for w, _, _ in sizes if w), default=None)
+            self.depth = max((d for _, d, _ in sizes if d), default=None)
+            self.round = min((r for _, _, r in sizes if r), default=None)   # a round floor needs a full-radius insert
             if not self.width or not self.depth:
                 self.refuse = "The width or depth of the groove is not known."
             self.stand = op.get("info", {}).get("reach", 0)                 # from a shoulder beside the groove to its floor
@@ -96,6 +97,8 @@ class Job:
         finished = 2 * (self.profile.way_in or min(self.profile.radii, default=0)) or self.first("dia") or 0
         if op["type"] == "id_rough" or not bored:
             self.bore = min(max(ready), finished or 1e9)
+        elif any(o["id"] < op["id"] and o["type"] == "id_finish" and self.profile.way_owner & set(o["features"]) for o in plan["operations"]):
+            self.bore = finished
         else:
             self.bore = max(min(max(ready), finished), finished - 1)        # the roughed bore: 0.5 mm a side is left at most
         if self.bore <= 0:
@@ -224,6 +227,8 @@ class Job:
             return self.type[3:] in info["uses"] and info["shape"] in SHAPES[self.type[3:]]
         if self.type == "chamfer_mill" and info.get("plunge_only"):
             return bool(self.csink)
+        if self.type.endswith("groove") and bool(info.get("round")) != bool(self.round):
+            return False
         return self.material in info.get("for", [self.material])
 
     def failures(self, t):
@@ -260,6 +265,7 @@ class Job:
         width = None if self.type == "cutoff" else self.width
         stand = getattr(self, "stand", 0) if self.depth <= t["max_depth"] else 0
         return [over(t["width"], width, f"is {t['width']:g} mm wide and the groove is {width or 0:g} mm"),
+                over(t["nose_r"], getattr(self, "round", None), f"has a radius of {t['nose_r']:g} mm and the floor of the groove has {getattr(self, 'round', 0) or 0:g} mm"),
                 over(stand, t["max_depth"], f"reaches {t['max_depth']:g} mm and the shoulder beside the groove stands {stand:g} mm above its floor"),
                 over(self.depth, t["max_depth"], f"cuts {t['max_depth']:g} mm deep and {self.depth:g} mm is needed"), *self._bar(t)]
 
@@ -364,9 +370,11 @@ class Job:
         if t["kind"] in ("groove_od", "groove_id", "cutoff"):
             if self.type == "cutoff":
                 return 1 / t["width"]                                       # wastes least material
-            return t["width"] * (0.6 if "DEEP" in t["catalogue"] else 1) * info.get("reach", 1) ** 0.1
+            if self.round:                                                  # well inside the floor radius, so that it can follow it
+                return math.exp(-2 * abs(math.log(t["width"] / (0.6 * self.round)))) * self._room(t)
+            return t["width"] * (0.6 if "DEEP" in t["catalogue"] else 1) * self._room(t)
         if t["kind"].startswith("thread"):
-            return t.get("shank_dia", 1)
+            return self._room(t)
         if t["kind"] in ("drill", "spot_drill"):
             return 1 + 1e-3 / t["flute_len"] if t["kind"] == "drill" else 1 / abs(t["dia"] - (self.dia or 10) - 0.5)
         if t["kind"] == "face_mill":
@@ -389,6 +397,12 @@ class Job:
         stiff /= 1 + 5 * max(0, t["corner_r"] - self.floor)                 # roughing: leave little on a floor radius
         return stiff * (0.05 if snug else 1) * (0.05 if info.get("rare") else 1)
 
+    def _room(self, t):
+        """A thick bar is good, but it must also come off the wall: in a bore of its smallest size it can hardly move."""
+        if "min_bore" not in t:
+            return 1
+        return t["shank_dia"] ** 0.5 * (1 if self.bore >= t["min_bore"] + 1 else 0.1)
+
     def passes(self, t):
         """Side by side passes of a face mill: it overhangs a little when one is enough, else overlaps by a third."""
         return 1 if t["dia"] >= 1.2 * self.width else math.ceil(self.width / (0.67 * t["dia"]))
@@ -404,6 +418,8 @@ class Job:
             text += f", clears the {p.slope:g} degree fall of the profile" if p.slope else ""
             return text + (f"; goes into the {self.bore:g} mm hole and reaches {self.deep:g} mm" if "min_bore" in t else "")
         if kind in ("groove_od", "groove_id"):
+            if self.round:
+                return f"Full-radius insert, {t['width']:g} mm wide, to follow the R{self.round:g} floor {self.depth:g} mm deep"
             same = "as wide as the groove" if abs(t["width"] - self.width) < 1e-3 else f"widest that fits the {self.width:g} mm groove"
             beside = f" and the shoulder {self.stand:g} mm above its floor" if self.stand > self.depth else ""
             return f"Insert {same}, deep enough for {self.depth:g} mm{beside}"
@@ -459,7 +475,7 @@ class Job:
         if self.type.endswith("finish") and t["kind"] in ("turn_od", "turn_id") and self.profile.sharp:
             where = ", ".join(f"Z{z:g}" for z in dict.fromkeys(round(z, 3) for z in self.profile.sharp))
             out.append(f"leaves R{t['nose_r']:g} in the sharp inner corners at {where}")
-        if t["kind"].startswith("groove"):
+        if t["kind"].startswith("groove") and not self.round:
             out.append(f"leaves about R{t['nose_r']:g} in the corners of the groove")
         if t["kind"] == "reamer":
             out.append("reaming needs a hole drilled 0.1 to 0.3 mm smaller")

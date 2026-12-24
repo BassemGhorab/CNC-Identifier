@@ -77,14 +77,38 @@ families:
     fields: [width, max_depth]
     rows: [[1.5, 10], [2, 17], [3, 20], [4, 25], [5, 25]]
 
-  # ---- grooving inside. Min bore, shank and depth [K] type GIV; that each width is sold for each bar is UNVERIFIED
-  - id: "GROOVE_ID_W{width}_B{min_bore}"
+  # Full radius, for round floors: the nose is half the width. [K] KGM gives 9 to 25 mm for widths 3 to 8; the least is taken
+  - id: "GROOVE_OD_W{width}_ROUND"
+    name: "OD_GROOVE_ROUND_W{width}"
+    common: {kind: groove_od, tip: [-1, -1], round: true}
+    fields: [width, nose_r, max_depth]
+    rows: [[1.5, 0.75, 3.5], [2, 1, 3.5], [3, 1.5, 9], [4, 2, 9], [5, 2.5, 9], [6, 3, 9], [8, 4, 9]]
+
+  # ---- grooving inside. Min bore, shank, free length (reach) and depth from [K]
+  # Type SIGE, with the widths printed for each size
+  - id: "GROOVE_ID_W{width}_S{min_bore}"
     name: "ID_GROOVE_W{width}"
     common: {kind: groove_id, tip: [1, -1], nose_r: 0.1}
     fields: [min_bore, shank, reach, max_depth, widths]
     rows:
-      - [12, 16, 20, 2, [1, 1.1, 1.3, 1.5, 1.6, 1.85, 2, 2.15, 2.5, 2.65, 3]]
-      - [20, 16, 64, 2.8, [1.6, 1.85, 2, 2.15, 2.5, 2.65, 3, 4]]
+      - [8, 8, 20, 1.5, [1, 1.2, 1.25, 1.5, 2]]
+      - [10, 10, 25, 2.2, [1, 1.2, 1.25, 1.45, 1.5, 2, 2.5, 3]]
+      - [12, 10, 30, 2.2, [1, 1.2, 1.25, 1.45, 1.5, 2, 2.5, 3]]
+      - [14, 12, 33, 2.5, [1, 1.2, 1.25, 1.4, 1.45, 1.5, 1.7, 1.85, 1.95, 2, 2.5, 3]]
+      - [16, 16, 36, 2.5, [1, 1.2, 1.25, 1.4, 1.45, 1.5, 1.7, 1.85, 1.95, 2, 2.5, 3]]
+      - [20, 20, 40, 4.5, [2, 2.5, 3, 4]]
+  - id: "GROOVE_ID_W{width}_ROUND_S{min_bore}"
+    name: "ID_GROOVE_ROUND_W{width}"
+    common: {kind: groove_id, tip: [1, -1], round: true}
+    fields: [min_bore, shank, reach, max_depth, width, nose_r]
+    rows: [[10, 10, 25, 2.2, 1, 0.5], [10, 10, 25, 2.2, 2, 1], [14, 12, 33, 2.5, 2, 1], [14, 12, 33, 2.5, 3, 1.5], [20, 20, 40, 4.5, 2, 1], [20, 20, 40, 4.5, 3, 1.5]]
+  # Type GIV, longer; that each width is sold for each bar is UNVERIFIED, so are the overhangs (4 x shank)
+  - id: "GROOVE_ID_W{width}_B{min_bore}"
+    name: "ID_GROOVE_W{width}_LONG"
+    common: {kind: groove_id, tip: [1, -1], nose_r: 0.1}
+    fields: [min_bore, shank, reach, max_depth, widths]
+    rows:
+      - [20, 16, 64, 2.8, [1.1, 1.3, 1.6, 1.85, 2, 2.15, 2.5, 2.65, 3, 4]]
       - [25, 20, 80, 4.5, [3, 4, 5]]
 
   # ---- threading, 60 degree partial profile (16ER/IR AG60, 11IR A60). Pitch ranges, nose and min bore UNVERIFIED
@@ -149,6 +173,24 @@ families:
       [[20.5, 21, 243, 145], [21.5, 22, 248, 150], [22.5, 23, 253, 155], [23.5, 23.5, 276, 155], [24, 25, 281, 160],
        [25.5, 26.5, 286, 165], [27, 28, 291, 170], [28.5, 30, 296, 175], [30.5, 31.5, 301, 180], [32, 33.5, 334, 185],
        [34, 35.5, 339, 190], [36, 37.5, 344, 195], [38, 40, 349, 200]]
+  # long and extra long with taper shank [W], only the sizes printed there
+  - id: "DRILL_D{dia}_TAPER_LONG"
+    name: "D{dia}_DRILL_TAPER_LONG"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 341}
+    fields: [dia, l1, flute_len]
+    rows: [[10, 236, 116], [10.5, 245, 125], [11, 245, 125], [11.5, 254, 134], [12, 254, 134], [12.5, 254, 134], [13, 254, 134], [13.5, 262, 142], [14, 262, 142],
+           [14.5, 267, 147], [15, 267, 147], [15.5, 273, 153], [16, 273, 153], [16.5, 279, 159], [17, 279, 159], [17.5, 285, 165], [18, 285, 165], [18.5, 291, 171],
+           [19, 291, 171], [19.5, 297, 177], [20, 297, 177], [21, 304, 184], [22, 312, 191], [23, 319, 198], [24, 327, 206], [25, 327, 206], [26, 335, 214],
+           [27, 372, 222], [28, 372, 222], [29, 380, 230], [30, 380, 230], [32, 389, 239], [35, 406, 257]]
+  - id: "DRILL_D{dia}_TAPER_XL"
+    name: "D{dia}_DRILL_TAPER_XL"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 1870}
+    fields: [dia, l1, flute_len]
+    rows: [[8, 330, 210], [8.5, 330, 210], [9, 345, 220], [9.5, 345, 220], [10, 360, 235], [10.5, 360, 235], [11, 375, 250], [11.5, 375, 250], [12, 395, 260],
+           [12.5, 395, 260], [13, 395, 260], [13.5, 410, 275], [14, 410, 275], [14.5, 425, 275], [15, 425, 275], [15.5, 445, 295], [16, 445, 295], [16.5, 445, 295],
+           [17, 445, 295], [17.5, 465, 310], [18, 465, 310], [18.5, 465, 310], [19, 465, 310], [19.5, 490, 325], [20, 490, 325], [21, 490, 325], [22, 515, 345],
+           [23, 515, 345], [24, 555, 365], [25, 555, 365], [26, 555, 365], [27, 580, 385], [28, 580, 385], [29, 460, 305], [30, 580, 385], [31, 480, 320],
+           [32, 635, 410], [33, 505, 320], [35, 665, 430], [38, 695, 460], [40, 695, 460], [45, 585, 385], [50, 605, 405]]
   # Indexable drills 3 x D [TD]: dc, shank, flange, usable depth, flute length, gauge length. The nearly flat point (175
   # degrees) follows from usable depth - 3 x D. Full millimetres; the list goes on to 54 and has halves up to 26.
   - id: "DRILL_D{dia}_INDEXABLE"

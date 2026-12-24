@@ -8,8 +8,8 @@ import math
 import numpy as np
 
 from ..contracts import schemas
-from .common import EPS, SIZES, Operations, Side, at_least, end_of, num, standard, tip
-from .live import BODY, FACE, Cut, Live, Refuse, axial, is_closed, remains
+from .common import EPS, Failures, SIZES, Operations, Side, at_least, end_of, num, standard, tip
+from .live import BODY, FACE, Cut, Live, Refuse, as_wall, axial, channel, is_closed, remains, upright
 
 RULE = SIZES["milling"]
 UP = {"B": 0, "C": 0}
@@ -28,14 +28,14 @@ def order(f):
 
 
 class Milling:
-    def __init__(self, part, features, tap, swap=False):
+    def __init__(self, part, features, tap, swap=False, failed=Failures()):
         """swap: the other end first than the depth of the features suggests."""
         self.part, self.features, self.tap = part, features, tap
         self.length, self.not_planned, self.notes = -part["envelope"]["min"][2], [], []
         self.fs = []
         for f in features["features"]:
             f = {**f, "dir": _facing(f)} if f["type"] == "flat_face" and "normal" in f else f
-            f = self.rounded_edge(f)
+            f = as_wall(f, part["faces"]) if upright(f, part["faces"]) else self.rounded_edge(f)
             why = self.refusal(f)
             if why:
                 self.refuse(f, why)
@@ -46,7 +46,7 @@ class Milling:
         self.contact, self.sound = 0.0, True                    # what the jaws of setup 2 get hold of
         self.ends = {n: [f["id"] for f in self.fs if end_of(f, self.length) == e] for n, e in ((1, self.side.first), (2, self.side.second))}
         self.cut_to = min(self.length, RULE["max_depth"])       # depth of the outside made in setup 1
-        self.live = Live(part, features, self.side, RULE["face_allowance"] + 1, tap, self.cut_to if self.cut_to < self.length else math.inf)
+        self.live = Live(part, features, self.side, RULE["face_allowance"] + 1, tap, self.cut_to if self.cut_to < self.length else math.inf, failed)
 
     def rounded_edge(self, f):
         """A round wall across the main axis that runs into an end of the part: a cutter from the side would have no room
@@ -168,6 +168,13 @@ class Milling:
             low = min(low, -(self.length - self.cut_to) - rule["overcut"] if rest else 0)
             made = pair(2, "area" if areas[2] and not surfaces[2] else "contour", [*rest, *([] if surfaces[2] else areas[2])], level[2], low, floor=rule["leave"]["floor"] if areas[2] else 0)
             out += [*made, *remains(made, areas[2])]
+        for f in self.fs:
+            found = channel(f, self.part["faces"]) if f["type"] == "outer_profile" and axial(f) else None
+            if found:                                           # slots in the outline, from the end where they are less deep
+                a, b = sorted(-side.z(z) for z in found[1:])
+                n, deep = (1, b) if b <= self.length - a + EPS else (2, self.length - a)
+                out += [(n, replace(c, name=f"SLOT_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": found[0]}}))
+                        for n, c in pair(n, "area", [f], level[n], -deep - rule["overcut"])]
         for n in (1, 2):
             if surfaces[n]:
                 out += self.surface(n, surfaces[n], areas[n], level[n], deepest, n == 1 and not outlines)
@@ -385,10 +392,10 @@ def _without(span, gaps):
     return list(dict.fromkeys(out))
 
 
-def plan(part, features, tap=False):
+def plan(part, features, tap=False, failed=Failures()):
     """The end with the deeper features first, unless that leaves something out or gives setup 2 a much poorer grip."""
-    first, other = (Milling(part, features, tap, swap) for swap in (False, True))
+    first, other = (Milling(part, features, tap, swap, failed) for swap in (False, True))
     a, b = first.plan(), other.plan()
-    lost = len(a["not_planned"]) - len(b["not_planned"])
+    lost = len(a["not_planned"]) + failed.repeated(a) - len(b["not_planned"]) - failed.repeated(b)
     better = lost > 0 or lost == 0 and (other.sound > first.sound or other.sound == first.sound and other.contact > 2 * first.contact)
     return b if better and b["operations"] else a

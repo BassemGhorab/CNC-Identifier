@@ -19,6 +19,8 @@ turning:
   max_overhang: 4       # free length / diameter above which a tailstock is advised
   min_bored: 14         # smaller bores are drilled to size
   max_pilot: 30         # largest drill before boring
+  max_drilled: 40       # ... if they are no wider than this
+  deep_bore: 5          # bores deeper than this many diameters are drilled to size, from both ends
   bore_overrun: 0.5     # through bores are bored this far past the end of the part ...
   bar_overrun: 3        # ... and a boring bar needs this much room behind the end of its cut
   profile_fall: 50      # steepest fall of the profile, in degrees from the axis, that a slim profile insert follows
@@ -50,6 +52,10 @@ milling:
   wall_room: 12         # clearing in front of a wall that is cut with the side of the tool
   into_raw: 11          # an area that ends at the raw stock is cleared up to this far into it: the radius of a 20 mm cutter and a bit
   into_raw_free: 6      # of that, what side_reach covers already; the rest moves the jaws further away
+  deep_hole: 10         # through holes deeper than this many diameters are drilled from both ends
+  halves_meet: 1        # so far past the middle
+  least_milled: 4       # a hole that no drill fits is milled from this diameter on
+  outline_cutter: 10    # smallest cutter that an outline gets on its own; narrower slots in it get a second pass
   foot: 3               # least height of the foot of a steep wall for the end mill; Milling goes higher if its ball stood off there
   leave: {wall: 0.3, floor: 0.1}
 

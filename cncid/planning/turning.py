@@ -6,8 +6,8 @@ Order in a setup: face, rough outside, drill and bore, finish outside, grooves, 
 """
 import math
 
-from .common import EPS, SIZES, Operations, Side, at_least, end_of, num, standard, tip
-from .live import Live, Refuse, axial, is_closed
+from .common import EPS, Failures, SIZES, Operations, Side, at_least, end_of, num, standard, tip
+from .live import Live, Refuse, as_wall, axial, is_closed, upright
 
 RULE = SIZES["turning"]
 MILL = SIZES["milling"]
@@ -58,7 +58,8 @@ def _without(span, taken):
 
 
 class Turning:
-    def __init__(self, part, features, radius, front_first, tap):
+    def __init__(self, part, features, radius, front_first, tap, failed=Failures()):
+        self.failed = failed
         self.length, self.radius = -part["envelope"]["min"][2], radius
         self.side = Side(self.length, front_first)
         self.fs = {f["id"]: f for f in features["features"]}
@@ -68,7 +69,7 @@ class Turning:
         ends = {e: [i for i, f in self.fs.items() if end_of(f, self.length) == e] for e in ("front", "back")}
         self.ends = {1: ends[self.side.first], 2: ends[self.side.second]}
         self._outside()
-        self.live = Live(part, features, self.side, 1.0, tap, -self.cut_end[1])
+        self.live = Live(part, features, self.side, 1.0, tap, -self.cut_end[1], failed)
         self._inside()
         self._live()
         self._hold()
@@ -193,8 +194,13 @@ class Turning:
         owner = next((i for i, _ in near if self._is(i, ("bore",)) and abs(self.fs[i].get("dia", 0) - smallest) < 0.01),
                      next((i for i, _ in near if i), None))
         mill = not through and self._is(owner, ("bore",))       # a bar has no room to face a floor to its centre
-        to_size = through and smallest < RULE["min_bored"]
-        if through:
+        deep_bore = through and smallest <= RULE["max_drilled"] and (self.length > smallest * (RULE["deep_bore"] if smallest >= RULE["min_bored"] else MILL["deep_hole"]) or self.failed(("drill",), owner))
+        to_size = through and (smallest < RULE["min_bored"] or deep_bore)
+        halves = deep_bore and not self.failed(("drill",), owner, None, half=True)
+        if halves:
+            end = self.length / 2 + MILL["halves_meet"]
+            dia, deep = num(smallest), end
+        elif through:
             end = self.length + RULE["bore_overrun"]
             dia = num(smallest) if to_size else min(RULE["max_pilot"], math.floor(smallest - 2))
             deep = end if to_size else end + RULE["bar_overrun"]
@@ -208,8 +214,11 @@ class Turning:
         name = "AXIAL_DRILLING" if to_size else "BORE_DRILLING"
         mouth = [0, 0, self.side.z(self._z(n, 0))]
         if dia:
-            self.bore_jobs[n].append(("drill", name, [owner], {"top": 0.0, "bottom": num(-deep), "dia": dia, "info": {"at": [mouth]}}))
-            self.low[n].append(-deep - tip(dia) - MILL["drill_clearance"])
+            for m in (1, 2) if halves else (n,):
+                info = {"at": [[0, 0, self.side.z(self._z(m, 0))]], **({"half": True} if halves else {})}
+                self.bore_jobs[m].insert(0 if halves else len(self.bore_jobs[m]), (
+                    "drill", name, [owner], {"top": 0.0, "bottom": num(-deep), "dia": dia, "info": info}))
+                self.low[m].append(-deep - tip(dia) - MILL["drill_clearance"])
         sized = {owner} if to_size else set()
         if mill:
             sized = {owner} | ({rounding} if rounding else set())
@@ -249,6 +258,8 @@ class Turning:
             try:
                 if f["id"] in done:
                     continue
+                if upright(f, self.live.part["faces"]):
+                    f = as_wall(f, self.live.part["faces"])
                 if f["type"] == "freeform_surface" and (f.get("dir") or f.get("info", {}).get("dirs")):
                     for n, cut in self.live.surfaces(f, f.get("info", {}).get("dirs") or [f["dir"]]):
                         self.cuts[n].append(cut)
@@ -347,7 +358,8 @@ class Turning:
 
     def quality(self):
         """For choosing the order of the ends: nothing left out, then a sound grip, then a long one if it is not."""
-        lost = len(self.plan()["not_planned"])
+        plan = self.plan()
+        lost = len(plan["not_planned"]) + self.failed.repeated(plan)
         if not self.grip:
             return -lost, False, False, 0
         enough, wide, _, zone, _ = self.grip
@@ -408,10 +420,10 @@ class Turning:
         return notes
 
 
-def plan(part, features, tap=False):
+def plan(part, features, tap=False, failed=Failures()):
     if not features.get("turned_profile", {}).get("outer"):
         raise ValueError(f"{part['id']} is a turned part, but its features have no turned_profile")
     box = part["envelope"]
     radius = box["radius"] if box["kind"] == "cylinder" and "radius" in box else math.hypot(
         *(max(abs(box["min"][i]), abs(box["max"][i])) for i in (0, 1)))
-    return max((Turning(part, features, radius, first, tap) for first in (True, False)), key=Turning.quality).plan()
+    return max((Turning(part, features, radius, first, tap, failed) for first in (True, False)), key=Turning.quality).plan()
