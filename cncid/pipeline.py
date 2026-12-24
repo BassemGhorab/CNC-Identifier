@@ -24,6 +24,10 @@ def toolpath(part, features, plan, tools, solid=None):
             left = [o for o in left if o is not op]
             skipped.append({"op": op["id"], "reason": str(e)})
             continue
+        except Exception as e:                              # a fault of ours: lose this operation, never the whole part
+            left = [o for o in left if o is not op]
+            skipped.append({"op": op["id"], "reason": f"internal fault in {op['type']}: {type(e).__name__}: {e}"})
+            continue
         head = {"rec": "op", "n": op["id"], "name": op["name"], "type": op["type"], "mode": op["mode"], "setup": op["setup"],
                 "features": op["features"], "t": a["t"], "plane": op["plane"], "feed_unit": a["feed_unit"]}
         head.update({k: a[k] for k in ("rpm", "css", "max_rpm") if k in a})

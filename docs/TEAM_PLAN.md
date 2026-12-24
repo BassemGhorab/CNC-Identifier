@@ -94,7 +94,9 @@ One lead and eight specialists. Each owns one folder and its tests, and edits no
 - **Done when** it catches a set of deliberately broken toolpaths, and passes the good ones.
 
 **Exams so far.** Exam 1 (H, 8 parts) and exam 2 (J, 10 parts) were run unseen; exam 3 (K, 12 parts) was opened to the team
-before it was used. All three are development material now. The next exam is written after the code is frozen.
+before it was used. Exam 4 (L, 12 parts) was
+run unseen on frozen code: 6 right, 6 not (4 unfinished, 2 faults in the program), none unsafe. All are development
+material now. Because hand-made parts keep finding new gaps, `tests/random_parts.py` generates them by the hundred.
 
 ## 3. The contracts
 

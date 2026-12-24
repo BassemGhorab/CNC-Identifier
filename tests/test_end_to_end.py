@@ -93,3 +93,11 @@ def test_a_bad_file_gives_a_sentence_not_a_traceback(tmp_path, capsys, name, tex
         (tmp_path / name).write_text(text)
     assert cli.main([str(tmp_path / name), "-o", str(tmp_path / "out")]) == 1
     assert f"{name} could not be processed: " in capsys.readouterr().err
+
+
+def test_a_fault_in_one_operation_does_not_lose_the_part(tmp_path, monkeypatch, capsys):
+    from cncid.toolpath import turning
+    real = turning.make
+    monkeypatch.setattr(turning, "make", lambda op, *a: None.oops if op["type"] == "od_groove" else real(op, *a))
+    assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 2
+    assert "NOT CUT op 4: internal fault in od_groove: AttributeError" in capsys.readouterr().out
