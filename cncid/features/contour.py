@@ -59,11 +59,27 @@ def footprint(wall, m):
         return [Foot(base + lo * t, base + hi * t, wall=wall)]
     if wall.kind == "cylinder" and parallel(wall.axis, m[2]):
         c, mid = m[:2] @ wall.origin, m[:2] @ wall.middle * (1 if wall.outward else -1)
-        start, parts = math.atan2(mid[1], mid[0]) - wall.sweep / 2, 2 if wall.sweep > TURN - 1e-3 else 1
+        start, parts = (-math.pi / 2, 2) if wall.full else (math.atan2(mid[1], mid[0]) - wall.sweep / 2, 1)     # a circle starts at its lowest point
         t = [start + wall.sweep * i / parts for i in range(parts + 1)]
         p = [c + wall.radius * np.array([math.cos(x), math.sin(x)]) for x in t]
         return [Foot(p[i], p[i + 1], c, wall.sweep / parts, wall) for i in range(parts)]
     return []
+
+
+def edge_foot(e, m, wall=None):
+    """[Foot] of a straight or round edge, seen along m[2]; [] for any other."""
+    p = e.points @ m.T[:, :2]
+    if not e.circle:
+        return [Foot(p[0], p[-1], wall=wall)] if len(p) == 2 else []
+    if not parallel(e.circle[1], m[2]):
+        return []
+    c, mid = m[:2] @ e.circle[0], len(p) // 2
+    u, v = p[0] - c, p[1] - c
+    turn = math.copysign(1, u[0] * v[1] - u[1] * v[0])
+    if e.sweep > TURN - 1e-3:
+        low = c - [0, e.circle[2]]
+        return [Foot(low, 2 * c - low, c, math.pi, wall), Foot(2 * c - low, low, c, math.pi, wall)]
+    return [Foot(p[0], p[-1], c, turn * e.sweep, wall)]
 
 
 def chain(feet):
@@ -98,10 +114,11 @@ def ordered(loop):
     return loop[first:] + loop[:first]
 
 
-def extent(loop):
-    """(centre, size, turn) of the bounding box, square to a straight side and turned by at most 45 degrees."""
+def extent(loop, turn=None):
+    """(centre, size, turn) of the bounding box, square to a straight side and turned by at most 45 degrees, or as given."""
     sides = [(math.atan2(*(f.b - f.a)[::-1]) + math.pi / 4) % (math.pi / 2) - math.pi / 4 for f in loop if not f.sweep]
-    turn = min(sides, key=lambda x: (round(abs(x), 6), x), default=0.0)
+    if turn is None:
+        turn = min(sides, key=lambda x: (round(abs(x), 6), x), default=0.0)
     u = np.array([[math.cos(turn), math.sin(turn)], [-math.sin(turn), math.cos(turn)]])
     p = np.vstack([f.points(turn) for f in loop]) @ u.T
     return (p.min(0) + p.max(0)) / 2 @ u, p.max(0) - p.min(0), turn
@@ -123,9 +140,17 @@ def corner_r(loop, closed=True):
     return min((f.radius for f in loop if f.sweep > 0), default=0.0)
 
 
-def rectangle(x0, x1, y0, y1):
-    p = [np.array(q, float) for q in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-    return [Foot(p[i], p[(i + 1) % 4]) for i in range(4)]
+def length(loop):
+    return sum(abs(f.sweep) * f.radius if f.sweep else float(np.linalg.norm(f.b - f.a)) for f in loop)
+
+
+def air_left(f, m):
+    """True when the open side of a wall is on the left of its footprint's direction."""
+    w = f.wall
+    if w.kind == "cylinder":
+        return (f.sweep > 0) != w.outward                # turning left round an inside corner
+    n, t = m[:2] @ w.normal, f.b - f.a
+    return t[0] * n[1] - t[1] * n[0] > 0
 
 
 def records(loop, m, height):
@@ -135,7 +160,7 @@ def records(loop, m, height):
     for f in loop:
         r = {"kind": "arc" if f.sweep else "line", "from": lift(f.a), "to": lift(f.b)}
         if f.sweep:
-            r.update(centre=lift(f.centre), ccw=f.sweep > 0)
+            r.update(centre=lift(f.centre), ccw=bool(f.sweep > 0))
         out.append(r)
     for r, s in zip(out, out[1:]):
         s["from"] = r["to"]                              # shared corners are equal to the last digit

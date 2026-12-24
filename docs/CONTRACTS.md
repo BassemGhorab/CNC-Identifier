@@ -54,6 +54,11 @@ heights along the tool axis in the **PLANE** frame.
 - Stacked holes measure `depth` from the shared outer mouth and carry `parent`.
 - Grouped features: `contour` belongs to `at[0]`; `info.contours` has one per position.
 - Steps and open pockets: `contour` is the open run of walls, with the removed material on its left.
+- `chamfer`, `fillet`: `contour` is the sharp edge as if it were not broken. `width` is taken off the top face, `depth` off
+  the wall, `angle` is measured from the tool axis; `info.material` is the side of the contour that has the material.
+  Outlines, pockets and end faces are sized as if their edges were sharp.
+- A ring groove in a face is a `pocket` with an island; `turned_profile` passes over it.
+- A keyway open at the end has `closed: false`. A channel with several wall runs lists them in `info.runs`.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .graph import TOL, axis_gap, clean, entry, parallel, same
+from .graph import TOL, axis_gap, clean, entry, loops, parallel, same
 
 # Metric coarse tap drills. M14 (12.0) is left out: far more 12.0 holes are plain holes.
 TAP_DRILLS = {2.5: "M3", 3.3: "M4", 4.2: "M5", 5.0: "M6", 6.8: "M8", 8.5: "M10", 10.2: "M12", 14.0: "M16", 17.5: "M20", 21.0: "M24"}
@@ -19,6 +19,8 @@ class Rim:
     kind: str = "open"                  # open, closed, or link (to another coaxial cylinder)
     path: list = field(default_factory=list)    # floors and cones between here and the closed end or the next cylinder
     to: object = None
+    beyond: list = field(default_factory=list)  # faces of the part round an open mouth
+    lip: object = None                          # the rounding of that mouth, a feature of its own
 
 
 @dataclass(eq=False)
@@ -38,69 +40,65 @@ def drill_direction(d):
     return -d if (big > 0) == (abs(d[2]) > 1e-6) else d
 
 
-def _bores(faces):
-    """Internal cylinders on the same axis that together go all the way round. A rounded pocket corner does not."""
-    out, todo = [], [f for f in faces if f.kind == "cylinder" and not f.outward]
-    while todo:
-        group = [todo.pop(0)]
-        for f in group:                             # grows while it is read: halves of one wall share an edge
-            more = [g for _, g in f.meets("tangent") if g in todo and same(g.radius, f.radius)
-                    and axis_gap(g, f.origin, f.axis) < TOL]
-            for g in dict.fromkeys(more):
-                todo.remove(g)
-                group.append(g)
-        if sum(f.sweep for f in group) > 2 * math.pi - 1e-3:
-            f = group[0]
-            out.append(Bore(group, f.origin, f.axis, f.radius))
-    return out
-
-
 def _rims(bore):
     """The two end loops: edge loops that run round the axis. A crossing port also cuts an edge, but not round the axis."""
-    loops = []
-    for e, g in [m for f in bore.faces for m in f.meets("convex", "concave", "tangent") if m[1] not in bore.faces]:
-        ends = [e.points[0], e.points[-1]]
-        near = [lp for lp in loops if any(np.linalg.norm(p - q) < TOL for p in ends for q in lp[1])]
-        merged = ([(e, g)], ends)
-        for lp in near:
-            loops.remove(lp)
-            merged = (lp[0] + merged[0], lp[1] + merged[1])
-        loops.append(merged)
+    whole = all(f.full for f in bore.faces)
+    edges = {e: g for f in bore.faces for e, g in f.meets() if g not in bore.faces and (whole or e.line is None)}
     side = np.cross(bore.d, [1.0, 0, 0] if abs(bore.d[0]) < 0.9 else [0, 1.0, 0])
     side /= np.linalg.norm(side)
     up, rims = np.cross(bore.d, side), []
-    for meets, _ in loops:
-        w = np.vstack([e.points for e, _ in meets]) - bore.o
+    for loop in loops(edges):
+        w = np.vstack([e.points for e in loop]) - bore.o
         turn = np.sort(np.arctan2(w @ up, w @ side))
         gap = max(np.diff(turn, append=turn[0] + 2 * math.pi))
-        if gap < math.pi / 3:
+        if gap < math.pi / 3 + 2 * math.pi - bore.faces[0].sweep:
             t = w @ bore.d
-            rims.append(Rim(float(t.min()), float(t.max()), meets))
+            rims.append(Rim(float(t.min()), float(t.max()), [(e, edges[e]) for e in loop]))
     return sorted(rims, key=lambda r: r.lo + r.hi)
 
 
 def _follow(bore, rim, bores):
-    """Walk from the end of a cylinder over coaxial floors and cones to whatever closes it or carries it on."""
-    path, here, seen = [], {g for _, g in rim.meets}, set(bore.faces)
+    """Walk from the end of a cylinder over coaxial floors, cones and corner roundings to whatever closes it, or to the
+    next cylinder. Holes in a floor do not matter; something that stands on it makes the whole a pocket with an island."""
+    seen, meets = set(bore.faces), rim.meets
+    coaxial = lambda f: f.kind != "plane" and axis_gap(f, bore.o, bore.d) < TOL and not f.outward
+    ball = lambda f: f.kind == "sphere" and not f.outward and np.linalg.norm(np.cross(f.origin - bore.o, bore.d)) < TOL
+    rim.kind, rim.path, rim.to = "open", [], None
     while True:
-        other = next((b for b in bores if b is not bore and here and here <= set(b.faces)
-                      and axis_gap(b.faces[0], bore.o, bore.d) < TOL), None)
-        if other:
-            rim.kind, rim.path, rim.to = "link", path, other
+        here = [g for g in dict.fromkeys(g for _, g in meets) if g not in seen]
+        rim.to = next((b for b in bores if b is not bore and any(g in b.faces for g in here) and axis_gap(b.faces[0], bore.o, bore.d) < TOL), None)
+        if rim.to:
+            rim.kind = "link"
             return
         if not here:
-            rim.kind, rim.path = "closed", path
+            rim.kind = "closed"
             return
-        step = next(iter(here)) if len(here) == 1 else None
-        flat = step and step.kind == "plane" and parallel(step.normal, bore.d)
-        cone = step and step.kind == "cone" and not step.outward and axis_gap(step, bore.o, bore.d) < TOL
-        if not (flat or cone):
-            # Out in the open. Only a widening cone still belongs to the hole (countersink); a plane is the part's own face.
-            rim.path = [f for f in path if f.kind == "cone"][:1]
-            return
-        path.append(step)
-        seen.add(step)
-        here = {g for _, g in step.meets("convex", "concave", "tangent")} - seen
+        f = here[0]
+        if len(here) == 1 and f.kind == "plane" and parallel(f.normal, bore.d):
+            rest = [(e, g) for e, g in f.meets() if g not in seen]
+            into = next((b for b in bores if b is not bore and any(g in b.faces for _, g in rest) and axis_gap(b.faces[0], bore.o, bore.d) < TOL), None)
+            sink = [(e, g) for e, g in rest if g.kind == "cone" and coaxial(g)]
+            inside = any(e.bend != "convex" for e, g in meets if g is f)
+            if into or inside and sink:
+                meets = [(e, g) for e, g in rest if into and g in into.faces or not into and g is sink[0][1]]
+            elif inside:
+                rim.kind = "blocked" if any(e.bend != "convex" for e, _ in rest) else "closed"
+                rim.path.append(f)
+                return
+            else:
+                break
+        elif len(here) == 1 and (f.kind in ("cone", "torus") and coaxial(f) or ball(f)):
+            meets = f.meets()
+        else:
+            break
+        rim.path.append(f)
+        seen.add(f)
+    # Out in the open. Only widening cones still belong to the hole; a rounded mouth is an edge rounding of its own.
+    rim.path = [f for f in rim.path if f.kind == "cone"]
+    if len(here) == 1 and here[0].kind == "torus" and here[0].outward and axis_gap(here[0], bore.o, bore.d) < TOL:
+        rim.lip, meets = here[0], here[0].meets("tangent")
+        seen |= set(rim.path)
+    rim.beyond = [g for _, g in meets if g not in seen and g not in here] or here
 
 
 def _join_gaps(bores, is_air):
@@ -145,10 +143,12 @@ def _stacks(bores):
         yield chain, d
 
 
-def _outside(rim, bores):
-    """False when this end opens into another hole, where no drill can start."""
-    inner = {f for b in bores for f in b.faces}
-    return not any(g in inner for _, g in rim.meets)
+def _outside(bore, rim, d, clear):
+    """False when this end opens into another hole, or when something stands in the way of a drill that comes along d."""
+    if any(g.kind == "cylinder" and not g.outward and g.full for _, g in rim.meets):
+        return False
+    t = min(p @ d for e, _ in rim.meets for p in e.points)
+    return clear(bore.o + (t - bore.o @ d) * d, d)
 
 
 def _measure(chain, d, on_axis, ends_in_hole=False):
@@ -159,32 +159,49 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
         s, sign = (b.o - o) @ d, 1 if b.d @ d > 0 else -1
         return r, max(s + sign * r.lo, s + sign * r.hi)
 
+    def cone(sinks):
+        """Fields of a countersink. A centre drill may leave a second, flatter cone outside the first: a protection."""
+        f = sinks[0]
+        return {"csink_dia": 2 * max(np.linalg.norm(np.cross(p - o, d)) for p in f.points), "csink_angle": math.degrees(2 * abs(f.half_angle))}
+
     o = chain[0].o
-    first = rim(chain[0], False)[0]
-    sink = next((f for f in first.path if first.kind == "open"), None)
-    if sink:
-        mouth = min((p - o) @ d for p in sink.points)
+    first, _ = rim(chain[0], False)
+    sinks = first.path if first.kind == "open" else []
+    around = [p for f in sinks for p in f.points] or [p for e, _ in first.meets for p in e.points]
+    edge = min((p - o) @ d for p in around)
+    if first.kind == "open":
+        mouth = entry(o, d, first.beyond, edge - chain[0].r)
     else:
         mouth = entry(o, d, [g for _, g in first.meets])
-        if mouth is None:
-            mouth = min((p - o) @ d for e, _ in first.meets for p in e.points)
-    at, out = o + mouth * d, []
+    mouth = edge if mouth is None else mouth
+    at, out, below = o + mouth * d, [], []
     small = min(range(len(chain)), key=lambda i: chain[i].r)
     for i, b in enumerate(chain[:small + 1]):
         end, depth = rim(b, True)
-        if end.kind == "open" and end.path:              # a countersink on the far side: the drill still goes right through
-            depth = max((p - o) @ d for p in end.path[0].points)
-        hole = {"faces": list(b.faces), "dia": 2 * b.r, "depth": depth - mouth, "at": at, "dir": d,
-                "through": i == small and not ends_in_hole and end.kind != "closed"}
+        if end.kind == "open" and (end.path or end.lip): # broken edges on the far side: the drill still goes right through
+            depth = max((p - o) @ d for f in end.path + [end.lip] * bool(end.lip) for p in f.points)
+        hole = {"faces": [*b.faces, *below], "dia": 2 * b.r, "at": at, "dir": d, "through": i == small and not ends_in_hole and end.kind != "closed"}
+        if below:
+            hole.update(cone(below))
+        below = []
         if i < small or ends_in_hole or end.kind != "link":
-            hole["faces"] += end.path                    # its floor or tip; at an open end a countersink on the far side
-            cone = next((f for f in end.path if f.kind == "cone"), None)
-            if cone and end.kind != "open":
-                hole["tip"] = math.degrees(2 * abs(cone.half_angle))
-        if i == 0 and sink:
-            hole["faces"].append(sink)
-            hole["csink_dia"] = 2 * max(np.linalg.norm(np.cross(p - o, d)) for p in sink.points)
-            hole["csink_angle"] = math.degrees(2 * abs(sink.half_angle))
+            own = end.path                               # its floor or tip; at an open end a countersink on the far side
+            floor = next((k for k, f in enumerate(own) if f.kind == "plane"), None)
+            if end.kind == "link" and floor is not None and (floor + 1 < len(own) and not ends_in_hole):
+                own, below = own[:floor + 1], own[floor + 1:]    # a countersink in the floor of a counterbore
+            hole["faces"] += own
+            if end.kind != "open":
+                tip = next((f for f in own if f.kind == "cone"), None)
+                corner = next((f for f in own if f.kind in ("torus", "sphere")), None)
+                if tip and floor is None:
+                    hole["tip"] = math.degrees(2 * abs(tip.half_angle))
+                elif corner:                             # depth is then that of the floor, not of the straight wall
+                    hole["floor_r"] = corner.minor or corner.radius
+                    depth = (own[floor].origin - o) @ d if floor is not None else (corner.origin - o) @ d + corner.radius
+        hole["depth"] = depth - mouth
+        if i == 0 and sinks:
+            hole["faces"] += sinks
+            hole.update(cone(sinks))
         if b.interrupted:
             hole["interrupted"] = True
         if on_axis:
@@ -194,6 +211,8 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
             hole["faces"] += big["faces"]
             hole.update(cbore_dia=big["dia"], cbore_depth=big["depth"])
             hole.update({k: big[k] for k in ("csink_dia", "csink_angle", "parent") if k in big})
+            if "floor_r" in big:
+                hole["floor_r"] = big["floor_r"]
         elif out:
             hole["parent"] = out[-1]
         out.append(hole)
@@ -202,25 +221,55 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
     return out
 
 
-def _group(holes, about_z):
+def _circle(at, d, about_z, axes):
+    """Pitch circle diameter of equal holes. Four holes in a rectangle are not a bolt circle, so it takes even spacing
+    and a reason: the part's own axis, another hole in the middle, or at least five of them."""
+    p = np.array(at)
+    if len(p) < 3:
+        return None
+    r = np.hypot(p[:, 0], p[:, 1])
+    if about_z and abs(d[2]) > 1 - 1e-6 and np.ptp(r) < TOL and r[0] > TOL:
+        return 2 * r[0]
+    centre = p.mean(0)
+    w = p - centre
+    r = np.linalg.norm(w, axis=1)
+    if np.ptp(r) > 1e-3 or r[0] < TOL:
+        return None
+    x, y = w[0] / r[0], np.cross(d, w[0] / r[0])
+    turn = np.sort(np.arctan2(w @ y, w @ x))
+    even = np.ptp(np.diff(turn, append=turn[0] + 2 * math.pi)) < 1e-3
+    middle = any(np.linalg.norm(np.cross(o - centre, d)) < 1e-3 and parallel(a, d) for o, a in axes)
+    return 2 * r[0] if even and (len(p) > 4 or middle) else None
+
+
+def _group(holes, about_z, axes):
     """Equal holes in one plane form one entry, so that one drill cycle can make them all."""
+    sizes = ("dia", "depth", "tip", "cbore_dia", "cbore_depth", "csink_dia", "csink_angle", "floor_r")
     groups = {}
     for h in holes:
-        dims = tuple((k, round(float(h[k]), 4)) for k in ("dia", "depth", "tip", "cbore_dia", "cbore_depth", "csink_dia", "csink_angle") if k in h)
+        dims = tuple((k, round(float(h[k]), 4)) for k in sizes if k in h)
         parent = round(h["parent"]["dia"], 4) if "parent" in h else None
         key = (dims, h["through"], h.get("interrupted"), h.get("on_axis"), parent, tuple(np.round(h["dir"], 5) + 0.0), round(h["at"] @ h["dir"], 3))
         groups.setdefault(key, []).append(h)
+    if about_z:                                          # two bolt circles of equal holes are two features
+        for key, found in list(groups.items()):
+            rings = {}
+            for h in found:
+                rings.setdefault(round(math.hypot(*h["at"][:2]), 3), []).append(h)
+            if abs(found[0]["dir"][2]) > 1 - 1e-6 and len(rings) > 1 and all(len(v) > 2 for v in rings.values()):
+                del groups[key]
+                groups.update({(key, r): v for r, v in rings.items()})
     out = []
-    for same_holes in groups.values():
+    for same_holes in sorted(groups.values(), key=lambda v: -round(v[0]["dia"], 4)):
         h = same_holes[0]
         f = {"type": "hole", "faces": [f.id for g in same_holes for f in g["faces"]], "dia": clean(h["dia"]), "depth": clean(h["depth"]),
              "through": h["through"]}
-        f.update({k: clean(h[k]) for k in ("tip", "cbore_dia", "cbore_depth", "csink_dia", "csink_angle") if k in h})
+        f.update({k: clean(h[k]) for k in sizes[2:] if k in h})
         f.update(at=sorted(clean(g["at"]) for g in same_holes), count=len(same_holes), dir=clean(h["dir"]))
         f.update({k: True for k in ("on_axis", "interrupted") if h.get(k)})
-        reach = [math.hypot(*g["at"][:2]) for g in same_holes]
-        if about_z and len(reach) > 2 and abs(h["dir"][2]) > 1 - 1e-6 and max(reach) - min(reach) < TOL:
-            f["pcd"] = clean(2 * reach[0])
+        pitch = _circle([g["at"] for g in same_holes], h["dir"], about_z, axes)
+        if pitch:
+            f["pcd"] = clean(pitch)
         thread = next((m for d, m in TAP_DRILLS.items() if same(d, h["dia"], 0.01)), None)
         if thread:
             f["thread_hint"] = f"{thread} tap drill"
@@ -230,15 +279,23 @@ def _group(holes, about_z):
     return out
 
 
-def find(faces, about_z, is_air):
-    """[hole features]. On a round part a coaxial hole is a bore for the turning tool, unless a drill tip ends it."""
-    bores = _bores(faces)
+def find(faces, about_z, is_air, clear, partial=()):
+    """[hole features]. On a round part a coaxial hole is a bore for the turning tool, unless a drill tip ends it.
+
+    partial: ids of cylinders that no other rule wants. More than half round, they are holes that a slit has cut open."""
+    # only walls that go all the way round: a rounded pocket corner is part of a cylinder too
+    bores = [Bore([f], f.origin, f.axis, f.radius) for f in faces if f.kind == "cylinder" and not f.outward and (f.sweep > math.pi + 0.1 if partial else f.full) and (not partial or f.id in partial)]
     for b in bores:
-        b.ends = _rims(b)
+        b.ends, b.interrupted = _rims(b), not b.faces[0].full
     bores = [b for b in bores if len(b.ends) == 2]
-    for b in bores:
-        for r in b.ends:
-            _follow(b, r, bores)
+    while True:
+        for b in bores:
+            for r in b.ends:
+                _follow(b, r, bores)
+        free = [b for b in bores if all(r.kind != "blocked" for r in b.ends)]
+        if len(free) == len(bores):
+            break
+        bores = free
     bores = _join_gaps(bores, is_air)
     holes = []
     for chain, d in _stacks(bores):
@@ -247,7 +304,7 @@ def find(faces, about_z, is_air):
             continue                                     # a cavity: nothing can enter it
         if first.kind == last.kind == "open":
             # enter from outside the part, then from the wider end, then by the usual direction
-            rank = [(not _outside(r, bores), -round(b.r, 4)) for r, b in ((first, chain[0]), (last, chain[-1]))]
+            rank = [(not _outside(b, r, way, clear), -round(b.r, 4)) for r, b, way in ((first, chain[0], d), (last, chain[-1], -d))]
             back = rank[1] < rank[0] or rank[0] == rank[1] and drill_direction(d) @ d < 0
         else:
             back = first.kind == "closed"
@@ -258,9 +315,9 @@ def find(faces, about_z, is_air):
             if not (last.kind == "closed" and last.path and last.path[-1].kind == "cone"):
                 continue
             keep = len(chain) - 1                        # only what a drill leaves; the flat-floored steps are bored
-            while keep and any(f.kind == "cone" for r in chain[keep - 1].ends if r.to is chain[keep] for f in r.path):
+            while keep and any(all(f.kind == "cone" for f in r.path) for r in chain[keep - 1].ends if r.to is chain[keep]):
                 keep -= 1
             chain = chain[keep:]
         holes += _measure(chain, d, centred)
     holes.sort(key=lambda h: -round(h["dia"], 4))       # parents, which are wider, come first
-    return _group(holes, about_z)
+    return _group(holes, about_z, [(b.o, b.d) for b in bores])

@@ -1,4 +1,6 @@
 """Features stage: the 12 samples against their design truth, the hand-made examples, and parts turned round."""
+import copy
+import functools
 import json
 import math
 import sys
@@ -16,9 +18,13 @@ from cncid import contracts as c  # noqa: E402
 from cncid.features import recognise  # noqa: E402
 from OCP.Bnd import Bnd_Box  # noqa: E402
 from OCP.BRepBndLib import BRepBndLib  # noqa: E402
-from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform  # noqa: E402
-from OCP.gp import gp_Trsf  # noqa: E402
-from OCP.TopAbs import TopAbs_FACE  # noqa: E402
+from OCP.BRepAdaptor import BRepAdaptor_Curve  # noqa: E402
+from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Transform  # noqa: E402
+from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet  # noqa: E402
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone  # noqa: E402
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf  # noqa: E402
+from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideAngle, ShapeUpgrade_ShapeDivideClosed  # noqa: E402
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE  # noqa: E402
 from OCP.TopoDS import TopoDS  # noqa: E402
 
 MANIFEST = {p["id"]: p for p in json.loads((ROOT / "samples/manifest.json").read_text())["parts"]}
@@ -65,8 +71,15 @@ def is_round(ident):
 
 
 def found_in(ident, matrix=None, order=None):
+    if matrix is None and order is None:
+        return copy.deepcopy(plain_result(ident))
     shape = truth_shape(ident)
     return recognise(make_part(ident, moved(shape, matrix) if matrix is not None else shape, is_round(ident), order))
+
+
+@functools.cache
+def plain_result(ident):
+    return recognise(make_part(ident, truth_shape(ident), is_round(ident)))
 
 
 def close(a, b, tol=0.01):
@@ -300,8 +313,11 @@ def test_grooves_necks_and_undercuts():
     turned = lambda *p: look(cad.turned([(0, 0), *p, (20, -50), (0, -50)]), True)
     r, f = turned((10, 0), (10, -28), (9, -28), (9, -30), (20, -30))
     assert [x["type"] for x in f] == ["od_step", "od_step", "od_groove"] and f[0]["z"] == [0, -30] and f[2]["parent"] == f[0]["id"]
-    _, f = turned((20, 0), (20, -10), (15, -10), (15, -40), (20, -40))
-    assert [x["type"] for x in f] == ["od_step"] * 3     # 30 mm wide and 5 deep: a neck, turned with an ordinary tool
+    r, f = turned((20, 0), (20, -10), (15, -10), (15, -25), (14.3, -25), (14.3, -26.6), (15, -26.6), (15, -40), (20, -40))
+    assert [(x["type"], x["dia"]) for x in f] == [("od_step", 40), ("od_groove", 30), ("od_groove", 28.6)]
+    assert f[1]["z"] == [-10, -40] and f[2]["width"] == 1.6 and f[2]["parent"] == f[1]["id"]
+    _, f = turned((20, 0), (20, -10, "c", 0.5), (15, -10, "r", 1), (15, -20, "r", 1), (20, -20))
+    assert (f[1]["dia"], f[1]["width"], f[1]["floor_r"], len(f[1]["faces"])) == (30, 10, 1, 5)
     _, f = turned((20, 0), (20, -10), (15, -15), (20, -20))
     assert [(x["type"], x["dia"]) for x in f] == [("od_step", 40), ("od_groove", 30)]
 
@@ -313,7 +329,7 @@ def test_milled_cuts_do_not_pass_as_turned():
     assert [x["type"] for x in f] == ["od_step", "pocket"] and r["turned_profile"]["inner"] == [] and f[1]["corner_r"] == 0
     shaft = cad.turned([(0, 0), (20, 0), (20, -50), (0, -50)])
     _, f = look(cad.cut(shaft, cad.box(15, 30, -4, 4, -30, 1)), True)
-    assert (f[1]["type"], f[1]["open"], f[1]["depth"], f[1]["dir"]) == ("pocket", True, 5, [-1, 0, 0])
+    assert (f[1]["type"], f[1]["open"], f[1]["depth"], f[1]["length"], f[1]["dir"]) == ("keyway", True, 5, 30, [-1, 0, 0])
 
 
 def test_what_no_rule_explains_is_said_so():
@@ -321,6 +337,193 @@ def test_what_no_rule_explains_is_said_so():
     tail = cad.prism([(-8, 1), (-8, 0), (-14, -10), (14, -10), (8, 0), (8, 1)], (0, 60, 0), (1, 0, 0), (0, -1, 0), 120)
     r, f = look(block(tail))
     assert not f and len(r["unrecognised"]) == 3 and "fit no rule" in r["warnings"][0]
+
+
+# ---- edges, bosses, holes and shafts as they come in real parts ----
+
+def edges(shape, size, wanted, tool=BRepFilletAPI_MakeFillet):
+    """Round or chamfer every edge whose points all satisfy `wanted(x, y, z)`."""
+    shape = cad.clean(shape)
+    make = tool(shape)
+    for e in samples.explore(shape, TopAbs_EDGE):
+        e = TopoDS.Edge(e)
+        curve = BRepAdaptor_Curve(e)
+        a, b = curve.FirstParameter(), curve.LastParameter()
+        if all(wanted(p.X(), p.Y(), p.Z()) for p in (curve.Value(a), curve.Value((a + b) / 2), curve.Value(b))):
+            make.Add(size, e)
+    make.Build()
+    return make.Shape()
+
+
+def at_z(z):
+    return lambda *p: abs(p[2] - z) < 1e-6
+
+
+def only(shape, round_part=False):
+    r, f = look(shape, round_part)
+    assert not r["unrecognised"]
+    return r, f
+
+
+def cone(at, r0, r1, h, direction=DOWN):
+    return BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(*at), gp_Dir(*direction)), r0, r1, h).Shape()
+
+
+@pytest.mark.parametrize("corner, sides", [(0, 4), (8, 8)])
+def test_broken_edges_follow_the_sharp_edge(corner, sides):
+    body = block(r=corner)
+    for tool, kind in ((BRepFilletAPI_MakeChamfer, "chamfer"), (BRepFilletAPI_MakeFillet, "fillet")):
+        r, (f,) = only(edges(body, 2, at_z(0), tool))
+        assert (f["type"], f["depth"], f["at"], f["info"]["material"]) == (kind, 2, [[0, 0, 0]], "left")
+        assert f["contour"]["closed"] and len(f["contour"]["segments"]) == sides
+        assert (f["width"], f["angle"]) == (2, 45) if kind == "chamfer" else f["corner_r"] == 2
+        outline = next(x for x in r["features"] if x["type"] == "outer_profile")
+        front = next(x for x in r["features"] if x["type"] == "flat_face")
+        assert front["size"] == [100, 60] and (outline["depth"], outline["at"]) == (20, [[0, 0, 0]])    # as if still sharp
+    _, f = only(edges(body, 2, lambda *p: True))
+    assert [x["type"] for x in f] == ["fillet"] * 2 and all(x["contour"]["closed"] for x in f)
+
+
+def test_single_edges_and_pocket_rims():
+    _, (f,) = only(edges(block(), 2, lambda x, y, z: z > -1e-6 and abs(x) > 49.9, BRepFilletAPI_MakeChamfer))
+    assert (f["count"], f["at"], f["contour"]["closed"]) == (2, [[-50, 0, 0], [50, 0, 0]], False)
+    rim = lambda x, y, z: z > -1e-6 and abs(x) < 31 and abs(y) < 21
+    _, (p, f) = only(edges(block(cad.box(-30, 30, -20, 20, -10, 1, r=6)), 1, rim, BRepFilletAPI_MakeChamfer))
+    assert (p["depth"], p["size"]) == (10, [60, 40]) and (f["type"], f["info"]["material"]) == ("chamfer", "right")
+
+
+def test_floor_radii():
+    floor = lambda x, y, z: abs(z + 8) < 1e-6 and x < 49 and abs(y) < 29
+    _, (p,) = only(edges(block(cad.box(-30, 30, -20, 20, -8, 1, r=6)), 2, floor))
+    assert (p["type"], p["floor_r"], p["corner_r"], p["depth"]) == ("pocket", 2, 6, 8)
+    _, (p,) = only(edges(block(cad.box(-20, 60, -20, 20, -8, 1, r=6)), 2, floor))
+    assert (p["type"], p["open"], p["floor_r"], p["corner_r"]) == ("pocket", True, 2, 6)
+    _, (p,) = only(edges(block(cad.box(20, 60, -31, 31, -8, 1)), 2, lambda x, y, z: abs(z + 8) < 1e-6 and x < 21))
+    assert (p["type"], p["floor_r"], p["size"], p["depth"]) == ("step", 2, [30, 60], 8)
+
+
+def test_countersinks_and_floors_with_holes():
+    six, wide = cad.drill(6, (0, 0, 0), DOWN, 21), cad.drill(14, (0, 0, 0), DOWN, 5)
+    pick = lambda f, *k: tuple(f.get(x) for x in k)
+    _, (h,) = only(block(six, cone((0, 0, 0), 6, 3, 3), cone((0, 0, -20), 5, 3, 2, (0, 0, 1))))
+    assert pick(h, "dia", "depth", "csink_dia", "csink_angle") == (6, 20, 12, 90)
+    _, (h,) = only(block(six, wide, cone((0, 0, -5), 5, 3, 2)))
+    assert pick(h, "cbore_dia", "cbore_depth", "csink_dia") == (14, 5, 10)
+    _, (h,) = only(block(six, wide, cone((0, 0, 0), 8, 7, 1)))
+    assert pick(h, "cbore_dia", "cbore_depth", "csink_dia") == (14, 5, 16)
+    ring = [cad.drill(5, (*xy, 0), DOWN, 21) for xy in ((12, 0), (0, 12), (-12, 0), (0, -12))]
+    _, (big, bolts) = only(block(cad.drill(40, (0, 0, 0), DOWN, 8), *ring))
+    assert pick(big, "dia", "depth", "through") == (40, 8, False) and pick(bolts, "count", "pcd", "depth") == (4, 24, 12)
+
+
+def test_holes_on_steps_and_across_slots():
+    _, f = only(block(cad.box(20, 60, -31, 31, -8, 1), cad.drill(6, (35, 0, 0), DOWN, 21)))
+    assert (f[1]["depth"], f[1]["at"]) == (12, [[35, 0, -8]])
+    _, (slot, hole) = only(block(cad.box(-6, 6, -31, 31, -8, 1), cad.drill(5, (-60, 0, -4), (1, 0, 0), 200)))
+    assert (slot["type"], hole["depth"], hole["interrupted"]) == ("slot", 100, True)
+    clamp = cad.cut(cad.box(-40, 40, -15, 15, -50, 0), cad.drill(30, (0, -15, -25), (0, 1, 0), 31), cad.box(0, 41, -16, 16, -27, -23))
+    _, (slit, bore) = only(clamp)
+    assert (slit["type"], slit["width"], slit["through"], bore["dia"], bore["interrupted"]) == ("slot", 4, True, 30, True)
+
+
+def test_slots_windows_and_channels():
+    _, (s,) = only(block(cad.slot(0, 0, 40, 10, 0, 21)))
+    assert (s["type"], s["through"], s["width"], s["length"]) == ("slot", True, 10, 40)
+    _, (s,) = only(block(cad.box(0, 60, -5, 5, -8, 1), cad.drill(10, (0, 0, 0), DOWN, 8)))
+    assert (s["type"], s["open"], s["width"], s["length"], s["corner_r"]) == ("slot", True, 10, 55, 5)
+    _, f = only(block(cad.box(-5, 5, -31, 31, -8, 1), cad.box(-60, 60, -5, 5, -8, 1)))
+    assert sorted((x["type"], x["length"]) for x in f) == [("slot", 60), ("slot", 100)]
+    _, (p,) = only(block(cad.box(-10, 10, -31, 10, -8, 1), cad.box(-10, 60, -10, 10, -8, 1)))
+    assert (p["type"], p["open"], len(p["info"]["runs"])) == ("pocket", True, 2)
+    _, f = only(block(cad.box(-30, 30, -20, 20, -5, 1, r=6), cad.box(-15, 15, -10, 10, -22, 1, r=4)))
+    assert {(x["depth"], x.get("through")) for x in f} == {(5, None), (15, True)}
+
+
+def test_pads_and_bosses():
+    base = cad.box(-50, 50, -30, 30, -20, -10)
+    _, (pad,) = only(cad.fuse(base, cad.box(-20, 20, -10, 10, -11, 0, r=4)))
+    assert (pad["type"], pad["size"], pad["corner_r"], pad["depth"]) == ("boss", [40, 20], 4, 10)
+    stud = edges(cad.fuse(base, cad.drill(16, (0, 0, -0.5), DOWN, 10)), 1, lambda x, y, z: abs(z + 10) < 1e-6 and math.hypot(x, y) < 9)
+    _, (boss, edge) = only(edges(stud, 1, at_z(0), BRepFilletAPI_MakeChamfer))
+    assert (boss["dia"], boss["floor_r"], boss["depth"], edge["type"]) == (16, 1, 10, "chamfer")
+    # a pin beside the axis of a round part: the bar is turned over the top of the pin, never through it
+    r, f = only(cad.fuse(cad.turned([(0, -10), (40, -10), (40, -30), (0, -30)]), cad.drill(12, (20, 0, -0.5), DOWN, 12)), True)
+    assert [x["type"] for x in f] == ["od_step", "boss"] and r["turned_profile"]["outer"][0]["to"] == [40, 0]
+
+
+BAR = [(0, 0), (20, 0, "c", 1), (20, -50, "c", 1), (0, -50)]
+
+
+def test_cuts_in_shafts():
+    shaft = cad.turned(BAR)
+    outside = lambda s, z: cad.cut(cad.box(-60, 60, -60, 60, z, 1), cad.box(-s, s, -s, s, z - 1, 2))
+    _, (_, s) = only(cad.cut(shaft, cad.box(-30, 30, -2, 2, -15, 1)), True)
+    assert (s["type"], s["width"], s["depth"], s["dir"]) == ("slot", 4, 15, [0, 0, -1])
+    _, (step, flat) = only(cad.cut(shaft, cad.box(15, 30, -30, 30, -60, 1)), True)
+    assert (flat["type"], flat["count"], flat["depth"], flat["z"], step["interrupted"]) == ("flat", 1, 5, [0, -50], True)
+    for half, dia in ((16, 40), (12, 24 * math.sqrt(2))):        # with and without anything of the round left between the flats
+        r, f = only(cad.cut(shaft, outside(half, -20)), True)
+        assert (f[-1]["type"], f[-1]["count"], f[-1]["across_flats"]) == ("flat", 4, 2 * half) and close(f[0]["dia"], dia)
+        assert r["turned_profile"]["outer"][-1]["to"] == [0, -50]
+
+
+def test_centre_holes_tapers_and_bores_from_both_sides():
+    h = 1.775 / math.tan(math.radians(30))
+    centre = lambda z, d: (cone((0, 0, z), 3.35, 1.575, h, (0, 0, d)), cad.drill(3.15, (0, 0, z), (0, 0, d), 5, tip=118))
+    r, (_, *both) = only(cad.cut(cad.turned(BAR), *centre(0, -1), *centre(-50, 1)), True)
+    assert [(x["on_axis"], x["csink_dia"], x["csink_angle"], x["dir"]) for x in both] == [(True, 6.7, 60, [0, 0, -1]), (True, 6.7, 60, [0, 0, 1])]
+    assert r["turned_profile"]["inner"] == []
+    r, f = only(cad.turned([(15, 0), (30, 0), (30, -50), (18, -50), (18, -38), (8, -38), (8, -20), (10, -20)]), True)
+    assert [(x["type"], x["dia"], x.get("through")) for x in f[1:]] == [("bore", 16, True), ("bore", 36, False), ("id_taper", 30, None)]
+    assert [s["to"] for s in r["turned_profile"]["inner"]] == [[10, -20], [8, -20], [8, -38], [18, -38], [18, -50]]
+
+
+def test_ring_grooves_in_faces_are_milled_and_the_profile_passes_over():
+    r, f = only(cad.turned([(0, 0), (10, 0), (10, -20), (20, -20), (20, -25), (25, -25), (25, -20), (40, -20), (40, -50), (0, -50)]), True)
+    assert (f[2]["type"], f[2]["depth"], len(f[2]["contour"]["islands"])) == ("pocket", 5, 1)
+    assert [s["to"] for s in r["turned_profile"]["outer"]] == [[10, 0], [10, -20], [40, -20], [40, -50], [0, -50]]
+
+
+def test_profile_where_flats_cut_a_groove_a_chamfer_and_a_step():
+    body = cad.turned([(0, 0), (20, 0, "c", 1), (20, -20), (18, -20), (18, -22), (20, -22), (20, -30), (25, -30, "c", 1), (25, -50), (0, -50)])
+    path = lambda r: [(s["from"], s["to"]) for s in r["turned_profile"]["outer"]]
+    cut, f = only(cad.cut(body, cad.box(10, 40, -40, 40, -35, 1), cad.box(-40, -10, -40, 40, -35, 1)), True)
+    assert path(cut) == path(look(body, True)[0]) and f[-1]["across_flats"] == 20
+
+
+def test_keyway_in_a_bore_is_left_to_a_broach():
+    hub = cad.cut(cad.turned([(10, 0), (30, 0), (30, -20), (10, -20)]), cad.box(0, 13, -3, 3, -21, 1))
+    r, f = look(hub, True)
+    assert [x["type"] for x in f] == ["od_step", "bore"] and len(r["unrecognised"]) == 3 and "broach" in r["warnings"][1]
+
+
+# ---- the same solid as other CAD systems write it ----
+
+def halves(shape):
+    cut = ShapeUpgrade_ShapeDivideClosed(shape)
+    cut.SetNbSplitPoints(1)
+    cut.Perform()
+    return cut.Result()
+
+
+def quarters(shape):
+    cut = ShapeUpgrade_ShapeDivideAngle(math.pi / 2, shape)
+    cut.Perform()
+    return cut.Result()
+
+
+def splines(shape):
+    return BRepBuilderAPI_NurbsConvert(shape, True).Shape()
+
+
+@pytest.mark.parametrize("ident", MANIFEST)
+def test_split_and_spline_faces_give_the_same_features(ident):
+    def facts(r):
+        return sorted(repr(sorted((k, v) for k, v in back_to_truth(f, c.frames.IDENTITY).items() if k != "faces")) for f in r["features"])
+    plain = facts(found_in(ident))
+    for rewrite in (halves, quarters, splines):
+        other = recognise(make_part(ident, rewrite(truth_shape(ident)), is_round(ident)))
+        assert facts(other) == plain and not other["unrecognised"], rewrite.__name__
 
 
 if __name__ == "__main__":
