@@ -69,7 +69,15 @@ class Failures:
     """Operations that a later stage refused or could not make in an earlier round, so that this plan can try something else."""
 
     def __init__(self, entries=()):
-        self.entries = [(e["type"], set(e["features"]), e.get("front"), e.get("info") or {}) for e in entries]
+        every = [(e["type"], set(e["features"]), e.get("front"), e.get("info") or {}, "would run into" in e.get("reason", "")) for e in entries]
+        self.entries = [e[:4] for e in every if not e[4] or e[3].get("long")]
+        self.short = [e[:3] for e in every if e[4]]             # its holder hits something: the same with a longer tool comes first
+
+    def lengthen(self, plan):
+        front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
+        for o in plan["operations"]:
+            if any(t == o["type"] and fs & set(o["features"]) and seen == front[o["setup"]] for t, fs, seen in self.short):
+                o["info"] = {**o.get("info", {}), "long": True}
 
     def __call__(self, kinds, fid, front=None, **info):
         """Has an operation of one of these types failed on this feature, from this end of the part?"""

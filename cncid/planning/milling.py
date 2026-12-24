@@ -4,6 +4,7 @@ Setup 1 holds the lowest part of the stock and makes everything but the second e
 the rest off. A plain outline keeps its contour operations; with steps, open slots or ears one area operation clears it all.
 """
 import math
+from dataclasses import replace
 
 import numpy as np
 
@@ -147,6 +148,12 @@ class Milling:
             view = self.live.view(n, [0, 0, -1.0 if (n == 1) == side.front_first else 1.0])[1]
             return min(view(f["at"][0])[2] - f["depth"] if "depth" in f else min(view(p)[2] for p in self.live._corners(f)) for f in fs)
 
+        def corners(n, fs, low):
+            """Places with tight corners once more, each to its own floor: a cutter that long would have left them."""
+            return [(n, replace(c, name=c.name.replace("AREA", "AREA_REST"), rank=BODY + 0.1)) for f in fs
+                    if f["type"] in ("pocket", "slot", "step") and 0 < f.get("corner_r", 0) < -low / rule["slender"]
+                    for _, c in pair(n, "area", [f], num(deepest(n, [f]) + f["depth"]), num(deepest(n, [f])), floor=rule["leave"]["floor"])]
+
         # the outline reaches from end to end in most parts; a long one is shared between the setups
         spans = [sorted((-side.z(f["at"][0][2]), -side.z(f["at"][0][2] + f["depth"] * f["dir"][2]))) for f in outlines]
         merged = areas[1] and not surfaces[1]
@@ -161,20 +168,23 @@ class Milling:
             low = -self.cut_to if low < -self.cut_to else low
             made = pair(1, "area", [*outlines, *areas[1]], level[1], low - (rule["overcut"] if low < -self.cut_to + EPS else 0),
                         floor=rule["leave"]["floor"])
-            out += [*made, *remains(made, areas[1])]
+            out += [*made, *remains(made, areas[1]), *corners(1, areas[1], low)]
         rest = [f for f, (_, b) in zip(outlines, spans) if b > self.cut_to + EPS]
         if areas[2] and not surfaces[2] or rest:
             low = deepest(2, areas[2]) if areas[2] and not surfaces[2] else 0.0
             low = min(low, -(self.length - self.cut_to) - rule["overcut"] if rest else 0)
             made = pair(2, "area" if areas[2] and not surfaces[2] else "contour", [*rest, *([] if surfaces[2] else areas[2])], level[2], low, floor=rule["leave"]["floor"] if areas[2] else 0)
-            out += [*made, *remains(made, areas[2])]
+            out += [*made, *remains(made, areas[2]), *([] if surfaces[2] else corners(2, areas[2], low))]
         for f in self.fs:
             found = channel(f, self.part["faces"]) if f["type"] == "outer_profile" and axial(f) else None
             if found:                                           # slots in the outline, from the end where they are less deep
                 a, b = sorted(-side.z(z) for z in found[1:])
-                n, deep = (1, b) if b <= self.length - a + EPS else (2, self.length - a)
-                out += [(n, replace(c, name=f"SLOT_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": found[0]}}))
-                        for n, c in pair(n, "area", [f], level[n], -deep - rule["overcut"])]
+                ways = [(1, b)] if b <= self.length - a + EPS else [(2, self.length - a)]
+                if ways[0][1] > min(rule["deep_slot"] * found[0], self.cut_to) and a < EPS and b > self.length - EPS:
+                    ways = [(n, self.length / 2 + rule["halves_meet"]) for n in (1, 2)]
+                for n, deep in ways:
+                    out += [(n, replace(c, name=f"SLOT_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": found[0]}}))
+                            for _, c in pair(n, "area", [f], level[n], -deep - rule["overcut"])]
         for n in (1, 2):
             if surfaces[n]:
                 out += self.surface(n, surfaces[n], areas[n], level[n], deepest, n == 1 and not outlines)

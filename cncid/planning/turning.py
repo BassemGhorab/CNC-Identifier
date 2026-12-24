@@ -122,12 +122,13 @@ class Turning:
         """(features to turn along the profile, groove jobs) for one setup."""
         hidden = _hidden(self._over_grooves(walk, sign), sign)
         gone, seen, jobs = {i for ids, *_ in hidden for i in ids}, list(dict.fromkeys(fid for fid, _ in walk)), []
-        cut = [([i], [self.side.z(z) for z in self.fs[i]["z"]], "GROOVE", self._beside(i, walk, sign)) for i in seen if self._is(i, (groove,)) and self._narrow(i)]
+        cut = [([i], [self.side.z(z) for z in self.fs[i]["z"]], "GROOVE", self._beside([i], walk, sign)) for i in seen if self._is(i, (groove,)) and self._narrow(i)]
         for ids, span, depth, steep in hidden:
             own = next((g for g in cut if min(g[1]) <= max(span) + EPS and max(g[1]) >= min(span) - EPS), None)
             if own and all(self._is(i, ("od_chamfer", "od_fillet", *EDGES)) for i in ids):        # the broken rim of a groove
                 own[0].extend(ids)
                 own[1][:] = [max(own[1] + span), min(own[1] + span)]
+                own[3].update(self._beside(own[0], walk, sign))
                 continue
             width = abs(span[0] - span[1])
             slopes = [math.degrees(math.atan2(abs(b[0] - a[0]), abs(b[1] - a[1]))) for i, points in walk if i in ids for a, b in zip(points, points[1:]) if a != b]
@@ -141,13 +142,14 @@ class Turning:
                 jobs.append((sorted(ids, key=list(self.fs).index), span, "RECESS", {"info": info}))
         return [i for i in self.fs if i in seen and i not in gone and self._is(i, kinds) and not end_of(self.fs[i], self.length)], jobs + cut
 
-    def _beside(self, fid, walk, sign):
-        """How deep the insert must reach if a shoulder rises right at the edge of a groove, else nothing."""
-        own = [r for i, points in walk if i == fid for r, _ in points]
-        z0, z1 = sorted(self.side.z(z) for z in self.fs[fid]["z"])
-        high = [sign * r for i, points in walk if i != fid and all(min(abs(z - z0), abs(z - z1)) < 0.05 for _, z in points) for r, _ in points]
-        depth = max(sign * r for r in own) - min(sign * r for r in own)
-        reach = max(high, default=-math.inf) - min(sign * r for r in own)
+    def _beside(self, ids, walk, sign):
+        """How deep the insert must reach if a shoulder rises right at the edge of a groove or of its broken rim, else nothing."""
+        own = [r for i, points in walk if i in ids for r, _ in points]
+        zs = [self.side.z(z) for i in ids for z in self.fs[i]["z"]]
+        z0, z1 = min(zs), max(zs)
+        high = [sign * r for i, points in walk if i not in ids and all(min(abs(z - z0), abs(z - z1)) < 0.05 for _, z in points) for r, _ in points]
+        depth = max(sign * r for i, points in walk if i == ids[0] for r, _ in points) - min(sign * r for r in own)
+        reach = max(high + [sign * r for r in own]) - min(sign * r for r in own)
         return {"info": {"reach": num(reach)}} if reach > depth + 0.05 else {}
 
     def _follow(self, ops, n, kind, ids, zs, more):
@@ -167,7 +169,7 @@ class Turning:
 
     def _inside(self):
         """Every bore is drilled first, right through if it is open at both ends, then bored from the side that sees it."""
-        self.bore_jobs, runs = {1: [], 2: []}, []
+        self.bore_jobs, runs = {1: [], 2: []}, []                # (type, name, features, the rest)
         for w in self.inner:                                    # two blind bores are two runs
             if runs and math.dist(runs[-1][-1][1][-1], w[1][0]) < 0.01:
                 runs[-1].append(w)
@@ -194,6 +196,9 @@ class Turning:
         owner = next((i for i, _ in near if self._is(i, ("bore",)) and abs(self.fs[i].get("dia", 0) - smallest) < 0.01),
                      next((i for i, _ in near if i), None))
         mill = not through and self._is(owner, ("bore",))       # a bar has no room to face a floor to its centre
+        edge = next((k for k, (i, points) in enumerate(near) if mill and self._is(i, ("id_chamfer",)) and max(points)[0] < smallest / 2 - EPS), None)
+        sunk = [p for p in near[edge:] if self._is(p[0], ("id_chamfer",))] if edge else []      # of a smaller hole in the floor: countersunk
+        near = near[:edge]
         deep_bore = through and smallest <= RULE["max_drilled"] and (self.length > smallest * (RULE["deep_bore"] if smallest >= RULE["min_bored"] else MILL["deep_hole"]) or self.failed(("drill",), owner))
         to_size = through and (smallest < RULE["min_bored"] or deep_bore)
         halves = deep_bore and not self.failed(("drill",), owner, None, half=True)
@@ -225,9 +230,13 @@ class Turning:
             info = {"at": [mouth], **({"floor_r": self.fs[rounding]["corner_r"]} if rounding else {})}
             self.bore_jobs[n].append(("bore_mill", "BORE_MILL", sorted(sized), {"top": 0.0, "bottom": num(-end), "dia": num(smallest), "info": info}))
             self.low[n].append(-end - MILL["cutter_clearance"])
+        for fid, points in sunk:
+            self._sink(n, fid, points)
         for m, walk in ((n, near), (3 - n, far or [])):
             ids, grooves = self._surfaces(m, walk, -1, INSIDE, "id_groove", RULE["recess_depth_inside"])
             ids = [i for i in ids if i not in sized]
+            if ids and (dia < RULE["min_bar"] or any(self.failed(("id_rough", "id_finish"), i, self.side.matrix[m][2][2] > 0) for i in ids)):
+                ids = self._milled(m, [p for p in walk if p[0] in ids])
             if ids:
                 stop = min(self._z(m, z) for fid, points in walk if fid in ids for _, z in points)
                 if m == n and through and not to_size:          # past the smallest bore, or right out of the part
@@ -244,6 +253,32 @@ class Turning:
                     continue
                 self.bore_jobs[m].append(("id_groove", f"ID_{name}", g_ids, {"mode": "turn", "z_range": self._feed(m, zs), **more}))
                 self.low[m].append(min(self._z(m, z) for z in zs) - RULE["bar_overrun"])
+
+    def _sink(self, n, fid, points):
+        """An edge of a bore that a countersink makes."""
+        (wide, high), (tight, low) = ((2 * r, -self._z(n, z)) for r, z in (max(points), min(points)))
+        angle = 2 * math.degrees(math.atan2(wide - tight, 2 * (low - high)))
+        self.bore_jobs[n].append(("chamfer_mill", "COUNTERSINK", [fid], {"top": num(-high), "bottom": num(-low), "dia": num(wide), "info": {
+            "angle": num(angle), "hole_dia": num(tight), "at": [[0, 0, self.side.z(self._z(n, -high))]]}}))
+        self.low[n].append(-low - max(0, tip(tight - 1.5, angle)) - MILL["cutter_clearance"])
+
+    def _milled(self, n, walk):
+        """Steps and edges of a bore that is too small for a boring bar, from the mouth inwards. -> ids that this does not make"""
+        left, top = [], 0.0
+        for fid, points in walk:
+            low = min(self._z(n, z) for _, z in points)
+            if self._is(fid, ("bore",)) and low > top - EPS:
+                continue
+            if self._is(fid, ("bore",)) and "dia" in self.fs[fid]:
+                info = {"at": [[0, 0, self.side.z(self._z(n, top))]]}
+                self.bore_jobs[n].append(("bore_mill", "BORE_MILL", [fid], {"top": num(top), "bottom": num(low), "dia": num(self.fs[fid]["dia"]), "info": info}))
+                self.low[n].append(low - MILL["cutter_clearance"])
+                top = low
+            elif self._is(fid, ("id_chamfer",)) and max(points)[1] != min(points)[1]:
+                self._sink(n, fid, points)
+            else:
+                left.append(fid)
+        return left
 
     # ---- milled and drilled features
 

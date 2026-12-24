@@ -205,6 +205,9 @@ class Live:
         parent = self.fs.get(f.get("parent"), {})
         start = parent["depth"] if parent.get("type") == "hole" and parent["depth"] < depth else 0
         backwards = self.tilt(n, d) > 0.999
+        if f.get("through") and not axial(f) and self.tilt(n, -d) < 1e-6:       # from the end that is nearer to the outside
+            here, there = self._depth_from_outside(at[0], d), self._depth_from_outside(at[0] + depth * d, -d)
+            backwards = (there < here - EPS) != self.failed(("drill", "bore_mill"), f["id"], self.front(n))
         if backwards:
             at, d, start = at + depth * d, -d, 0
         plane, view = self.view(n, d)
@@ -263,7 +266,7 @@ class Live:
 
         if f.get("cbore_depth") or f.get("csink_dia"):
             at, d = np.array(f["at"], float), np.array(f["dir"], float)
-            own = n if not backwards else 3 - n
+            own = next(m for m in (n, 3 - n) if self.tilt(m, d) < 1e-6)
             own_plane, own_view = self.view(own, d)
             mouth, here = own_view(at[0])[2], dict(setup=own, view=own_view, plane=own_plane, at=at, d=d)
             if f.get("cbore_depth"):
@@ -318,8 +321,12 @@ class Live:
                     out.append((setup, Cut(POCKET, f"pocket_{kind}", f"{name}_{kind.upper()}", [f["id"]], p, z, z - half,
                                            z - half - RULE["cutter_clearance"] if p["B"] < 1e-6 else low, {**more, "info": {"half": True}})))
             return out
-        return [(n, Cut(POCKET, "pocket_rough", f"{name}_ROUGH", [f["id"]], plane, top, bottom, low, {"leave": leave})),
-                (n, Cut(POCKET, "pocket_finish", f"{name}_FINISH", [f["id"]], plane, top, bottom, low))]
+        if f.get("floor_r") and f.get("info", {}).get("sharp_foot"):        # a sharp cutter for one wall, a rounded one for the other
+            feet = [(f"{name}_FINISH", {"info": {"floor_r": 0}}), (f"{name}_FOOT", {"info": {"floor_r": f["floor_r"]}})]
+        else:
+            feet = [(f"{name}_FINISH", {})]
+        return [(n, Cut(POCKET, "pocket_rough", f"{name}_ROUGH", [f["id"]], plane, top, bottom, low, {"leave": leave, **feet[0][1]})),
+                *((n, Cut(POCKET, "pocket_finish", title, [f["id"]], plane, top, bottom, low, more)) for title, more in feet)]
 
     def area(self, f, n):
         """One roughing and one finishing cut for every copy, in its own plane and bounded to its own place."""
@@ -355,6 +362,8 @@ class Live:
             low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(
                 n, plane, points, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"] + max(0, behind - RULE["into_raw_free"]))
             name, more = {"outer_profile": "CONTOUR", "angled_face": "FACE"}.get(f["type"], f["type"].upper()), {"info": {"limit": limit}}
+            if f["type"] == "angled_face" and 2.6 < min(f.get("size", [0])) < RULE["wide_gap"] and 0.1 < plane["B"] < 89.9:
+                more["info"]["gap"] = min(f["size"])            # it may lie in a corner between two other faces
             out += [(n, Cut(AREA_ROUGH, "area_rough", f"{name}_ROUGH", [f["id"]], plane, top, bottom, low, {**more, "leave": dict(RULE["leave"])})),
                     (n, Cut(AREA_FINISH, "area_finish", f"{name}_FINISH", [f["id"]], plane, top, bottom, low, more))]
         return out

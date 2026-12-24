@@ -408,7 +408,7 @@ def test_side_hole_keeps_the_holder_out_of_the_vice():
     setup = plan["setups"][0]["holding"]
     setup["z"] = [-10 - 25, -60]                                            # the holder's radius is 17 mm
     assert not select(part, features, plan)["refused"]
-    setup["z"] = [-10 - 15, -60]
+    setup["z"] = [-10 - 8, -60]
     assert "vice" in select(part, features, plan)["refused"][0]["reason"]
 
 
@@ -455,8 +455,10 @@ def test_countersink_is_sized_by_the_operation():
     del hole["csink_dia"], hole["csink_angle"]
     assert select(*milled(hole, op))["tools"][0] == tool
     assert "120 degrees" in select(*milled(hole, {**op, "info": {"angle": 120, "hole_dia": 6}}))["refused"][0]["reason"]
-    tiny = select(*milled(hole, {**op, "dia": 2.4, "bottom": -0.6, "info": {"angle": 90, "hole_dia": 1.2}}))
-    assert "does not go into the 1.2 mm hole" in tiny["refused"][0]["reason"]
+    tiny = {**op, "dia": 2.4, "bottom": -0.6, "info": {"angle": 90, "hole_dia": 1.2}}
+    assert select(*milled(hole, tiny))["tools"][0]["tip_dia"] < 1.2
+    tiny["info"]["angle"] = 60
+    assert "does not go into the 1.2 mm hole" in select(*milled(hole, tiny))["refused"][0]["reason"]
 
 
 def waist(fall, rise, op="od_finish", listed=True):
@@ -679,3 +681,97 @@ def test_tilted_pocket():
     for op in plan["operations"]:
         op.update(plane={"B": 45, "C": 0}, top=top, bottom=top - 4)
     assert [t["dia"] for t in select(part, features, plan)["tools"]] == [4]
+
+
+# ---- second round: the holder ran into something, or the floor is cut in two goes
+
+HOLE = {"type": "hole", "dia": 8, "depth": 12}
+
+
+@pytest.mark.parametrize("feature, op", [
+    (HOLE, {"type": "drill", "dia": 8, "bottom": -12}),
+    ({"type": "hole", "dia": 47, "depth": 20}, {"type": "bore_mill", "dia": 47, "bottom": -20}),
+    ({**HOLE, "csink_dia": 12}, {"type": "chamfer_mill", "dia": 12, "bottom": -2, "info": {"angle": 90, "hole_dia": 8}})])
+def test_long_raises_the_holder(feature, op):
+    usual = select(*milled(feature, op))["tools"][0]
+    long = select(*milled(feature, {**op, "info": {**op.get("info", {}), "long": True}}))
+    tool = long["tools"][0]
+    assert tool["stickout"] > usual["stickout"] and tool["stickout"] <= 15 * tool["dia"]
+    assert feature.get("csink_dia") or tool["holder_dia"] <= usual["holder_dia"]
+    assert "holder clear" in long["assignments"][0]["reason"]
+
+
+def test_long_does_not_touch_the_other_operations():
+    drill = {"type": "drill", "dia": 8, "bottom": -12}
+    got = by_op(select(*milled(HOLE, drill, {**drill, "info": {"long": True}})))
+    assert got[1][0]["stickout"] < got[2][0]["stickout"]
+
+
+def test_long_is_refused_when_there_is_nothing_longer():
+    refusal = select(*turned([(20, 0), (20, -60)], info={"long": True}))["refused"][0]
+    assert refusal["closest"].startswith("DNMG") and "further from the part" in refusal["reason"]
+
+
+def test_slim_holder_where_the_usual_one_does_not_fit():
+    """At B90, 18 mm above the vice: too near for the 34 mm nut of an 11 mm drill, not for a mini nut."""
+    hole = {"type": "hole", "dia": 11, "depth": 20, "at": [[30, 0, -10]], "dir": [-1, 0, 0]}
+    part, features, plan = milled(hole, {"type": "drill", "dia": 11, "plane": {"B": 90, "C": 0}, "top": 30, "bottom": 10})
+    plan["setups"][0]["holding"]["z"] = [-10 - 15, -60]
+    tool = select(part, features, plan)["tools"][0]
+    assert tool["holder_dia"] == 28 and "ER20M" in tool["info"]["holder"]
+
+
+def test_deep_countersink_gets_a_long_chamfer_tool():
+    hole = {**HOLE, "csink_dia": 12, "at": [[33, 0, -50]]}
+    op = {"type": "chamfer_mill", "dia": 12, "top": -50, "bottom": -52, "info": {"angle": 90, "hole_dia": 8}}
+    shaft = {"id": "f2", "surface": "cylinder", "area": 1, "box": [[-24, -24, -50], [24, 24, 0]], "origin": [0, 0, 0], "axis": [0, 0, 1], "radius": 24, "outward": True}
+    tool = select(*milled(hole, op, faces=[shaft]))["tools"][0]
+    assert tool["stickout"] >= 53 and tool["point_angle"] == 90
+
+
+@pytest.mark.parametrize("asked, corner", [(0, 0), (2, 2)])
+def test_floor_radius_of_the_operation_comes_first(asked, corner):
+    part, features, plan = pocket(60, 40, 6, 10, floor_r=1)
+    for op in plan["operations"]:
+        op["info"] = {"floor_r": asked}
+    assert {t["corner_r"] for t in select(part, features, plan)["tools"]} == {corner}
+
+
+@pytest.mark.parametrize("bore", [3.5, 4.2, 6, 8, 9.5])
+def test_mouth_of_a_small_bore_gets_a_small_bar(bore):
+    r = bore / 2
+    mouth = {"type": "id_finish", "features": ["F1"], "z_range": [0, -1]}
+    before = [{"type": "drill", "features": ["F1"], "dia": bore, "top": 0, "bottom": -20}]
+    result = select(*turned(inner=[(r + 1, 0), (r, -1), (r, -20)], op="id_finish", before=before, **{"z_range": mouth["z_range"]}))
+    bar, a = by_op(result)[2]
+    assert bar["min_bore"] < bore and bar["nose_r"] <= 0.2 and bar["stickout"] >= 1
+    assert a["feed"] <= 0.05 and a["depth_of_cut"] <= 0.4
+
+
+def test_countersink_beside_a_wall_is_no_wider_than_the_room():
+    """A 14 mm rim in a pocket floor, 8 mm from a wall that is 11 mm high."""
+    hole = {**HOLE, "dia": 12, "csink_dia": 14, "at": [[0, 0, -11]]}
+    op = {"type": "chamfer_mill", "dia": 14, "top": -11, "bottom": -12, "info": {"angle": 90, "hole_dia": 12}}
+    wall = {"id": "f2", "surface": "plane", "area": 1, "box": [[8, -20, -11], [8, 20, 0]], "origin": [8, 0, 0], "normal": [-1, 0, 0]}
+    assert select(*milled(hole, op, faces=[wall]))["tools"][0]["dia"] / 2 <= 8
+
+
+def rest(r, depth):
+    corners = {"type": "pocket", "open": True, "size": [40, 45], "corner_r": r, "floor_r": 0, "depth": depth}
+    return select(*milled(corners, {"type": "area_rough", "name": "AREA_REST_ROUGH", "bottom": -depth, "leave": {"wall": 0.3, "floor": 0.1}},
+                          {"type": "area_finish", "name": "AREA_REST_FINISH", "bottom": -depth}))
+
+
+def test_rest_cut_beside_a_high_wall_gets_a_long_neck():
+    result = rest(5, 60)
+    assert not result["refused"]
+    for a in result["assignments"]:
+        tool = by_op(result)[a["op"]][0]
+        assert tool["dia"] <= 10 and tool["info"]["reach"] >= 60 and tool["neck_dia"] < tool["dia"] and tool["corner_r"] <= 0.5
+        assert "foot of the walls" in a["info"]["notes"][0] and a["depth_of_cut"] <= tool["flute_len"]
+    assert {t["kind"] for t in rest(5, 25)["tools"]} == {"end_mill"}         # a square cutter wherever one reaches
+
+
+def test_rest_cut_is_refused_rather_than_done_with_a_bigger_cutter():
+    refused = rest(3, 60)["refused"]
+    assert len(refused) == 2 and "already cut" in refused[0]["reason"]

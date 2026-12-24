@@ -67,6 +67,18 @@ def _length(t, shank):
 
 
 @lru_cache
+def slim():
+    """The rotating tools once more, in a slim holder."""
+    out, holders = [], _read("catalogue.yaml")["slim_holders"]
+    for t in tools():
+        fit = next((h for h in holders if t.get("shank_dia", 99) <= h[0]), None) if "holder_dia" in t else None
+        if fit and fit[1] < t["holder_dia"]:
+            out.append({**t, "catalogue": t["catalogue"] + "_SLIM", "name": t["name"] + "_SLIM_HOLDER", "holder_dia": fit[1],
+                        "info": {**t["info"], "holder": f"{fit[2]} collet extension"}})
+    return out
+
+
+@lru_cache
 def tools():
     data, out = _read("catalogue.yaml"), []
     sizes = {k: _sizes(v) for k, v in data["drill_sizes"].items()}
@@ -76,7 +88,7 @@ def tools():
             _length(t, data["shank_length"])
             if "stickout" in t and "min_bore" not in t and "holder_dia" not in t:
                 t["holder_dia"] = next(d for shank, d in data["holders"] if t["shank_dia"] <= shank)
-            if "shape" in t:
+            if "size" in t and "shape" in t:
                 t["insert"] = f"{t['shape']} {t['size'][:2]} {t['size'][2:]} {round(t['nose_r'] * 10):02d}"
             words = {k: f"{v:g}" if isinstance(v, (int, float)) else v for k, v in t.items()}
             words.update(nn=f"{round(t.get('nose_r', 0) * 10):02d}", use="{use}")

@@ -18,6 +18,9 @@ shank_length: {3: 28, 4: 28, 5: 28, 6: 36, 8: 36, 10: 40, 12: 45, 14: 45, 16: 48
 
 # [shank up to, outside diameter of the nut]: ER16 ER20 ER25 ER32 ER40. UNVERIFIED, from memory
 holders: [[10, 28], [13, 34], [16, 42], [20, 50], [100, 63]]
+# Slim: collet extensions with a mini nut, only where the usual holder runs into the part. [shank up to, outside diameter, name].
+# Nut diameters as listed by Igeshi; that the extension behind the nut is no thicker is UNVERIFIED
+slim_holders: [[5, 12, ER8M], [7, 16, ER11M], [10, 22, ER16M], [13, 28, ER20M]]
 
 families:
 
@@ -62,6 +65,22 @@ families:
       - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 16, 20, 11.3]
       - [DCMT, 11T3, 55, 93, 11, [0.4, 0.8], A, 20, 27, 16.1]
       - [DCMT, 11T3, 55, 93, 11, [0.4, 0.8], A, 25, 32, 18.6]
+
+  # Small bores: [T] again, with the smallest inserts and nose 0.2 ...
+  - id: "{shape}{size}{nn}_{bar}{shank_dia}"
+    name: "ID_{use}_{shape}"
+    common: {kind: turn_id, tip: [1, -1], uses: [rough, finish], shape: CCMT, insert_angle: 80, lead_angle: 95, nose_r: 0.2}
+    fields: [size, edge_len, bar, shank, min_bore, f]
+    rows: [[03X1, 3, A, 4, 5, 2.5], [03X1, 3, A, 5, 6, 3], [04T1, 4, A, 6, 7, 3.5], [04T1, 4, A, 7, 8, 4],
+           [03X1, 3, E, 4, 5, 2.5], [03X1, 3, E, 5, 6, 3], [04T1, 4, E, 6, 7, 3.5], [04T1, 4, E, 7, 8, 4]]
+  # ... and solid carbide bars, Kyocera EZB-HP (catalogue chapter F, 2016): min bore, shank, length, f, depth behind the edge and
+  # nose are checked; the angles and the edge length are UNVERIFIED (drawn like an 80 degree tip at 95 degrees)
+  - id: "SOLID_BAR_D{min_bore}_R{nose_r}"
+    name: "ID_{use}_SOLID_BAR_D{min_bore}"
+    common: {kind: turn_id, tip: [1, -1], uses: [finish], shape: SOLID, bar: solid, insert_angle: 80, lead_angle: 95, nose_r: 0.15}
+    fields: [min_bore, shank, reach, f, max_depth, edge_len]
+    rows: [[2.5, 2.5, 10.5, 1.1, 0.25, 0.9], [3, 3, 13, 1.35, 0.3, 1], [3.5, 3.5, 15, 1.6, 0.4, 1.2], [4, 4, 20, 1.85, 0.4, 1.4],
+           [5, 5, 25, 2.35, 0.5, 1.7], [6, 6, 30, 2.85, 0.6, 2.1]]
 
   # ---- grooving outside. Widths and depths [K] type GBA; 1.1 to 2.65 are circlip widths (DIN 471 / 472).
   # 2.15 is not in [K], its depth is that of its neighbours: UNVERIFIED. So is nose_r 0.1 ([K] has 0.05 to 0.4).
@@ -206,12 +225,12 @@ families:
        [41, 40, 50, 124.1, 128.7, 157.6], [42, 40, 55, 127.6, 132.6, 161], [43, 40, 55, 130.6, 135.6, 165], [44, 40, 55, 133.6, 138.6, 168],
        [45, 40, 55, 136.6, 141.6, 173], [46, 40, 55, 139.6, 144.6, 177], [47, 40, 55, 142.6, 147.6, 180], [48, 40, 55, 145.6, 150.6, 184],
        [49, 40, 55, 148.6, 153.6, 187], [50, 40, 55, 151.6, 156.6, 191]]
-  # 90 degree NC spot drills: lengths UNVERIFIED
+  # 90 degree NC spot drills, lengths as in the Ruko and Guehring catalogues (the same)
   - id: "SPOT_D{dia}"
     name: "D{dia}_SPOT_DRILL"
     common: {kind: spot_drill, point_angle: 90, tip_dia: 0, flutes: 2}
     fields: [dia, l1, flute_len]
-    rows: [[6, 66, 20], [8, 79, 25], [10, 89, 25], [12, 102, 30], [16, 115, 35], [20, 131, 40]]
+    rows: [[3, 46, 12], [4, 55, 12], [5, 62, 14], [6, 66, 16], [8, 79, 21], [10, 89, 25], [12, 102, 30], [16, 115, 38], [20, 131, 45]]
 
   # ---- machine reamers H7, DIN 212 [W]; 40 mm of the shank taken as held (UNVERIFIED)
   - id: "REAMER_D{dia}H7"
@@ -293,6 +312,13 @@ families:
     common: {kind: bull_mill, flutes: 3, for: [aluminium]}
     fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
     rows: [[12, 12, 11.5, 83, 26, 36, [2.5, 3, 4]], [16, 16, 15.5, 92, 32, 42, [2.5, 4]]]
+  # with a long ground neck and short flutes, for light cuts beside high walls [G] (articles 4269 and 3362)
+  - id: "BULL_D{dia}_R{corner_r}_NECK{reach}"
+    name: "D{dia}_BULLMILL_R{corner_r}_LONG_NECK"
+    common: {kind: bull_mill, flutes: 4}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
+    rows: [[6, 6, 5.7, 80, 6, 39, [0.3, 0.5, 1, 1.5]], [8, 8, 7.7, 100, 8, 59, [0.5, 1, 2]], [10, 10, 9.5, 120, 10, 73, [0.5, 1, 2]],
+           [12, 12, 11.5, 120, 12, 73, [0.5, 1, 1.5, 2]], [12, 12, 11.5, 150, 18, 98, [0.5, 1, 1.5, 2]]]
   # balls have no ground neck either: reach = flutes
   - id: "BALL_D{dia}"
     name: "D{dia}_BALLMILL"
@@ -318,6 +344,13 @@ families:
     common: {kind: chamfer_mill, point_angle: 90, flutes: 6}
     fields: [dia, shank_dia, tip_dia, l1, flute_len]
     rows: [[6, 6, 1.5, 57, 2.25], [8, 8, 2, 63, 3], [10, 10, 3, 72, 3.5], [12, 12, 3, 83, 4.5], [16, 16, 4, 92, 6], [20, 20, 6, 92, 7]]
+  # Long shank 90 degree NC spot drills, OSG list 1250, as chamfer and countersink tools with a pointed tip. The shank is as
+  # thick as the cutter, so it can be held anywhere: 8 x D stick out here (own choice), the overall length would allow more.
+  - id: "CHAMFER_D{dia}_90_LONG"
+    name: "D{dia}_CHAMFER_90_LONG"
+    common: {kind: chamfer_mill, point_angle: 90, tip_dia: 0, flutes: 2, hss: true, spare: true}
+    fields: [dia, flute_len, overall, stickout]
+    rows: [[6, 20, 150, 48], [8, 26, 150, 64], [10, 30, 200, 80], [12, 36, 200, 96], [16, 41, 250, 128], [20, 53, 250, 160]]
   # countersinks 90 degrees, DIN 335 C [W]
   - id: "CSINK_D{dia}_90"
     name: "D{dia}_COUNTERSINK_90"

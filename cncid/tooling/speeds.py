@@ -44,7 +44,8 @@ class Speeds:
             inside, finish = t["kind"] == "turn_id", job.type.endswith("finish")
             row = d["turn"]["bore_" * inside + ("finish" if finish else "rough")]
             css, feed = row[:2]
-            left = job.op.get("info", {}).get("depth_of_cut", 0.4)
+            left = min(job.op.get("info", {}).get("depth_of_cut", 0.4), t.get("max_depth", 1))
+            feed = min(feed, t["nose_r"] / 4) if t["nose_r"] < 0.4 else feed            # a small nose breaks at a big feed
             stiff = min(2, max(1, t["shank_dia"] / 12)) if inside else 1    # a thick bar takes more; own choice
             slim = {55: 0.75, 35: 0.5}.get(t["insert_angle"], 1)            # a sharp point takes less; own choice
             depth = left if finish else min(row[2] * stiff * slim, t["edge_len"] / 2)

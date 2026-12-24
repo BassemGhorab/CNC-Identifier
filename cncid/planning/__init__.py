@@ -1,4 +1,6 @@
-"""Planner stage. Entry point: make_plan(part, features, material='aluminium', tap=False) -> plan.json
+"""Planner stage. Entry point: make_plan(part, features, material='aluminium', tap=False, avoid=()) -> plan.json
+Second ways: failures() and leftovers() turn what went wrong with a plan into `avoid` for the next one: the other side, the other
+end first, halves from both ends, milling instead of drilling.
 
 turning.py  round parts: setups, stock and grip from the half-section; bores
 milling.py  parts from plate or block: outside, stock and vice
@@ -7,6 +9,8 @@ stock.yaml  standard sizes, allowances and clearances
 
 What an operation carries in `info`:
   drill          pilot: true before a bore_mill
+  drill, pocket_*  half: true when the other half is cut from the far end
+  any            long: true asks for the tool whose holder stays highest, after a shorter one ran into something
   any hole op    at: [[x, y, z], ...] in the PART frame where it is not the feature's own: a turned bore, a countersink at the far end
   area_*         limit: [xmin, ymin, xmax, ymax] in the PLANE frame; gap: the narrowest gap that the cutter
                  has to pass, between bosses or between the shoulders beside a flat
@@ -23,7 +27,7 @@ from .. import contracts as c
 from . import milling, turning
 from .common import EPS, Failures, end_of
 
-__all__ = ["classify", "failures", "make_plan"]
+__all__ = ["classify", "failures", "leftovers", "make_plan"]
 
 
 def _turnable(f, length):
@@ -68,7 +72,22 @@ def failures(plan, tools, skipped=()):
     """What later stages could not do with a plan, for make_plan(avoid=...). `skipped`: info.skipped of the program record.
 
     Entries of all rounds belong together: pass the old ones along with the new ones."""
-    lost = {r["op"]: r["reason"] for r in [*tools["refused"], *skipped] if "nothing it can remove" not in r["reason"]}
+    return _entries(plan, {r["op"]: r["reason"] for r in [*tools["refused"], *skipped] if "nothing it can remove" not in r["reason"]})
+
+
+def leftovers(plan, verify):
+    """What the simulation found wrong although no stage said so, as entries for make_plan(avoid=...).
+
+    Corners that only keep a tool's radius are left out: another way would leave them too."""
+    lost = {}
+    for f in verify["features"]:
+        if not f["passed"] and "corner left with" not in f.get("note", ""):
+            lost.update({o["id"]: f"{f['id']}: {f.get('note', 'not as drawn')}" for o in plan["operations"] if f["id"] in o["features"]})
+    lost.update({c["op"]: c["info"].get("note", c["kind"]) for c in verify["collisions"]})
+    return _entries(plan, lost)
+
+
+def _entries(plan, lost):
     front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
     return [{"type": o["type"], "features": o["features"], "front": front[o["setup"]], "info": o.get("info", {}), "reason": lost[o["id"]]}
             for o in plan["operations"] if o["id"] in lost]
@@ -84,6 +103,7 @@ def make_plan(part, features, material="aluminium", tap=False, avoid=()):
         body = milling.plan(part, _for_milling(features, -part["envelope"]["min"][2]), tap, failed)
     else:
         body = (milling if process == "milling" else turning).plan(part, features, tap, failed)
+    failed.lengthen(body)
     notes = [f"The material is {material}; the .stp file does not say.", *body.pop("notes")]
     tapped = {i for o in body["operations"] if o["type"] == "tap" for i in o["features"]}
     hints = {f["id"]: f"{f['id']} matches {f['thread_hint']}" for f in features["features"] if f.get("thread_hint")}

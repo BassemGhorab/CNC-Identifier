@@ -14,7 +14,7 @@ from OCP.TopoDS import TopoDS
 import cad
 from cncid import features as recogniser
 from cncid import geometry, tooling
-from cncid.planning import make_plan
+from cncid.planning import failures, leftovers, make_plan
 from test_planning import verify
 
 DOWN, UP = (0, 0, -1), (0, 0, 1)
@@ -155,9 +155,9 @@ SHAPES = {
 }
 
 
-def load(name, folder):
+def load(name, folder, shape=None):
     path, writer = folder / f"{name}.stp", STEPControl_Writer()
-    writer.Transfer(cad.clean(SHAPES[name][0]()), STEPControl_StepModelType.STEPControl_AsIs)
+    writer.Transfer(cad.clean(shape or SHAPES[name][0]()), STEPControl_StepModelType.STEPControl_AsIs)
     writer.Write(str(path))
     solid = geometry.load(path, axis="Z")
     return solid, recogniser.recognise(solid)
@@ -205,3 +205,74 @@ def test_areas_run_out_into_the_raw_stock(tmp_path):
         assert op["setup"] == 2 or op["info"]["limit"][2] == end + more
         grip = max(plan["setups"][0]["holding"]["z"]) if plan["setups"][0]["setup_from_part"][2][2] > 0 else None
         assert grip is None or op["setup"] == 2 or op["info"]["limit"][2] < -grip - 10
+
+
+def test_an_open_slot_too_narrow_for_the_outline_is_cut_from_the_nearer_end(tmp_path):
+    plate = cad.cut(cad.box(-60, 60, -30, 30, -50, 0), *(cad.box(*x, -31, 31, -38, 1) for x in ((-61, -40), (40, 61))),
+                    *(cad.box(*x, -4, 4, -51, 1) for x in ((-61, -52), (52, 61))))
+    solid, features = load("feet", tmp_path, plate)
+    plan = verify(solid.data, features, make_plan(solid.data, features))
+    slots = [o for o in plan["operations"] if o["name"].startswith("SLOT_")]
+    assert slots and all(o["info"]["gap"] <= 8.7 and o["top"] - o["bottom"] == 12.5 for o in slots)
+
+
+def test_a_refused_operation_is_planned_another_way(tmp_path):
+    """The other end, then halves from both ends, then a mill."""
+    part = cad.cut(cad.box(-30, 30, -30, 30, -60, 0), cad.drill(8, (0, 0, 0), DOWN, 60), cad.drill(6.6, (20, 0, 0), DOWN, 60))
+    (solid, features), avoid, seen = load("deep", tmp_path, part), [], []
+    hole = next(f["id"] for f in features["features"] if f.get("dia") == 8)
+    for _ in range(4):
+        plan = verify(solid.data, features, make_plan(solid.data, features, avoid=avoid))
+        mine = [o for o in plan["operations"] if hole in o["features"]]
+        front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
+        seen.append([(o["type"], front[o["setup"]], o.get("info", {}).get("half", False)) for o in mine])
+        avoid += failures(plan, {"refused": [{"op": o["id"], "reason": "too deep"} for o in mine]})
+    assert seen[:2] == [[("drill", True, False)], [("drill", False, False)]]
+    assert sorted(seen[2]) == [("drill", False, True), ("drill", True, True)] and seen[3][-1][0] == "bore_mill"
+
+
+def test_leftovers_name_the_operations_of_what_is_uncut(tmp_path):
+    solid, features = load("two_bosses", tmp_path)
+    plan = make_plan(solid.data, features)
+    boss = next(f["id"] for f in features["features"] if f["type"] == "boss")
+    said = lambda note: leftovers(plan, {"features": [{"id": boss, "passed": False, "note": note}], "collisions": []})      # noqa: E731
+    assert {e["type"] for e in said("up to 3 mm is left")} == {o["type"] for o in plan["operations"] if boss in o["features"]}
+    assert said("corner left with R2.0") == []
+
+
+def planned(shape, folder):
+    solid, features = load("made", folder, shape)
+    plan = verify(solid.data, features, make_plan(solid.data, features))
+    assert plan["not_planned"] == []
+    return plan["operations"]
+
+
+def test_steps_and_edges_of_a_small_bore_are_milled(tmp_path):
+    """No boring bar goes into a hole of 8."""
+    ops = planned(cad.turned([(33, 0), (40, 0), (40, -15), (6, -15), (4, -13), (4, -3), (33, -3)]), tmp_path)
+    assert [o["dia"] for o in ops if o["type"] in ("drill", "bore_mill", "chamfer_mill")] in ([8, 66, 12], [8, 12, 66])
+    assert not any(o["type"].startswith("id_") for o in ops)
+
+
+def test_a_chamfered_hole_in_the_floor_of_a_bore_is_countersunk(tmp_path):
+    ops = planned(cad.turned([(26, 0), (40, 0), (40, -45), (0, -45), (0, -31.5), (7.5, -27), (7.5, -16.5), (8, -16), (26, -16)]), tmp_path)
+    mill, sink = (next(o for o in ops if o["type"] == t) for t in ("bore_mill", "chamfer_mill"))
+    assert mill["bottom"] == -16 and (sink["top"], sink["bottom"], sink["dia"], sink["info"]["hole_dia"]) == (-16, -16.5, 16, 15)
+
+
+def test_a_hole_through_a_wall_is_drilled_from_outside(tmp_path):
+    bracket = cad.cut(cad.box(-40, 40, -25, 25, -40, 0), cad.box(-41, 28, -26, 26, -30, 1), cad.drill(5, (28, 10, -12), (1, 0, 0), 14))
+    drill = next(o for o in planned(bracket, tmp_path) if o["type"] == "drill")
+    assert drill["top"] == 40 and drill["bottom"] < 28
+
+
+def test_tight_corners_of_a_shallow_pocket_beside_a_deep_outline(tmp_path):
+    block = cad.cut(cad.box(-20, 20, -15, 15, -60, 0), cad.box(-8, 8, -16, 5, -20, 1, r=4))
+    ops = [o for o in planned(block, tmp_path) if o["name"].startswith("AREA")]
+    assert [o["bottom"] for o in ops] == [-60.5, -60.5, -20, -20] and ops[3]["name"] == "AREA_REST_FINISH"
+
+
+def test_pocket_with_one_rounded_foot(tmp_path):
+    ops = planned(cad.turned([(0, 0), (8.5, 0), (8.5, -16), (20, -16, "r", 0.8), (20, -10), (50, -10), (50, -34), (0, -34)]), tmp_path)
+    assert [(o["name"], o["info"]["floor_r"]) for o in ops if o["name"].startswith("POCKET")] == [
+        ("POCKET_ROUGH", 0), ("POCKET_FINISH", 0), ("POCKET_FOOT", 0.8)]

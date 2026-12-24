@@ -151,14 +151,23 @@ class Around:
         """The highest material within `radius` of any of these tool positions, or None."""
         if not len(self.points) or not len(path):
             return None
+        z = self.points[self._near(path) < (radius + 0.5) ** 2, 2]
+        return float(z.max()) if len(z) else None
+
+    def in_cone(self, path, low, tip, grow, radius):
+        """Does a cone get into the material? Its radius is `tip` at height `low` and grows by `grow` per mm up to `radius`."""
+        if not len(self.points) or not len(path):
+            return False
+        return bool(np.any(np.sqrt(self._near(path)) < np.minimum(radius, tip + (self.points[:, 2] - low) * grow) - 0.05))
+
+    def _near(self, path):
+        """Square of the distance of every point to the nearest tool position, seen along the tool."""
         path = path[::max(1, len(path) // 200)]
         key = path.tobytes()
         if key not in self.near:                            # many tools share the same path, a drill's for one
             self.near[key] = np.concatenate([np.min(np.sum((q[:, None, :2] - path[None]) ** 2, 2), 1)
                                              for q in np.array_split(self.points, len(self.points) // 2000 + 1)])
-        near = self.near[key]
-        z = self.points[near < (radius + 0.5) ** 2, 2]
-        return float(z.max()) if len(z) else None
+        return self.near[key]
 
 
 class Grip:
