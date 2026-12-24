@@ -90,27 +90,42 @@ def attempt(stp, axis, material, tap):
     solid = geometry.load(stp, axis=axis)
     part = c.check("part", solid.data)
     feats = c.check("features", features_stage.recognise(solid))
+
+    def round_of(avoid):
+        plan = c.check("plan", planning.make_plan(part, feats, material=material, tap=tap, avoid=avoid))
+        tools = c.check("tools", tooling.select(solid, feats, plan))
+        c.check_chain(part, feats, plan, tools)
+        records = toolpath(part, feats, plan, tools, solid)
+        new = planning.failures(plan, tools, records[0].get("info", {}).get("skipped", []))
+        return new, {"part": part, "features": feats, "plan": plan, "tools": tools, "cnci": records}
+
+    def judged(r):
+        return {**r, "verify": c.check("verify", verify.run(solid, feats, r["cnci"]))}
+
     avoid, best = [], None
     for _ in range(ROUNDS):
         try:
-            plan = c.check("plan", planning.make_plan(part, feats, material=material, tap=tap, avoid=avoid))
-            tools = c.check("tools", tooling.select(solid, feats, plan))
-            c.check_chain(part, feats, plan, tools)
-            records = toolpath(part, feats, plan, tools, solid)
+            new, r = round_of(avoid)
         except (ValueError, NotImplementedError):
             if best is None:
                 raise
             break                                           # no further way; an earlier round stands
-        new = planning.failures(plan, tools, records[0].get("info", {}).get("skipped", []))
-        lost = len(new) + len(plan["not_planned"])
+        lost = len(new) + len(r["plan"]["not_planned"])
         if best is None or lost < best[0]:
-            best = lost, {"part": part, "features": feats, "plan": plan, "tools": tools, "cnci": records}
+            best = lost, r
         if not lost or all(e in avoid for e in new):
             break
         avoid = avoid + new
-    r = best[1]
-    r["verify"] = c.check("verify", verify.run(solid, feats, r["cnci"]))
-    return r
+    result = judged(best[1])
+    if not result["verify"]["passed"]:                      # what only the simulation could see gets another way too
+        seen = planning.leftovers(result["plan"], result["verify"])
+        if any(e not in avoid for e in seen):
+            try:
+                other = judged(round_of(avoid + seen)[1])
+            except (ValueError, NotImplementedError):
+                return result
+            result = max(result, other, key=_rank)          # the first one on a tie
+    return result
 
 
 def _rank(r):
