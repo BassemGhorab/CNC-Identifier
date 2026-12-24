@@ -1743,7 +1743,7 @@ def family_e(rng):
             free = L / 2 - xw
             rh, rl = round(rng.uniform(0.5, 0.95) * H), round(rng.uniform(0.5, 0.95) * free)
             rt = rng.choice((5, 6, 8, 10))
-            rr = rng.choice([q for q in (3, 4, 5, 6, 8, 10) if 8 * q >= rh] or [0])
+            rr = rng.choice([q for q in (3, 4, 5, 6, 8, 10) if 8 * q >= H] or [0])       # rule 3: down from the top of the wall
             ys = [0.0] if narrow < 60 or rng.random() < 0.6 else [-narrow / 4, narrow / 4]
             if rr and rl > rr + 6 and narrow / 2 / len(ys) - rt / 2 > max(rr * 2, 10):
                 for y in ys:
