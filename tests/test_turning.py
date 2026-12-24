@@ -191,7 +191,7 @@ def errors(left, wanted, corners=(), zone=None):
 
     def worst(bad, other):
         parts = [g for g in shapely.get_parts(bad) if g.area > 1e-9]
-        return max((shapely.distance(shapely.Point(q), other) for g in parts for q in shapely.get_coordinates(g)), default=0)
+        return max((shapely.distance(shapely.Point(q), other) for g in parts for q in shapely.get_coordinates(g.segmentize(0.3))), default=0)
     return worst(wanted.difference(left), left), worst(left.difference(wanted).difference(allowed), wanted)
 
 
@@ -217,7 +217,7 @@ def test_t01_is_finished(rough, finish):
     wanted = section(job["features"]["turned_profile"])
     for n, zone in ((2, (-0.1, -108.9)), (6, (-109.1, -159.9))):
         gouge, uncut = errors(ops[n], wanted, t01_corners(rough) + [(15, -70, rough), (15, -110, rough)], zone)
-        assert gouge < GOUGE and uncut < (0.8 if n == 2 else 0.42)      # the 0.7 deep groove is still full in op 2
+        assert gouge < GOUGE and uncut < (0.9 if n == 2 else 0.42)      # the groove is still full in op 2: 0.89 from its rim
         assert errors(ops[n], wanted.buffer(0.09).intersection(shapely.box(0, -160, 30, 0)), (), (zone[0] - 0.4, zone[1]))[0] < GOUGE
 
 
@@ -286,6 +286,18 @@ def test_free_angle_decides_what_is_reached_in_a_recess():
     assert errors(ops[2], wanted, (), (0, -39))[1] > 0.8                                    # 80 degree insert: 5 degrees
     assert errors(left, wanted)[0] < GOUGE and errors(left, wanted, (), (-40, -42))[1] > 1
     assert_clean(left, job, [(12, -55, 0.4)], (-48, -80))
+
+
+def test_a_neck_is_followed_only_if_the_operation_lists_it():
+    neutral = {**CNMG, "catalogue": "V", "insert_angle": 35, "lead_angle": 72.5, "edge_len": 16, "nose_r": 0.4}
+    outer = [{**s, "feature": t} for s, t in zip(line((0, 0), (20, 0), (20, -10), (15, -15), (20, -20), (20, -80), (0, -80)), ("F1", "F1", "F9", "F9", "F1", "F1"))]
+    for listed in (True, False):
+        job = make_job(outer, 45, 80, [(*o[:3], neutral) if o[1] == "od_finish" or o[1] == "od_rough" else o for o in SHAFT])
+        for op in job["plan"]["operations"]:
+            op["features"] = ["F1", "F9"] if listed else ["F1"]
+        _, left, _ = run(job)
+        gouge, uncut = errors(left, section(job["features"]["turned_profile"]), [(15, -15, 0.4)])
+        assert gouge < GOUGE and (uncut < UNCUT if listed else uncut > 3)
 
 
 def test_two_setups_meet_inside_a_cylinder_and_work_starts_in_the_middle():
@@ -377,6 +389,24 @@ def test_groove_with_broken_rims_is_one_operation(over):
     assert_clean(left, job, corners)
     assert not ops[3].intersection(shapely.box(19.9, -60, 19.99, -20)).is_empty
     assert ops[3].intersection(shapely.box(19, -27 if not over else -60, 19.99, -20 if not over else -53)).area > 0.99 * 0.99 * 7
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_groove_inside_a_wider_groove(over):
+    """Two operations: the wide one goes over the narrow one, which is found afterwards inside it."""
+    shape = [("F1", (0, 0), (20, 0)), ("F1", (20, 0), (20, -10)), ("F2", (20, -10), (15, -10)), ("F2", (15, -10), (15, -25)),
+             ("F3", (15, -25), (14.3, -25)), ("F3", (14.3, -25), (14.3, -26.6)), ("F3", (14.3, -26.6), (15, -26.6)),
+             ("F2", (15, -26.6), (15, -40)), ("F2", (15, -40), (20, -40)), ("F1", (20, -40), (20, -80)), ("F1", (20, -80), (0, -80))]
+    outer = [{**line(a, b)[0], "feature": t} for t, a, b in shape]
+    feats = [{"id": i, "type": "od_groove", "faces": ["f2"], "z": z, "parent": p} for i, z, p in (("F2", [-10, -40], "F1"), ("F3", [-25, -26.6], "F2"))]
+    narrow = {**GROOVE, "catalogue": "N", "nose_r": 0.1, "width": 1.6}
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-10, -40), GROOVE), (1, "od_groove", (-25, -26.6), narrow)], features=feats)
+    job["features"]["features"][0]["z"], job["plan"]["operations"][-1]["features"] = [0, -80], ["F3"]
+    corners = [(15, -10, 0.2), (15, -40, 0.2), (14.3, -25, 0.1), (14.3, -26.6, 0.1)]
+    job, corners = (swapped(job, 80.0), [(r, -80 - z, n) for r, z, n in corners]) if over else (job, corners)
+    _, left, ops = run(job)
+    assert_clean(left, job, corners)
+    assert ops[7].intersection(shapely.box(14.3, -40, 15, -10)).area > 0.7 * 30 - 0.05                  # nothing of the narrow one yet
 
 
 # ---- whole parts with bores, planned here so that these tests need no Planner

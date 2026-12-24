@@ -69,7 +69,7 @@ class Cut:
         """How far the bar can go: the tip stays above material that is in the way of the bar and not of the insert."""
         self.hole = max(self.tool.get("min_bore", 1) / 2 - 0.02, 0.5)
         core = self.stock.intersection(shapely.box(-self.hole, -1e4, 1, 1e4))
-        block = core.bounds[3] if core.area > 1e-3 else -math.inf
+        block = core.bounds[3] - 1e-6 if core.area > 1e-3 else -math.inf
         if block > self.start - 0.05:
             raise ValueError(f"operation {self.op['id']}: boring needs a hole of {2 * self.hole:.1f} mm to start from")
         wall = self.stock_box(max(self.end, block), self.start)
@@ -182,14 +182,22 @@ class Cut:
         return sorted(out, key=lambda g: g[1])
 
     def without_grooves(self, chain, keep=()):
-        for f, i, j in reversed(self.grooves(chain)):
-            if f["id"] not in keep:
-                p, q = chain[i].a, chain[j].b
-                x = min(p.real, q.real)
-                pts = [p, complex(x, p.imag), complex(x, q.imag), q]
-                tag = f["id"] if p.real > q.real + 1e-6 else f.get("parent")          # a fall is left to without_recesses
-                chain[i:j + 1] = [Seg(a, b, tag=tag) for a, b in zip(pts, pts[1:]) if abs(b - a) > 1e-6]
-        return chain
+        """The grooves bridged, a groove inside another one first; those to keep stay, and so does what is around them."""
+        keep, done = set(keep), set()
+        while True:
+            found = [g for g in self.grooves(chain) if g[0]["id"] not in done]
+            kept = [(i, j) for f, i, j in found if f["id"] in keep]
+            found = [g for g in found if g[0]["id"] not in keep and not any(g[1] <= i and j <= g[2] for i, j in kept)]
+            if not found:
+                return chain
+            f, i, j = min(found, key=lambda g: g[2] - g[1])
+            done.add(f["id"])
+            p, q = chain[i].a, chain[j].b
+            x = min(p.real, q.real)
+            pts = [p, complex(x, p.imag), complex(x, q.imag), q]
+            # a fall is left to without_recesses; else it is part of what it was cut into
+            tag = "gap" if p.real > q.real + 1e-6 else f.get("parent")
+            chain[i:j + 1] = [Seg(a, b, tag=tag) for a, b in zip(pts, pts[1:]) if abs(b - a) > 1e-6]
 
     def without_recesses(self, chain):
         """Level lines over every fall of the profile that belongs to a feature of another operation."""
@@ -216,7 +224,7 @@ class Cut:
         """Path of the programmed point along the profile (+ leave), over the grooves, and `beyond` past the range."""
         chain = self.profile()
         self.open = self.start >= chain[0].a.imag - 0.01                            # begins at the free end
-        chain = self.without_recesses(straight_after_peak(self.without_grooves(chain)))
+        chain = self.without_recesses(straight_after_peak(self.without_grooves(chain), self.op["features"]))
         chain, first = shift(chain, leave), self.start + 0.5
         if not self.open:
             chain_x, top = height(chain, self.start), self.stock_box(self.start, self.start + 2)

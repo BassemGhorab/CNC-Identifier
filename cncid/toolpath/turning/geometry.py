@@ -218,12 +218,14 @@ def height(chain, z):
                default=-math.inf)
 
 
-def straight_after_peak(chain):
-    """The chain up to its largest x, and from there straight on along -Z: the far side is cut from the other end."""
+def straight_after_peak(chain, own):
+    """The chain up to its largest x, and from there straight on along -Z: the far side is cut from the other end.
+
+    If it gets there more than once, the last time counts among the segments tagged as `own`."""
     peak = (-math.inf, 0, 0)
     for i, s in enumerate(chain):
         for u in (0, 1, *([where(s, s.c + abs(s.a - s.c))] if s.turn < 0 else [])):
-            if 0 <= u <= 1 and at(s, u).real > peak[0] + 1e-6:
+            if 0 <= u <= 1 and at(s, u).real > peak[0] + (-1e-6 if s.tag in own else 1e-6):
                 peak = (at(s, u).real, i, u)
     _, i, u = peak
     p = at(chain[i], u)
