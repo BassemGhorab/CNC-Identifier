@@ -1,4 +1,4 @@
-"""What both planners share: the stock table, the list of operations and the two ends of a part."""
+"""What both planners share: the stock table, the two ends of a part, and the list of operations."""
 import math
 from pathlib import Path
 
@@ -29,6 +29,11 @@ def standard(form, need, notes):
     return size
 
 
+def tip(dia, angle=118):
+    """Height of the point of a drill."""
+    return dia / 2 / math.tan(math.radians(angle / 2))
+
+
 def end_of(f, length):
     """'front' or 'back' if a flat feature is one of the two end faces of the part, else None."""
     if f["type"] not in ("face", "flat_face"):
@@ -50,22 +55,21 @@ class Side:
     def __init__(self, length, front_first=True):
         self.length, self.front_first = length, front_first
         self.first, self.second = ("front", "back") if front_first else ("back", "front")
+        self.matrix = {n: frames.IDENTITY if (n == 1) == front_first else frames.flip(length) for n in (1, 2)}
 
     def z(self, z):
         """part <-> local; the same formula both ways."""
         return num(z if self.front_first else -self.length - z)
 
     def setup(self, n, kind, z, note):
-        front = (n == 1) == self.front_first
-        return {"id": n, "setup_from_part": frames.IDENTITY if front else frames.flip(self.length),
-                "holding": {"kind": kind, "z": [self.z(v) for v in z], "note": note}}
+        return {"id": n, "setup_from_part": self.matrix[n], "holding": {"kind": kind, "z": [self.z(v) for v in z], "note": note}}
 
 
 class Operations(list):
-    def __init__(self, mode):
-        super().__init__()
-        self.mode = mode
+    def add(self, setup, kind, name, features, mode="mill", plane=None, **more):
+        self.append({"id": len(self) + 1, "setup": setup, "type": kind, "mode": mode, "name": name, "features": list(features),
+                     "plane": plane or {"B": 0, "C": 0}, **more})
 
-    def add(self, setup, kind, name, features, **more):
-        self.append({"id": len(self) + 1, "setup": setup, "type": kind, "mode": self.mode, "name": name,
-                     "features": features, "plane": {"B": 0, "C": 0}, **more})
+    def add_cuts(self, setup, cuts):
+        for c in sorted(cuts, key=lambda c: c.rank):
+            self.add(setup, c.kind, c.name, c.features, plane=c.plane, top=num(c.top), bottom=num(c.bottom), **c.more)

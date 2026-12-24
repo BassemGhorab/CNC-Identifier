@@ -10,22 +10,41 @@ turning:
   dia_allowance_part: 0.01  # ... plus this share of the diameter
   face_allowance: 2     # at each end
   overlap: 2            # setup 1 cuts this far past the largest diameter
-  jaw_clearance: 5      # between the deepest cut and the jaws
+  jaw_clearance: [5, 1.5]   # between the deepest cut and the jaws: wanted, and least if the grip is short otherwise
   jaw_margin: 1         # the jaws stay this far from shoulders, chamfers and grooves
   min_grip: [15, 0.3]   # raw bar: at least this long, and this share of the free length
   min_grip_finished: [8, 0.25]
-  least_grip: 3         # a finished cylinder shorter than this cannot be held at all
+  min_grip_dia: 0.1     # ... and this share of the diameter
+  least_contact: 3      # a finished cylinder that touches the jaws over less than this cannot be held at all
   max_overhang: 4       # free length / diameter above which a tailstock is advised
+  min_bored: 14         # smaller bores are drilled to size
+  max_pilot: 30         # largest drill before boring
+  bore_overrun: 0.5     # through bores are bored this far past the end of the part ...
+  bar_overrun: 3        # ... and a boring bar needs this much room behind the end of its cut
+  recess_depth: 25      # deepest recess that a grooving insert reaches
+  recess_depth_inside: 4.5
   leave: {x: 0.4, z: 0.1}
 
 milling:
   face_allowance: 2     # on top
   side_allowance: 3     # least, around the outline
   overcut: 0.5          # contours and through holes go this far past the back face
+  break_in: 0.2         # a hole that ends in another one goes this far past the end of its wall
   cutter_clearance: 1   # between a cutter and the jaws
   drill_clearance: 0.5  # between the tip of a drill and the gripped zone
+  jaw_clearance: 5      # wanted between the last cut and the jaws on finished sides
+  jaw_height: 50
+  max_depth: 90         # a deeper outline is cut in two halves, one from each end
+  side_clearance: 32    # from the axis of a tool at B90 to the grip; less for smaller B
+  side_reach: 32        # the same from the edge of an area that is cleared, where the cutter overhangs
   min_grip: [6, 0.15]   # setup 1: at least this deep, and this share of the part's height
   min_grip_finished: [3, 0.2]
-  max_grip_finished: 0.6
+  squeezed_bore: 0.4    # jaws that press across a bore wider than this share of their distance are avoided
   max_drill: 20         # larger holes are milled
+  deep_mouth: 3         # a through hole whose mouth lies deeper than this many diameters is drilled from the other end
+  wide_gap: 26          # bosses closer than this get a second pass with a cutter that fits between them
+  ball_overrun: 10      # how far a ball mill goes below a rounded edge, so that it meets the wall
+  foot: 9               # height of the foot of a free-form wall that the ball cannot reach; enough for a 20 mm ball
   leave: {wall: 0.3, floor: 0.1}
+
+thread_pitch: {2: 0.4, 2.5: 0.45, 3: 0.5, 4: 0.7, 5: 0.8, 6: 1, 8: 1.25, 10: 1.5, 12: 1.75, 14: 2, 16: 2, 18: 2.5, 20: 2.5, 24: 3}

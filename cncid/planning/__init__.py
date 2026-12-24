@@ -1,4 +1,23 @@
-"""Planner stage. Entry point: make_plan(part, features, material='aluminium') -> plan.json"""
+"""Planner stage. Entry point: make_plan(part, features, material='aluminium', tap=False) -> plan.json
+
+turning.py  round parts: setups, stock and grip from the half-section; bores
+milling.py  parts from plate or block: outside, stock and vice
+live.py     holes, pockets, areas, flats, T-slots and chamfers in any plane, for both
+stock.yaml  standard sizes, allowances and clearances
+
+What an operation carries in `info`:
+  drill          pilot: true before a bore_mill
+  any hole op    at: [[x, y, z], ...] in the PART frame where it is not the feature's own: a turned bore, a countersink at the far end
+  area_*         limit: [xmin, ymin, xmax, ymax] in the PLANE frame; gap: the narrowest gap that the cutter
+                 has to pass, between bosses or between the shoulders beside a flat
+  bore_mill      floor_r: radius between wall and floor of a blind bore, for a bull-nose cutter
+  t_slot_mill    part: "head", head_height, neck_width, head_width
+  tap            pitch, thread_dia
+  od/id_groove   recess: true, width, depth, when it clears a recess between larger diameters; `features` are all that lie in it
+  chamfer_mill   countersinks only, which also have `dia`: angle (included), hole_dia
+surface_finish and waterline_finish span the heights top..bottom of their free-form surface; for a rounded edge `bottom` leaves room
+for the ball below the rounding.
+"""
 from .. import contracts as c
 from . import milling, turning
 from .common import EPS, end_of
@@ -28,11 +47,15 @@ def classify(part, features):
 def make_plan(part, features, material="aluminium", tap=False):
     c.check("part", part), c.check("features", features)
     process, reason = classify(part, features)
-    body = (milling if process == "milling" else turning).plan(part, features)
+    body = (milling if process == "milling" else turning).plan(part, features, tap)
     notes = [f"The material is {material}; the .stp file does not say.", *body.pop("notes")]
-    hints = [f"{f['id']} matches {f['thread_hint']}" for f in features["features"] if f.get("thread_hint")]
-    if hints:
-        notes.append(f"Threads are not in the .stp file and are not cut, only drilled: {'; '.join(hints)}.")
+    tapped = {i for o in body["operations"] if o["type"] == "tap" for i in o["features"]}
+    hints = {f["id"]: f"{f['id']} matches {f['thread_hint']}" for f in features["features"] if f.get("thread_hint")}
+    if hints.keys() - tapped:
+        notes.append("Threads are not in the .stp file; these holes are only drilled: "
+                     f"{'; '.join(h for i, h in hints.items() if i not in tapped)}.")
+    if tapped:
+        notes.append(f"Tapped on request, going by the size of the hole alone: {'; '.join(h for i, h in hints.items() if i in tapped)}.")
     if features["unrecognised"]:
         notes.append(f"{len(features['unrecognised'])} faces were not recognised; no operation is planned for them.")
     if not body["operations"]:
