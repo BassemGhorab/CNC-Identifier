@@ -650,6 +650,29 @@ def test_a_bore_milled_before_is_known_with_its_fillet():
     assert max(r["p"][0] for r in moves if r["rec"] == "line") == 15
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_rounding_at_the_mouth_of_a_hole_in_the_floor_of_a_bore(over):
+    """The profile closes the hole at its mouth; the path must go down the wall of the hole and not across to the axis."""
+    bar = {**CNMG, "tip": [1, -1], "kind": "turn_id", "edge_len": 6, "min_bore": 14, "shank_dia": 12, "info": {"reach": 48}}
+    drill = {**CNMG, "kind": "drill", "dia": 14, "point_angle": 118}
+    outer = line((9, 0), (30, 0), (30, -40), (0, -40))
+    inner = line((9, 0), (9, -20), (7.5, -20)) + arc((7.5, -20), (7, -20.5), (7.5, -20.5), False) + line((7, -20.5), (0, -20.5))
+    job = make_job(outer, 60, 40, [(1, "drill", (0, -45), drill), (1, "bore_mill", (0, -20), {**CNMG, "kind": "end_mill", "dia": 10}),
+                                   (1, "id_finish", (-20, -20.5), bar)], inner)
+    for op, more in zip(job["plan"]["operations"], ({"dia": 14, "top": 0, "bottom": -41}, {"dia": 18, "top": 0, "bottom": -20})):
+        del op["z_range"]
+        op.update(mode="mill", **more)
+    job["features"]["features"][0].update(type="bore", z=[0, -20])
+    job, op = swapped(job, 40.0) if over else job, 2
+    entries = job["plan"]["operations"][op], job["tools"]["assignments"][op], job["tools"]["tools"][op]
+    moves = turning.make(*entries, job)
+    assert [(r["p"][0], round(r["p"][2], 4)) for r in moves if r["rec"] == "arc"] == [(7, -21.3)]
+    assert min(r["p"][0] for r in moves) == 6.6 and min(r["p"][2] for r in moves) == -21.8
+    del job["plan"]["operations"][0]                                        # without the hole there is no room for the bar
+    with pytest.raises(ValueError, match="boring needs a hole of 14.0 mm"):
+        turning.make(*entries, job)
+
+
 def test_unsupported_work_is_refused_clearly():
     job = t01()
     op, a, tool = job["plan"]["operations"][3], job["tools"]["assignments"][3], job["tools"]["tools"][2]

@@ -110,7 +110,7 @@ class Cut:
             free = [r for r in routes if self.clear(q, *r)]
             route = next((r for r in free if self.clear(r[-1], p)), None)
             if not free:
-                raise ValueError(f"operation {self.op['id']}: no free way to x {p.real:.3f} z {p.imag:.3f}")
+                self._stuck(q)
             for r in route or free[-1]:
                 self._write("rapid", r)
             if route is None:
@@ -118,6 +118,15 @@ class Cut:
                 return self.line(p)
         self._write("rapid", p)
         self.pos = p
+
+    def _stuck(self, q):
+        """Say what has no room at q."""
+        where_ = f"operation {self.op['id']}: at x {abs(q.real):.2f} z {q.imag:.2f} "
+        bar, self.bar = self.bar, None
+        if bar is not None and self.clear(q):
+            raise ValueError(where_ + f"the boring bar does not fit between the walls of the bore: it needs {self.tool['min_bore']:g} mm, "
+                             "and more where its tip is away from the wall")
+        raise ValueError(where_ + "the insert or its holder has no free way out through the stock that is left")
 
     def line(self, p, f=None):
         self.feed(Seg(self.pos, p), f)
@@ -224,9 +233,20 @@ class Cut:
                 out.append(Seg(s.a, corner))
         return out
 
+    def over_the_hole(self, chain):
+        """A bore's floor ends at a hole that is there already, and the path goes on along its wall; without one, at the axis."""
+        s = chain[-1]
+        if self.inside and not s.turn and abs(s.b.real) + abs(s.a.imag - s.b.imag) < 1e-6:
+            below_floor = self.stock.intersection(shapely.box(-1e4, s.a.imag - 0.1, 1, s.a.imag - 0.05))
+            x = max(s.a.real, below_floor.bounds[2]) if below_floor.area else s.a.real
+            if x < -0.5:
+                edge = complex(x, s.a.imag)
+                chain[-1:] = [s._replace(b=edge)] * (abs(edge - s.a) > 1e-3) + [Seg(edge, edge - 1000j)]
+        return chain
+
     def contour(self, leave, beyond):
         """Path of the programmed point along the profile (+ leave), over the grooves, and `beyond` past the range."""
-        chain = self.profile()
+        chain = self.over_the_hole(self.profile())
         self.open = self.start >= chain[0].a.imag - 0.01                            # begins at the free end
         mine = self.op["features"]
         chain = self.without_recesses(straight_after_peak(self.without_grooves(chain, keep=mine), mine))
