@@ -168,8 +168,8 @@ class Around:
     def __init__(self, part, view, op, own, real=None):
         view, found = np.asarray(view, float), [np.empty((0, 3))]
         for face in part["faces"]:
-            facing = face["surface"] == "plane" and view[2, :3] @ face["normal"] > 0.95
-            if face["id"] in own or facing:                 # a level face ends at walls, and those are looked at
+            level = face["surface"] == "plane" and abs(view[2, :3] @ face["normal"]) > 0.95
+            if face["id"] in own or level:                  # a level face, seen from above or below, ends at walls, and those are looked at
                 continue
             real = {} if real is None else real
             if ("points", face["id"]) not in real:          # kept with the faces: every operation asks for the same ones

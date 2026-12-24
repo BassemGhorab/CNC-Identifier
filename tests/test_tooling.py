@@ -934,3 +934,25 @@ def test_waterline_beside_a_round_foot_takes_the_bull_nose_cutter():
     odd = select(*milled(recess, {**water, "info": {"floor_r": 0.7}}))["tools"][0]
     assert odd["corner_r"] == 0.5                                           # never rounder than the foot
     assert select(*milled({**recess, "floor_r": 0}, {"type": "waterline_finish", "bottom": -12}))["tools"][0]["kind"] == "end_mill"
+
+
+def test_foot_of_a_bore_is_limited_by_the_bore():
+    """R0.8 at the foot of a 12 mm bore, 5 deep under a 30 mm one that is 29 deep."""
+    foot = {"id": "f9", "surface": "torus", "area": 1, "box": [[-6, -6, -34], [6, 6, -33.2]], "origin": [0, 0, -33.2], "axis": [0, 0, 1], "radius": 5.2,
+            "minor_radius": 0.8, "outward": False}
+    wall = {"id": "f8", "surface": "cylinder", "area": 1, "box": [[-6, -6, -33.2], [6, 6, -29]], "origin": [0, 0, -34], "axis": [0, 0, 1], "radius": 6, "outward": False}
+    upper = {**wall, "id": "f7", "box": [[-15, -15, -29], [15, 15, 0]], "radius": 15}
+    fillet = {"type": "id_fillet", "corner_r": 0.8, "z": [-33.2, -34], "faces": ["f9"]}
+    op = {"type": "waterline_finish", "top": -33.2, "bottom": -34, "info": {"faces": ["f9"], "floor_r": 0, "at": [[0, 0, 0]]}}
+    result = select(*milled(fillet, op, faces=[foot, wall, upper]))
+    tool = result["tools"][0]
+    assert not result["refused"] and 3 < tool["dia"] <= 0.9 * 12 and "walk round" in result["assignments"][0]["reason"]
+    assert tool["info"]["reach"] >= 5 and tool["stickout"] >= 34            # the wall beside it, and the holder above the part
+
+
+def test_ceiling_of_a_groove_is_no_wall():
+    """A level face that looks away from the tool, with a hole in it: the countersink below it has the whole hole as its room."""
+    hole = {**HOLE, "dia": 8, "csink_dia": 9, "at": [[0, 0, -9]]}
+    op = {"type": "chamfer_mill", "dia": 9, "top": -9, "bottom": -9.5, "info": {"angle": 90, "hole_dia": 8}}
+    ceiling = {"id": "f2", "surface": "plane", "area": 1, "box": [[-30, -30, -8], [30, 30, -8]], "origin": [0, 0, -8], "normal": [0, 0, -1]}
+    assert not select(*milled(hole, op, faces=[ceiling]))["refused"]

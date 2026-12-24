@@ -465,7 +465,7 @@ def finish(body, turned_part, contour=None):
     inspect(shape, turned_part)
     s = Solid(shape)
     for name, own in body.witness:                          # what stands out must stay whole; a pocket may hold another one
-        need = 0.85 if name in ("eccentric pin", "boss", "rib", "wall") else 0.4
+        need = 0.85 if name in ("eccentric pin", "boss", "rib") else 0.4
         if sum(s.inside(add(p, n, 0.05)) and not s.inside(add(p, n, -0.05)) for p, n in own) < need * len(own):
             raise Reject(f"a feature vanished: {name}")
     return shape
@@ -1387,7 +1387,7 @@ def milled_on_turned(body, rng, contour, length, kind):
             raise
 
     def keyway(is_open):
-        k = rng.choice(lands)
+        k = rng.choice([q for q in lands if q["raw0"] == 0 or not is_open] or lands)
         d = 2 * k["r"]
         row = next((q for q in KEYS if q[0] <= d < q[1]), None)
         if not row:
@@ -1944,9 +1944,9 @@ OUTCOMES = (UNSAFE, "crash", "failed", "timeout", "generator", "incomplete", "co
 
 def normalised(reason):
     """The reason without what differs from part to part, so that equal troubles group."""
-    s = re.sub(r"\b(ID|OD|D|R|T|F|S|M|Z|X|Y|B|C|W|op|faces?)?\s?-?\d+(\.\d+)?([eE]-?\d+)?\b", lambda m: (m[1] or "") + "#", reason)
+    s = re.sub(r"\b([A-Z]{1,2}|op |operation )?-?\d+(\.\d+)?([eE]-?\d+)?", lambda m: (m[1] or "") + "#", reason)
     s = re.sub(r"-?\d+(\.\d+)?", "#", s)
-    s = re.sub(r"([A-Z]#)(,? (and )?[A-Z]#)+", r"\1..", s)
+    s = re.sub(r"[XYZ]#( [XYZ]#)*( \(part frame\))?", "a point", s)
     return re.sub(r"#(, #)+", "#", s).strip()
 
 
@@ -1999,7 +1999,7 @@ def run_one(seed, out, limit):
                                capture_output=True, text=True, timeout=limit, env=env)
             r["exit"] = p.returncode
             (folder / "log.txt").write_text(p.stdout + "\n" + p.stderr)
-            if p.returncode in (0, 2) or (result / "verify.json").exists():
+            if p.returncode in (0, 1, 2) and "SIMULATION" in p.stdout:   # it came to its report
                 unsafe, why = reasons(result)
                 r["outcome"] = unsafe or {0: "complete", 2: "incomplete"}.get(p.returncode, "failed")
                 r["reasons"] = [] if r["outcome"] == "complete" else why

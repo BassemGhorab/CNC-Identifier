@@ -206,15 +206,16 @@ def _section(faces, segs, shape, is_air):
     return outer, inner
 
 
-def _profile(faces, hole_faces, shape, is_air):
+def _profile(faces, hole_faces, mouths, shape, is_air):
     """(outer, inner) chains front to back. The coaxial faces themselves if they chain up, else the envelope."""
     segs = [s for f in faces for s in [_segment(f, hole_faces)] if s]
     copy = [Seg(list(s.faces), s.kind, s.p, s.q, s.centre, tags=s.tags) for s in segs]
-    return _exact(faces, segs) or _section(faces, _unite(copy) if copy else [], shape, is_air)
+    return _exact(faces, segs, mouths) or _section(faces, _unite(copy) if copy else [], shape, is_air)
 
 
-def _exact(faces, segs):
-    """(outer, inner), or None when the turned faces do not form a closed half-section."""
+def _exact(faces, segs, mouths=()):
+    """(outer, inner), or None when the turned faces do not form a closed half-section. mouths: rings where a drilled centre
+    hole begins; a bore may end there, for instance behind the chamfer of the hole."""
     if not segs:
         return None
     segs = _unite(segs)
@@ -233,8 +234,11 @@ def _exact(faces, segs):
     inner, stop = _walk(segs, start, end)
     if not (inner and _near(stop, end)):
         back, floor = _walk(segs, end)                   # blind from the back: walked mouth to floor, so turn it round
-        if inner and stop[0] > TOL or back and floor[0] > TOL:
-            return None                                  # the wall of a bore is cut away all round somewhere
+        for run, at in ((inner, stop), (back, floor)):
+            if run and at[0] > TOL:
+                if not any(_near(at, m) for m in mouths):
+                    return None                          # the wall of a bore is cut away all round somewhere
+                run.append(Seg([], "plane", at, (0.0, at[1])))
         for s in back:
             s.p, s.q = s.q, s.p
         inner += back[::-1]
@@ -539,7 +543,8 @@ def _records(chain, od):
 
 def find(faces, hole_faces, shape, is_air):
     """(features, turned_profile, segments of the outer half-section)"""
-    outer, inner = _profile([f for f in faces if f.id not in hole_faces], hole_faces, shape, is_air)
+    mouths = [k for f in faces if f.id in hole_faces and f.kind == "cylinder" and np.linalg.norm(f.origin[:2]) < TOL and parallel(f.axis, Z) for k in _rings(f)]
+    outer, inner = _profile([f for f in faces if f.id not in hole_faces], hole_faces, mouths, shape, is_air)
     made = _classify(outer, True)
     mine = {i: f for f in made for i in f["faces"]}
     for f in _classify(inner, False) if inner else []:   # a whole ring is outside and inside in one face

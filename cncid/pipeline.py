@@ -1,7 +1,38 @@
 """The whole chain. The Lead owns this file; each stage is one function call."""
+import math
 from pathlib import Path
 
 from . import contracts as c
+
+TINY, FLAT, CHORD = 0.02, 900.0, 0.002                      # mm: smallest and largest arc radius a control should see, and the
+                                                            # deviation allowed when an arc is written as lines
+
+
+def tidy(moves):
+    """Exact geometry leaves arcs of a thousandth of a millimetre and arcs that are all but straight, with a centre metres
+    away. A control takes neither, so they become lines."""
+    out, at = [], None
+    for m in moves:
+        if m["rec"] == "arc" and at is not None:
+            u, v = (0, 1) if m["axis"] == "z" else (2, 0)   # seen from the end of the axis: X to Y, or Z to X
+            (cu, cv), p = (m["centre"][u], m["centre"][v]), m["p"]
+            radius = math.hypot(at[u] - cu, at[v] - cv)
+            if radius < TINY or radius > FLAT:
+                start, end = math.atan2(at[v] - cv, at[u] - cu), math.atan2(p[v] - cv, p[u] - cu)
+                turn = (end - start) % math.tau if m["ccw"] else -((start - end) % math.tau)
+                n = 1 if radius < TINY else max(1, math.ceil(abs(turn) / math.sqrt(8 * CHORD / radius)))
+                for k in range(1, n + 1):
+                    q = [a + (b - a) * k / n for a, b in zip(at, p)]
+                    if k < n:
+                        q[u], q[v] = cu + radius * math.cos(start + turn * k / n), cv + radius * math.sin(start + turn * k / n)
+                    q = [round(x, 4) + 0.0 for x in q]
+                    if q != out[-1]["p"]:
+                        out.append({"rec": "line", "p": q, "f": m["f"]})
+                at = p
+                continue
+        out.append(m)
+        at = m.get("p", None if m["rec"] == "cycle" else at)
+    return out
 
 def toolpath(part, features, plan, tools, solid=None):
     """Assemble the neutral toolpath: headers here, the moves of each operation from the Turning or Milling stage.
@@ -35,7 +66,7 @@ def toolpath(part, features, plan, tools, solid=None):
         head.update({k: a[k] for k in ("rpm", "css", "max_rpm") if k in a})
         if a.get("info", {}).get("notes"):
             head["info"] = {"notes": a["info"]["notes"]}    # for the operator: in the report and beside the operation
-        body += [head, *moves, {"rec": "end_op"}]
+        body += [head, *tidy(moves), {"rec": "end_op"}]
     records = [{"rec": "program", "contract": "cnci/1", "part": part["id"], "units": "mm", "stock": plan["stock"],
                 **({"info": {"skipped": skipped}} if skipped else {})}]
     records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main",

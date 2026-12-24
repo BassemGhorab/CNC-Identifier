@@ -424,6 +424,21 @@ def test_outline_below_steps_with_holes_in_the_side():
     assert out["size"] == [100, 60] and out["info"]["levels"] == [-9, -20] and len(out["faces"]) == 4
 
 
+def test_ring_recess_round_a_hub_with_a_centre_hole():
+    """The axis is open where the ring is, but the hub stands between them: the ring is a pocket, not a wider bore."""
+    body = [(0, 0), (14, 0), (14, -15), (47, -15), (47, -12), (70, -12), (70, -37), (23, -37), (23, -32), (9, -32), (9, -20), (0, -20)]
+    drilled = cad.cut(cad.turned(body), cad.drill(14, (0, 0, -20), (0, 0, 1), 12, tip=118))
+    rounded = edges(drilled, 0.5, lambda x, y, z: abs(z + 20) < 1e-6 and math.hypot(x, y) < 7.1)
+    for shape in (drilled, rounded):
+        r, f = only(shape, True)
+        ring = next(x for x in f if x["type"] == "pocket")
+        assert (ring["size"], ring["depth"], ring["dir"], len(ring["contour"]["islands"])) == ([94, 94], 3, [0, 0, -1], 1)
+        assert not any(x["type"] == "id_groove" for x in f) and {x["dia"] for x in f if x["type"] == "bore"} == {18, 46}
+        inner = r["turned_profile"]["inner"]
+        assert min(s["to"][1] for s in inner) == -37 and max(s["from"][1] for s in inner) >= -20 and inner[0]["from"][0] == 0
+        assert all(s["from"][1] <= -19.5 for s in inner)
+
+
 def test_drilled_hole_laid_open_by_a_slot():
     """Less than half of its wall is left, but the tip tells how it was made."""
     r, f = only(block(cad.box(-60, 60, -6, 6, -8, 1), cad.drill(5, (51, 0, -8.6), (-1, 0, 0), 21, tip=118)))

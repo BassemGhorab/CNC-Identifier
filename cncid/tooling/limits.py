@@ -126,12 +126,14 @@ class Job:
         self.walls = [w for f in self.fs for w in needs.outlines(f, view)] if not holes else []
         self.spots = np.array([frames.point(view, p)[:2] for f in self.fs for p in op.get("info", {}).get("at", f.get("at", []))]).reshape(-1, 2)
         self.grip = needs.Grip(op, plan)
-        self.around = needs.Around(part, view, op, {i for f in self.fs for i in f["faces"]}, self.real)
+        # what the operation cuts is not in its way; steps down the foot of a wall have the wall itself beside them
+        own = op.get("info", {}).get("faces") if self.type == "waterline_finish" else None
+        self.around = needs.Around(part, view, op, set(own or [i for f in self.fs for i in f["faces"]]), self.real)
         # inner corners, floor and width
         corners = [w.corner for w in self.walls if w.corner is not None]
         for f in self.fs:
-            if f["type"] in ("outer_profile", "boss", "fillet") or "corner_r" not in f:
-                continue                                                    # these are outside corners, or the rounding itself
+            if f["type"] not in ("pocket", "slot", "keyway", "t_slot", "step") or "corner_r" not in f:
+                continue                                                    # elsewhere it is an outside corner, or the rounding itself
             if f["corner_r"] or f["type"] == "pocket":
                 corners.append(f["corner_r"])
         self.corner = min(corners, default=None)
@@ -149,6 +151,11 @@ class Job:
         hollows = [g.get("minor_radius", 0) if g["surface"] == "torus" else g["radius"] for g in part["faces"]
                    if g["id"] in (self.follows or []) and g["surface"] in ("cylinder", "torus", "sphere") and not g.get("outward", True)]
         self.hollow = min((r for r in hollows if r), default=None)
+        # the foot of a bore: the cutter walks round inside it
+        rings = [2 * (g["radius"] + g.get("minor_radius", 0)) for g in part["faces"] if g["id"] in op.get("info", {}).get("faces", [])
+                 and self.type == "waterline_finish" and g["surface"] in ("torus", "cylinder") and not g.get("outward", True)
+                 and abs(frames.vector(view, g["axis"])[2]) > 0.999]
+        self.ring = min(rings, default=None)
         self.head, self.gap = None, op.get("info", {}).get("gap")           # gap: the narrowest way between bosses
         self.edge = max((f["depth"] for f in self.fs if f["type"] == "fillet" and "depth" in f), default=None) if self.type == "surface_finish" else None
         if self.type in ("tap", "ream", "drill", "bore_mill") and not self.dia:
@@ -390,6 +397,8 @@ class Job:
         tight = None
         if not self.sharp and self.type != "chamfer_mill" and self.corner is not None:
             tight = over(dia / 2, self.corner, f"has a radius of {dia / 2:g} mm, too big for the {self.corner:g} mm inner corners")
+        if not tight and self.ring:
+            tight = over(2 * r, RINGS * self.ring, f"is {dia:g} mm wide, too wide to walk round in the {self.ring:g} mm bore")
         if not tight and self.width and self.type != "chamfer_mill":
             tight = over(2 * r, self.width, f"is {dia:g} mm wide, too wide for the {self.width:g} mm opening")
         if not tight and self.gap and 2 * r >= self.gap:
@@ -401,6 +410,9 @@ class Job:
         return tight
 
     def _path(self, r):
+        if self.ring:                                                       # round inside a bore
+            w = np.linspace(0, math.tau, 37)[:-1]
+            return np.concatenate([c + max(0, self.ring / 2 - r) * np.stack([np.cos(w), np.sin(w)], 1) for c in self.spots]) if len(self.spots) else self.spots
         return np.concatenate([w.path(r) for w in self.walls]) if self.walls else self.spots
 
     # ---- how well a tool suits, reasons and notes
@@ -516,6 +528,8 @@ class Job:
             text += " opens the space for a smaller cutter in the sharp corners"
         elif self.corner:
             text += f" (radius {t['dia'] / 2:g}) fits the {self.corner:g} mm inner corners"
+        elif self.ring:
+            text += f" can walk round in the {self.ring:g} mm bore"
         elif self.gap:
             text += f" passes the {self.gap:g} mm gap between the bosses"
         elif self.width:
