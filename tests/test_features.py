@@ -631,6 +631,32 @@ def test_only_sound_contours_are_handed_on(monkeypatch):
     assert not any("contour" in f for f in r["features"]) and sum("left out" in w for w in r["warnings"]) == 2
 
 
+def test_a_bridge_leaves_no_corner_on_a_chamfer():
+    """An insert's nose cannot cut the corner between a finished edge and a cylinder that starts on it."""
+    body = [(0, 0), (20, 0), (20, -40), (35, -40), (35, -78, "c", 1), (0, -78)]
+    pin = lambda x: cad.fuse(cad.turned(body), cad.drill(24, (x, 0, -77.5), DOWN, 22.5))
+    r, _ = only(pin(14), True)
+    assert envelope_of(r)[-4:] == [(34, -78), (33, -78), (33, -100), (0, -100)]
+    r, _ = only(pin(21.9), True)                 # the pin itself reaches almost to the edge, and is never cut
+    assert envelope_of(r)[-3:] == [(34, -78), (34, -100), (0, -100)]
+    shaft = cad.turned([(0, 0), (20, 0), (20, -20, "c", 1), (19, -20), (19, -40), (20, -40, "c", 1), (20, -60), (0, -60)])
+    r, _ = only(prism_end(shaft, 4, 20, -20, -40), True)
+    assert envelope_of(r)[3:7] == [(19, -20), (18, -20), (18, -40), (19, -40)]
+
+
+def test_tray_with_posts_in_its_walls():
+    """The posts end below the rim: the outline just above the floor runs round them, and holds up to their tops."""
+    tray = cad.cut(cad.box(-60, 60, -40, 40, -30, 0, r=8), cad.box(-56, 56, -36, 36, -26, 1, r=6))
+    at = [(x, y) for x in (-52, 52) for y in (-32, 32)] + [(0, 34), (0, -34)]
+    posts = [cad.cut(cad.drill(10, (x, y, -10), DOWN, 17), cad.box(-90, 90, -90, 90, -60, -29)) for x, y in at]
+    r, f = only(cad.fuse(tray, *posts, cad.box(20, 32, -6, 6, -27, -15, r=2)))
+    p = next(x for x in f if x["type"] == "pocket" and x["closed"])
+    assert p["info"]["levels"] == [-9.5, -26] and p["depth"] == 26 and len(p["contour"]["islands"]) == 1 and len(p["faces"]) == 23 - 4
+    assert not any(x["type"] in ("freeform_surface", "fillet") for x in f)
+    ledges = [x for x in f if x["type"] == "step"]
+    assert all(max(x["size"]) < 11 for x in ledges)      # a post's top, not all the tray beyond it
+
+
 def test_domes_dishes_side_grooves_and_lying_levers():
     ball = lambda z, r: cad.cut(BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, z), r).Shape())
     _, (f,) = only(cad.cut(cad.fuse(cad.box(-40, 40, -30, 30, -30, -20), ball(-20, 20)), cad.box(-60, 60, -60, 60, -60, -30)))

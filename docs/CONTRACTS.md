@@ -66,7 +66,8 @@ heights along the tool axis in the **PLANE** frame.
   all of it, `info.levels` the heights in each. A flat one is a `flat_face` or `angled_face`; `info.wall` means it is cut with
   the side of the tool. Only what no straight tool can see stays in `unrecognised`.
 - An `outer_profile` whose walls are interrupted by steps or bosses follows its largest upright cross-section;
-  `info.levels` = `[top, low]` says where that holds. `contour` is missing, with a warning, when no clean outline exists.
+  `info.levels` = `[top, low]` says where that holds (also on a `pocket` with posts in its walls). `info.wall` also marks an
+  upright `freeform_surface` or `fillet`. `contour` is missing, with a warning, when no clean outline exists.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 

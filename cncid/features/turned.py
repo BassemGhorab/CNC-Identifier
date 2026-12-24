@@ -165,6 +165,8 @@ def _level(chain):
         a, s, b = chain[k - 1:k + 2]
         if not s.faces and s.kind == "cylinder" and a.kind == b.kind == "plane" and a.p[0] > s.p[0] + TOL and b.q[0] > s.q[0] + TOL:
             rim = min(a.p[0], b.q[0])
+            broken = [t.kind in ("cone", "torus") and same(e, rim) for t, e in ((chain[k - 2] if k > 1 else a, a.p[0]), (chain[k + 2] if k + 2 < len(chain) else b, b.q[0]))]
+            rim = envelope.bridge_at(rim, s.p[0], any(broken))
             s.p, s.q = (rim, s.p[1]), (rim, s.q[1])
             a.q, b.p = s.p, s.q
             for t in (a, b):
@@ -260,14 +262,20 @@ def _covers(outer, faces):
         if s.kind != "plane" or z * up < s.p[1] * up + TOL:
             continue
         rim, inner = (s.q, s.p) if first else (s.p, s.q)
-        high = (rim[0], clean(z))
+        side = outer[1 if first else -2]
+        beyond = [np.hypot(*p[:2]) for f in faces for p in f.points if (p[2] - rim[1]) * up > TOL]
+        edge = (clean(envelope.bridge_at(rim[0], max(beyond), side.kind != "cylinder")), rim[1])
+        high = (edge[0], clean(z))
         s.faces = [f for f in tops if same(f.origin[2], z)]
         s.p, s.q = ((inner[0], high[1]), high) if first else (high, (inner[0], high[1]))
-        side = outer[1 if first else -2]
         if side.kind == "cylinder":
             side.p, side.q = (high, side.q) if first else (side.p, high)
         else:
-            outer.insert(1 if first else -1, Seg([], "cylinder", *((high, rim) if first else (rim, high))))
+            at = 1 if first else len(outer) - 1
+            step = [Seg([], "cylinder", *((high, edge) if first else (edge, high)))]
+            if edge != rim:
+                step.insert(len(step) if first else 0, Seg([], "plane", *((edge, rim) if first else (rim, edge))))
+            outer[at:at] = step
     p = np.vstack([f.points for f in faces])
     room = np.zeros(len(p))
     for s in outer:
@@ -413,7 +421,7 @@ def _classify(chain, od):
         z = [s.p[1], s.q[1]]
         if s.kind == "cone":
             angle = math.degrees(math.atan2(abs(s.p[0] - s.q[0]), abs(z[0] - z[1])))
-            flat = [not 0 <= k < n or chain[k].kind == "plane" for k in (i - 1, i + 1)]
+            flat = [not 0 <= k < n or chain[k].kind == "plane" or not chain[k].faces for k in (i - 1, i + 1)]
             if any(flat) and _small(s):
                 add([s], type=f"{pre}_chamfer", z=z, width=clean(abs(z[0] - z[1])), angle=clean(angle))
             else:

@@ -256,9 +256,20 @@ class Milled:
             outline, islands = (chain([f for fs in x for f in fs]) for x in (feet, island_feet))
             own = walls + stands + blends + [b for _, bs, *_ in inner for b in bs] + [floor]
             above = [(bend, g) for w in walls for bend, g in self.near(w) if g not in own]
-            if len(outline) != 1 or not outline[0][0] or not all(c for c, _ in islands) or any(bend == "concave" for bend, _ in above):
-                continue                                 # open at a side, or something hangs over it
-            loop, islands = ordered(outline[0][1]), [ordered(lp) for _, lp in islands]
+            if any(bend == "concave" and not (g.kind == "plane" and g.normal @ d < -1 + 1e-9) for bend, g in above):
+                continue                                 # something hangs over it; a ledge that faces the tool does not
+            more = {}
+            if len(outline) == 1 and outline[0][0] and all(c for c, _ in islands):
+                loop, islands = ordered(outline[0][1]), [ordered(lp) for _, lp in islands]
+            else:
+                # posts that end below the rim stand in its walls: the outline is then that of the cut just above the floor
+                found = [ordered(merged(ordered(lp))) for closed, lp in chain(self.cut_feet(m, floor.level() + floor_r + 0.05, walls + stands)) if closed]
+                rims = [lp for lp in found if all(f.wall for f in lp) and air_left(lp[0], m)]
+                if len(rims) != 1 or not {f.wall for f in rims[0]} <= set(walls):
+                    continue                             # open at a side
+                loop, islands = rims[0], [lp for lp in found if all(f.wall in stands for f in lp)]
+                if abs(d[2]) > 1 - 1e-9:
+                    more["info"] = {"levels": clean(sorted((-k * d[2] for k in (min(f.wall.span(-d)[1] for f in loop), floor.level())), reverse=d[2] < 0))}
             if not air_left(loop[0], m):
                 continue
             centre, size, turn = extent(loop)
@@ -269,14 +280,14 @@ class Milled:
                       + 0.1 * (f.wall.normal if f.wall.kind == "plane" else self.inward(f, m)) for f in loop]
             if depth < TOL or not all(self.clear(p, d) for p in inside):
                 continue
-            self.pocket(own, loop, islands, m, at - depth * d, floor.level() + depth, depth, d, floor_r, [g for _, g in above], turn, size)
+            self.pocket(own, loop, islands, m, at - depth * d, floor.level() + depth, depth, d, floor_r, [g for _, g in above], turn, size, **more)
 
     def pocket(self, own, loop, islands, m, at, top, depth, d, floor_r, above, turn, size, **more):
         more["contour"] = {"closed": True, "segments": records(loop, m, top)}
         if islands:
             more["contour"]["islands"] = [records(lp, m, top) for lp in islands]
         if abs(turn) > 1e-6:
-            more["info"] = {"turned_by": clean(math.degrees(turn))}
+            more["info"] = {**more.get("info", {}), "turned_by": clean(math.degrees(turn))}
         more.update(corner_r=clean(corner_r(loop)), floor_r=clean(floor_r), depth=clean(depth), at=[clean(at)], count=1, dir=clean(d))
         arcs = [f for f in loop if f.sweep]
         if len(loop) == 4 and len(arcs) == 2 and all(same(f.sweep, math.pi) for f in arcs) and not islands:
@@ -433,15 +444,7 @@ class Milled:
         for top, low in zip(levels, levels[1:]):
             if top - low < 0.05:
                 continue
-            z = (top + low) / 2
-            cut = BRepAlgoAPI_Section(self.shape, gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), True)
-            feet = []
-            for e in explore(cut.Shape(), TopAbs_EDGE):
-                e = Edge((), "", *curve(TopoDS.Edge(e)))
-                p = e.points[len(e.points) // 2] if e.circle else e.points.mean(0)
-                feet += edge_foot(e, m, next((f for f in upright if (f.kind == "cylinder") == bool(e.circle) and self.on_wall(f, p)), None)) or [None]
-            feet = [f for f in feet if f]                # None: a round or free surface is cut on the slant, and leaves a gap
-            for closed, loop in chain(feet):
+            for closed, loop in chain(self.cut_feet(m, (top + low) / 2, upright)):
                 if not closed or any(f.wall is None for f in loop):
                     continue
                 loop = ordered(merged(ordered(loop)))
@@ -453,6 +456,17 @@ class Milled:
                     last[2] = low
                 else:
                     out.append([loop, top, low])
+        return out
+
+    def cut_feet(self, m, height, walls):
+        """[Foot] of the cross-section at a height along the tool axis, each with the wall it lies on or None. A round or
+        free surface that is cut on the slant is no line or arc, and leaves a gap."""
+        cut = BRepAlgoAPI_Section(self.shape, gp_Pln(gp_Pnt(*map(float, height * m[2])), gp_Dir(*map(float, m[2]))), True)
+        out = []
+        for e in explore(cut.Shape(), TopAbs_EDGE):
+            e = Edge((), "", *curve(TopoDS.Edge(e)))
+            p = e.points[len(e.points) // 2] if e.circle else e.points.mean(0)
+            out += edge_foot(e, m, next((f for f in walls if (f.kind == "cylinder") == bool(e.circle) and self.on_wall(f, p, m[2])), None))
         return out
 
     @staticmethod
@@ -468,15 +482,15 @@ class Milled:
         return a > foot.a @ t - 1e-3 and b < foot.b @ t + 1e-3
 
     @staticmethod
-    def on_wall(f, p):
-        """True when a point of a cross-section lies on this upright wall."""
-        z = f.span(Z)
-        if not z[0] < p[2] < z[1]:
+    def on_wall(f, p, n):
+        """True when a point of a cross-section square to n lies on this wall along n."""
+        z = f.span(n)
+        if not z[0] < p @ n < z[1]:
             return False
         if f.kind == "cylinder":
-            r = (p - f.origin)[:2]
-            return same(np.linalg.norm(r), f.radius, 1e-3) and (f.full or r @ f.middle[:2] * (1 if f.outward else -1) > f.radius * math.cos(f.sweep / 2) - 1e-3)
-        t = np.array([-f.normal[1], f.normal[0], 0])
+            r = p - f.origin - ((p - f.origin) @ n) * n
+            return same(np.linalg.norm(r), f.radius, 1e-3) and (f.full or r @ f.middle * (1 if f.outward else -1) > f.radius * math.cos(f.sweep / 2) - 1e-3)
+        t = np.cross(n, f.normal)
         lo, hi = f.span(t)
         return same(p @ f.normal, f.level(), 1e-3) and lo - 1e-3 < p @ t < hi + 1e-3
 
@@ -721,6 +735,10 @@ class Milled:
         lo, hi, edge = min(s[0] for s in spans), max(s[1] for s in spans), self.reach(out)
         if max(abs(n)) < 1 - 1e-6:                       # on a slope the cut ends with its floor, not at the envelope
             edge = floor.span(out)[1]
+        low = wall[0].level()
+        over = [(low + k * (edge - low)) * out + (lo + hi) / 2 * along + (floor.level() + 0.05) * n for k in (0.02, 0.2, 0.4, 0.6, 0.8, 0.98)]
+        if not all(self.clear(p, -n) for p in over):     # something stands further out, as beyond a ledge inside a tray
+            edge, (lo, hi) = floor.span(out)[1], floor.span(along)
         top, m = self.top_of(wall, n), axes(-n)
         at = (wall[0].level() + edge) / 2 * out + (lo + hi) / 2 * along + top * n
         if edge - wall[0].level() < TOL or not self.clear(at, -n):
@@ -749,8 +767,9 @@ class Milled:
             m = axes(d)
             low, top = f.span(-d)
             c = f.origin - (f.origin @ d + top) * d
+            more = {"info": {"wall": True}} if parallel(f.axis, Z) else {}
             self.add([f], type="fillet" if f.radius < SMALL else "outer_profile", corner_r=clean(f.radius), depth=clean(top - low), at=[clean(c)], count=1,
-                     dir=clean(d), contour={"closed": False, "segments": records(footprint(f, m), m, top)})
+                     dir=clean(d), contour={"closed": False, "segments": records(footprint(f, m), m, top)}, **more)
 
     # ---- faces of their own ----
 
@@ -894,6 +913,8 @@ class Milled:
         if len(ways) > 1:                                # levels along Z are heights in the part, others distances along d
             levels = [self.deepest(patch, d) * (d[2] if abs(d[2]) > 0.99 else 1) for d in ways]
             more["info"] = {"dirs": [clean(d) for d in ways], "levels": clean(levels)}
+        elif all((abs(f.samples()[1] @ ways[0]) < 0.02).all() for f in patch):
+            more["info"] = {"wall": True}                # it stands along the tool, whose side cuts it
         self.add(patch, type="freeform_surface", z=[clean(top), clean(low)], count=1, dir=clean(ways[0]), **more)
 
     # ---- equal features ----

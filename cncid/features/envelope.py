@@ -12,6 +12,7 @@ from OCP.TopoDS import TopoDS
 
 from .graph import TOL, clean, explore, same
 
+CLEAR = 1.0         # mm: how far a bridge stays below a broken edge, for no insert cuts a sharp inside corner on it
 SLIGHT = 0.5        # mm: a smaller difference in radius is not worth a cut of its own
 FINE = 2e-3         # mm: how well a sampled cross-section repeats a radius
 
@@ -20,7 +21,7 @@ class Piece:
     """Part of the envelope between two heights, top to bottom. `seg` is the coaxial face it lies on, None for a bridge."""
 
     def __init__(self, top, low, r0, r1, seg=None):
-        self.top, self.low, self.r0, self.r1, self.seg = top, low, r0, r1, seg
+        self.top, self.low, self.r0, self.r1, self.seg, self.settled = top, low, r0, r1, seg, False
 
 
 def reach(shape, z):
@@ -113,9 +114,17 @@ def _join(pieces):
         if q and q.seg is p.seg and (p.seg or flat and same(q.r1, p.r0, FINE)):
             q.low, q.r1 = p.low, p.r1 if p.seg else max(q.r1, p.r1)
             q.r0 = q.r0 if p.seg else q.r1
+            q.settled = q.settled and p.settled
         else:
             out.append(p)
     return out
+
+
+def bridge_at(rim, real, broken):
+    """Radius of a bridge that ends at a rim. Beside a chamfer or rounding it runs a little lower, so that the finished
+    edge has no inside corner on it, but never through the solid, which reaches `real` there."""
+    low = max(real, rim - CLEAR)
+    return low if broken and low < rim - 0.2 else rim
 
 
 def _fill(pieces):
@@ -126,7 +135,9 @@ def _fill(pieces):
             r, beside = max(p.r0, p.r1), ([a.r1] if a else []) + ([b.r0] if b else [])
             rim = min(beside) if len(beside) == 2 and r < min(beside) - TOL else \
                 next((k for k in beside if r + TOL < k < r + SLIGHT and same(p.r0, p.r1, FINE)), None)
-            if p.seg is None and rim is not None:
+            if p.seg is None and rim is not None and not p.settled:
+                broken = [k.seg is not None and k.seg.kind != "cylinder" and same(e, rim) for k, e in ((a, a.r1 if a else 0), (b, b.r0 if b else 0)) if k]
+                rim, p.settled = bridge_at(rim, r, any(broken)), True
                 p.r0 = p.r1 = rim
                 pieces = _join(pieces)
                 break
