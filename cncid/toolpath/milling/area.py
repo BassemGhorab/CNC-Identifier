@@ -18,7 +18,7 @@ from .solid import FIT, outlines, polygons, thick
 
 SKIN = 2e-3
 STAIR = 1.2         # height of the stairs, square to the surface, that roughing leaves on a free-form surface
-PAST_END = 0.5      # how far a tilted tool cuts past the end of the part, into the stock that holds it
+PAST_END = 0.5      # how far a tilted tool cuts into the stock that holds the part, when the plan sets no limit
 
 
 class Level:
@@ -127,13 +127,16 @@ def _size(p):
 
 
 def _holding(s, z, room):
-    """Walls that a tilted tool meets below the part: the gripped zone, and the stock between it and the end of the part."""
+    """Walls that a tilted tool meets below the part: the gripped zone and, unless the plan gives a
+    limit, the stock between it and the end of the part."""
     row, top, hang = s.grip
     lean = math.hypot(row[0], row[1])
     if lean < 1e-6:
         return Polygon()
-    end = s.view.all.reshape(-1, 3) @ row[:3] + row[3]
-    level, u = max(top + hang - s.r * lean, float(end.min()) - PAST_END), np.array(row[:2]) / lean
+    level, u = top + hang - s.r * lean, np.array(row[:2]) / lean
+    if "limit" not in s.op.get("info", {}):                         # else the plan says how far to go into that stock
+        end = s.view.all.reshape(-1, 3) @ row[:3] + row[3]
+        level = max(level, float(end.min()) - PAST_END)
     p = -u * (row[2] * z + row[3] - level) / lean                   # nearest point of the line at that level
     w = np.array([-u[1], u[0]]) * 9e3
     return Polygon([p - w, p + w, p + w - u * 9e3, p - w - u * 9e3]).intersection(room.buffer(50))

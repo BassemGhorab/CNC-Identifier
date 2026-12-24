@@ -77,6 +77,22 @@ def test_limit_is_a_wall():
     assert np.allclose(sim.h[sim.pts[:, 0] < 4.95], -10) and np.allclose(sim.h[sim.pts[:, 0] > 5.05], 0)
 
 
+@pytest.mark.parametrize("past", [None, 6.0])
+def test_slot_that_runs_out_at_the_end_towards_the_grip(past):
+    """Without a limit a tilted tool goes 0.5 mm past the end of the part; a limit of the plan decides instead."""
+    part = cad.cut(cad.box(-20, 20, -20, 20, -30, 0), cad.box(15, 21, -6, 6, -31, -10))
+    job = job_for(["area_finish"], {"type": "slot"}, ([-20, -20, -60], [20, 20, 0]), plane=(90, 0), top=20, bottom=15, holding=(-50, -60))
+    if past:
+        job["plan"]["operations"][0]["info"] = {"limit": [9, -7, 30 + past, 7]}
+    sim = Sim(cloud((0, -20, 60, 20), [lambda p: rounded_rect(p, 40, 12, 0, at=(30, 0))]), 20)
+    sim.run(records_of(with_solid(part, job)))
+    x, y = sim.pts.T                                                            # local x = -z of the part
+    assert (sim.h[(x < 30) & ((np.abs(y) > 6.05) | (x < 9.95))] >= 20 - 1e-6).all()
+    assert (sim.h[x > 30 + (past or 0.5) + 0.05] >= 20 - 1e-6).all()            # nothing is cut further down
+    corner = (x > 25) & (x < 29.95) & (np.abs(y) < 5.95)
+    assert bool(sim.h[corner].max() < 15.05) is bool(past)
+
+
 def test_free_form_sides_are_roughed_in_small_stairs():
     job, dome = dome_job(["area_rough"], [EM10])
     job["tools"]["assignments"][0]["depth_of_cut"] = 6
@@ -238,6 +254,54 @@ def test_ball_follows_a_rounded_edge():
     assert off.min() > -1e-3 and {-5.0, 0.0} <= set(cuts[:, 2]) and len(set(cuts[:, 2])) > 8
 
 
+def knuckles():
+    """Two lying half cylinders, R10, on a block, with a gap between them: x -30..-10 and 10..30."""
+    s = cad.box(-40, 40, -25, 25, -30, -10)
+    for x in (-30, 10):
+        s = cad.fuse(s, cad.cut(cad.drill(20, (x + 0.5, 0, -10), (1, 0, 0), 19.5), cad.box(-99, 99, -99, 99, -99, -10.5)))
+    return s
+
+
+def ball_gouge(records, tool, inside):
+    """How deep the ball goes into the solid: the distance of points `inside` it from every feed move."""
+    deep, last = 0.0, None
+    for r in moves(records):
+        p = np.array(r["p"])
+        if last is not None and r["rec"] == "line":
+            u, d = last + [0, 0, tool["dia"] / 2], p - last
+            t = np.clip((inside - u) @ d / (d @ d), 0, 1)
+            deep = max(deep, tool["dia"] / 2 - np.linalg.norm(inside - u - t[:, None] * d, axis=1).min())
+        last = p
+    return deep
+
+
+def test_ball_drops_over_a_sharp_edge_without_cutting_it():
+    s = knuckles()
+    tris, face = solid.triangles(s)
+    round_ = {int(f) for f, t in zip(face, tris) if t[:, 2].max() > -9 and np.ptp(t[:, 0]) > 1}
+    job = job_for(["surface_finish"], {"type": "freeform_surface", "faces": [f"f{i}" for i in round_]}, ([-40, -25, -30], [40, 25, 0]),
+                  tools=[{**EM10, "kind": "ball_mill", "dia": 8}], bottom=-10)
+    records = records_of(with_solid(s, job))
+    a = np.radians(np.arange(5, 176, 2.5))
+    rim = np.concatenate([np.stack([np.full(len(a), x), 10 * np.cos(a), 10 * np.sin(a) - 10], 1) for x in (-30, -20, -10, 10, 20, 30)])
+    assert ball_gouge(records, {"dia": 8}, rim) < 0.008
+
+
+def test_waterline_keeps_to_the_surface():
+    """The block under the knuckles is steep all round, but only the two foot lines of each knuckle are gone along."""
+    s = knuckles()
+    tris, face = solid.triangles(s)
+    round_ = {int(f) for f, t in zip(face, tris) if t[:, 2].max() > -9 and np.ptp(t[:, 0]) > 1}
+    job = job_for(["waterline_finish"], {"type": "freeform_surface", "faces": [f"f{i}" for i in round_]}, ([-40, -25, -30], [40, 25, 0]),
+                  tools=[{**EM10, "dia": 8}], top=-8, bottom=-10)
+    job["tools"]["assignments"][0]["depth_of_cut"] = 0.5
+    cuts = [r["p"] for r in moves(records_of(with_solid(s, job))) if r["rec"] != "rapid"]
+    assert len({p[2] for p in cuts if p[2] < -8}) >= 4 and min(p[2] for p in cuts) == -10
+    along = [p for p in cuts if abs(abs(p[1]) - 14) < 0.2]
+    assert along and not [p for p in cuts if abs(p[0]) < 5 and p[2] < -6]       # not round the ends or through the gap
+    assert min(math.hypot(max(abs(p[1]) - 4, 0), p[2] + 10) for p in cuts if 10 <= abs(p[0]) <= 30) > 10 - 0.01
+
+
 # ---- geometry
 
 def test_shadow_outline_has_the_true_arcs():
@@ -255,6 +319,18 @@ def test_touching_curves_do_not_turn_into_circles():
     loop = [curves.Seg(complex(*p), complex(*q)) for p, q in zip(loop, loop[1:] + loop[:1])]
     out = curves.Boundary([[g.reversed() for g in reversed(loop)]]).offset(5)
     assert len(out) == 1 and curves.length(out[0]) == pytest.approx(200 + 10 * math.pi, abs=1e-2)
+
+
+@pytest.mark.parametrize("start, end, want", [(0, -45, {-5: 10, -20: 20, -35: 20, -46: 25}), (-60, -25, {-50: 15, -35: 15, -27: 20, -24: 25, -5: 25})])
+def test_turning_leaves_what_lies_behind_a_larger_diameter(start, end, want):
+    from cncid.toolpath.milling.stock import turned_outline
+    line = [(10, 0), (10, -15), (20, -15), (20, -30), (15, -30), (15, -60)]
+    found = {"features": [], "turned_profile": {"outer": [{"kind": "line", "from": a, "to": b} for a, b in zip(line, line[1:])]}}
+    job = {"plan": {"stock": {"form": "round_bar", "dia": 50, "z": [2, -80]}}, "features": found}
+    pieces = turned_outline(job, [{"mode": "turn", "type": "od_finish", "z_range": [start, end]}])
+    for z, r in want.items():
+        a, r0, b, r1 = next(p for p in pieces if p[0] <= z <= p[2])
+        assert r0 + (r1 - r0) * (z - a) / (b - a) == pytest.approx(r, abs=1e-4)
 
 
 def test_section_of_stock_cut_from_another_side():

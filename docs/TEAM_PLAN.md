@@ -93,6 +93,9 @@ One lead and eight specialists. Each owns one folder and its tests, and edits no
   shows whether the rules work in general or were only fitted to the 12 known parts.
 - **Done when** it catches a set of deliberately broken toolpaths, and passes the good ones.
 
+**Exams so far.** Exam 1 (H, 8 parts) and exam 2 (J, 10 parts) were run unseen; exam 3 (K, 12 parts) was opened to the team
+before it was used. All three are development material now. The next exam is written after the code is frozen.
+
 ## 3. The contracts
 
 | File | Written by | Main fields |

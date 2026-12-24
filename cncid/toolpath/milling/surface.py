@@ -2,6 +2,7 @@
 import math
 
 import numpy as np
+import shapely
 from shapely.geometry import LineString, Point, box
 
 from . import curves
@@ -95,7 +96,11 @@ def raster(s, path):
         return _roundings(s, path)
     tris, normal = _faces(s)
     r, rest = s.r, DropCutter(s.view.tris, s.view.normal, s.r)
-    zone = joined(tris, -math.inf).buffer(0.8 * r)
+    foot = max([o["top"] for o in s.plan["operations"] if o["type"] == "waterline_finish" and o["setup"] == s.op["setup"]
+                and o["plane"] == s.op["plane"] and set(o["features"]) & set(s.op["features"])], default=-math.inf)
+    open_ = tris[:, :, 2].max(1) > foot                             # an end mill goes round what lies below
+    lean = np.hypot(normal[:, 0], normal[:, 1])[open_].max(initial=0.5)
+    zone = joined(tris, -math.inf).buffer(r * lean + 0.05)          # as far out as the ball stands when it touches the edge
     if s.limit:
         zone = zone.intersection(box(*s.limit))
     x0, y0, x1, y1 = zone.bounds
@@ -106,9 +111,6 @@ def raster(s, path):
     where = ((tris[:, :, 1] if turn == 1 else -tris[:, :, 0]) + (r * across)[:, None])     # where the ball touches a triangle
     first, last = np.clip(((np.stack([where.min(1), where.max(1)]) - lo) / 0.1).astype(int), 0, int((hi - lo) / 0.1) + 1)
     need = np.ones(int((hi - lo) / 0.1) + 3)
-    foot = max([o["top"] for o in s.plan["operations"] if o["type"] == "waterline_finish" and o["setup"] == s.op["setup"]
-                and o["plane"] == s.op["plane"] and set(o["features"]) & set(s.op["features"])], default=-math.inf)
-    open_ = tris[:, :, 2].max(1) > foot                             # an end mill goes round what lies below
     for a, b, k in zip(first[open_], last[open_], steep[open_]):
         need[a:b + 1] = np.maximum(need[a:b + 1], k)
     widest = min(s.a.get("stepover", r), math.sqrt(8 * r * RIDGE))
@@ -128,7 +130,8 @@ def raster(s, path):
                 linked = True
             else:
                 linked = False
-            z = np.maximum(rest(p), s.bottom) + STRAIGHT / 2
+            p, z = _over(lambda q: np.maximum(rest(q), s.bottom), p)
+            z = z + STRAIGHT / 2
             keep = _straight(p, z)
             if not linked:
                 path.down(complex(p[0]), z[0], s.stock.height(Point(p[0].real, p[0].imag).buffer(r), z[0]) + 0.5)
@@ -138,6 +141,33 @@ def raster(s, path):
         k = int((y - lo) / 0.1)
         y += widest / need[k:k + 1 + int(widest / 0.1)].max()
         back = not back
+
+
+def _over(rest, p):
+    """Points and heights of the ball along p, close enough together that the straight lines between them neither cut nor
+    leave anything. Where it drops over a sharp edge it first goes on, then down; where it climbs, first up."""
+    z = rest(p)
+    rise, gap = np.diff(z), np.maximum(np.abs(np.diff(p)), 1e-9)
+    slope = np.concatenate([[rise[0] / gap[0]], rise / gap, [rise[-1] / gap[-1]]])
+    bend = np.abs(np.diff(slope)) * np.append(gap, gap[-1]) / (1 + np.minimum(np.abs(slope[1:]), np.abs(slope[:-1])))
+    look = np.flatnonzero(np.maximum(bend[1:], bend[:-1]) > STRAIGHT / 2)       # spans whose middle has to be tried
+    for _ in range(7):
+        gap, rise = np.abs(p[look + 1] - p[look]), np.abs(z[look + 1] - z[look])
+        look = look[(gap > 0.006) & (rise > 0.1 * gap)]
+        if not len(look):
+            break
+        mid = (p[look] + p[look + 1]) / 2
+        high = rest(mid)
+        rise = np.abs(z[look + 1] - z[look])
+        off = np.abs(high - (z[look] + z[look + 1]) / 2) / np.hypot(1, rise / np.abs(p[look + 1] - p[look]))
+        use = (off > STRAIGHT / 6) | (rise > 1.0)
+        look, mid, high = look[use], mid[use], high[use]
+        p, z = np.insert(p, look + 1, mid), np.insert(z, look + 1, high)
+        look = look + np.arange(len(look))                          # where these spans are now, each in two halves
+        look = np.sort(np.concatenate([look, look + 1]))
+    drop = np.flatnonzero((np.abs(np.diff(z)) > 0.02) & (np.abs(np.diff(p)) < 0.013))
+    corner = np.where(z[drop] > z[drop + 1], p[drop + 1], p[drop])
+    return np.insert(p, drop + 1, corner), np.insert(z, drop + 1, np.maximum(z[drop], z[drop + 1]))
 
 
 def _roundings(s, path):
@@ -214,9 +244,13 @@ def waterline(s, path):
     if s.view is None:
         raise ValueError(f"operation {s.op['id']}: waterline finishing needs the solid of the part")
     tris, normal = _faces(s)
-    own = joined(tris, -math.inf)
     if s.limit:
-        own = own.intersection(box(*s.limit))
+        x0, y0, x1, y1 = s.limit
+        mid = tris[:, :, :2].mean(1)
+        inside = (mid[:, 0] > x0) & (mid[:, 0] < x1) & (mid[:, 1] > y0) & (mid[:, 1] < y1)
+        tris, normal = tris[inside], normal[inside]
+        if not len(tris):
+            raise ValueError(f"operation {s.op['id']}: its surface lies outside the limit")
     top, d = s.top, s.r + s.op.get("leave", {}).get("wall", 0)
     for o in s.before:                                              # not lower than where the ball stood on the floor
         if o["type"] == "surface_finish" and set(o["features"]) & set(s.op["features"]):
@@ -224,22 +258,96 @@ def waterline(s, path):
             ball = next(t_["dia"] for t_ in s.job["tools"]["tools"] if t_["t"] == t) / 2
             top = max(top, s.bottom + ball * (1 - normal[:, 2].min()) + 0.2)
     low, high = tris[:, :, 2].min(1), tris[:, :, 2].max(1)
-    z, most = top, min(s.a.get("depth_of_cut", 1.0), 1.0)
+    z, most, ways = top, min(s.a.get("depth_of_cut", 1.0), 1.0), []
     while z > s.bottom + 1e-6:
-        here = normal[(high > z - most) & (low < z), 2]             # a stair of height h leaves h times the normal's z
-        z = max(s.bottom, z - min(most, STAIR / max(here.max(initial=0), 1e-3)))
+        step = most                                                 # a stair of height h leaves h times the normal's z
+        while step > 0.02 and step * normal[(high > z - step) & (low < z), 2].max(initial=0) > STAIR:
+            step *= 0.85
+        z = max(s.bottom, z - step)
         walls = curves.Boundary(outlines(s.view.shadow(z + 5e-4), 0.004))
-        for loop in walls.offset(d):
-            line = curves.line_string(loop)
-            if line.distance(own) > s.r + 0.1:
-                continue
-            start, into, over, out = next(leads(_Wall(s, walls), loop, d), (loop, None, None, None))
-            moves = [into, *curves.merge([*start, over]), out] if into else start
-            a = moves[0].a
+        line = _contour(tris, z + 5e-4)
+        for loop in walls.offset(d) if line is not None else []:
+            for run in _touching(loop, d, line):
+                closed = run is loop
+                if closed:
+                    start, into, over, out = next(leads(_Wall(s, walls), loop, d), (loop, None, None, None))
+                    run = [into, *curves.merge([*start, over]), out] if into else start
+                else:
+                    run = _on_and_off(walls, run, d)
+                here = np.array([run[0].a, run[-1].b])
+                same = [w for w in ways if w[0] == closed and w[2][-1][0] > z and np.abs(w[1] - here).max() < s.r]
+                if same:                                            # below a stretch that is there already
+                    way = min(same, key=lambda w: np.abs(w[1] - here).max())
+                    way[1] = here
+                    way[2].append((z, walls, run))
+                else:
+                    ways.append([closed, here, [(z, walls, run)]])
+    for closed, _, levels in ways:                                  # each stretch down to its foot before the next one
+        path.z, back = math.inf, False                              # so that it starts from above
+        for z, walls, run in levels:
+            if back:                                                # an open one to and fro
+                run = [g.reversed() for g in reversed(run)]
+            a = run[0].a
             link = Seg(path.p, a) if path.p is not None else None
-            if link and path.z - z < 1.0 and link.length < 4 * s.r and (link.length < 1e-3 or walls.free(link, d)):
-                path.line(a)
-                path.line(z=z, f=path.plunge)
+            if link and 0 < path.z - z < 1.0 and link.length < 4 * s.r and (link.length < 1e-3 or walls.free(link, d)):
+                if link.length > 0.1 or walls.clearance([path.p, a]).min() < d + 0.2:
+                    path.line(a)                                    # else in one move: it is a hair, and away from the wall
+                path.line(a, z, path.plunge)
             else:
                 path.down(a, z, s.stock.height(Point(a.real, a.imag).buffer(s.r), z) + 0.5)
-            path.loop(moves)
+            path.loop(run)
+            back = not closed and not back
+
+
+def _contour(tris, z):
+    """The line in which the surface itself crosses a height, or None."""
+    a, b = tris, np.roll(tris, -1, axis=1)
+    hit = (a[:, :, 2] >= z) != (b[:, :, 2] >= z)
+    use = hit.sum(1) == 2
+    if not use.any():
+        return None
+    a, b = a[hit & use[:, None]], b[hit & use[:, None]]
+    p = a[:, :2] + (b - a)[:, :2] * ((z - a[:, 2]) / (b[:, 2] - a[:, 2]))[:, None]
+    line = shapely.union_all(shapely.linestrings(p.reshape(-1, 2, 2)))
+    shapely.prepare(line)
+    return line
+
+
+def _touching(loop, d, line):
+    """The stretches of a loop where the cutter's side lies against the surface: [loop] itself if that is nearly all of it."""
+    cells, moving = [], []
+    for g in loop:
+        n = max(1, math.ceil(g.length / 0.5))
+        t = np.arange(n + 1) / n
+        p = np.atleast_1d(g.at(t))
+        q = p - 1j * d * np.array([g.tangent(v) for v in t])        # where it touches: the wall is on the right
+        near = shapely.distance(line, shapely.points(q.real, q.imag)) < 0.05
+        cells += [(g.part(i / n, (i + 1) / n), bool(near[i] and near[i + 1])) for i in range(n)]
+        moving += [abs(q[i + 1] - q[i]) > 1e-3 for i in range(n)]   # not so while the cutter turns around a corner
+    flags = [near and move for (_, near), move in zip(cells, moving)]     # one cell more where the wall goes on smoothly
+    smooth = [abs(g.tangent(1) - h.tangent(0)) < 0.1 for (g, _), (h, _) in zip(cells, cells[1:] + cells[:1])]
+    cells = [(g, moving[i] and (flags[i] or flags[i - 1] and smooth[i - 1] or flags[(i + 1) % len(cells)] and smooth[i]))
+             for i, (g, _) in enumerate(cells)]
+    size = sum(g.length for g, near in cells if near)
+    if size > 0.8 * curves.length(loop):
+        return [loop]
+    if not size:
+        return []
+    first = next(i for i, (_, near) in enumerate(cells) if not near)
+    runs = [[]]
+    for g, near in cells[first:] + cells[:first]:
+        if near:
+            runs[-1].append(g)
+        elif runs[-1]:
+            runs.append([])
+    return [curves.merge(r) for r in runs if r]
+
+
+def _on_and_off(walls, run, d):
+    """A quarter circle onto a stretch of wall and one off it, as large as there is room for."""
+    a, b, v, w = run[0].a, run[-1].b, run[0].tangent(0), run[-1].tangent(1)
+    for size in (d / 2, d / 4, d / 8):
+        into, out = Seg(a + (1j - 1) * v * size, a, a + 1j * v * size), Seg(b, b + (1j + 1) * w * size, b + 1j * w * size)
+        if walls.free(into, d) and walls.free(out, d):
+            return [into, *run, out]
+    return run

@@ -27,15 +27,17 @@ def turned_outline(job, before):
             a, b = o["z_range"]
             lo, hi = (lo, min(hi, b)) if a > b else (max(lo, b), hi)
     segs = _profile(job["features"])
-    outside = [(sorted(o["z_range"]), o.get("leave", {}).get("x", 0)) for o in done if o["type"] in ("od_rough", "od_finish")]
-    stops = sorted({lo, hi, *(z for r, _ in outside for z in r if lo < z < hi), *(z for g in segs for z in (g[0], g[2]) if lo < z < hi)})
+    outside = [(*o["z_range"], o.get("leave", {}).get("x", 0)) for o in done if o["type"] in ("od_rough", "od_finish")]
+    stops = sorted({lo, hi, *(z for o in outside for z in o[:2] if lo < z < hi), *(z for g in segs for z in (g[0], g[2]) if lo < z < hi)})
 
     def radius(z):
         r = s["dia"] / 2
-        cover = [g[1] + (g[3] - g[1]) * (z - g[0]) / (g[2] - g[0]) for g in segs if min(g[0], g[2]) <= z <= max(g[0], g[2])]
-        for (a, b), leave in outside:
-            if a - 1e-6 <= z <= b + 1e-6 and cover:
-                r = min(r, max(cover) + leave)
+        for start, end, leave in outside:
+            if min(start, end) < z < max(start, end):               # the tool comes from `start`: nothing is cut behind a larger diameter
+                near = [g for g in segs if max(g[0], g[2]) >= min(start, z) and min(g[0], g[2]) <= max(start, z)]
+                ends = [min(max(v, min(start, z)), max(start, z)) for g in near for v in (g[0], g[2])]
+                at = [g[1] + (g[3] - g[1]) * (v - g[0]) / (g[2] - g[0]) for g, v in zip([g for g in near for _ in (0, 1)], ends)]
+                r = min([r, max(at) + leave] if at else [r])
         return r
     return [(a, radius(a + 1e-6), b, radius(b - 1e-6)) for a, b in zip(stops, stops[1:]) if b - a > 1e-5]
 
