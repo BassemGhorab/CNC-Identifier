@@ -1,0 +1,1445 @@
+{
+ "units": "mm",
+ "frame": "truth frame: Z = main axis, Z0 = finished front face, material at Z <= 0; file_from_truth maps it to the coordinates stored in the .stp (rows of a 3x4 matrix)",
+ "parts": [
+  {
+   "id": "T01_motor_shaft",
+   "file": "parts/T01_motor_shaft.stp",
+   "file_unit": "MM",
+   "schema": "AP214IS",
+   "name": "Motor output shaft",
+   "process": "turning",
+   "setups": 2,
+   "stock": {
+    "form": "round_bar",
+    "min_dia": 40,
+    "min_len": 160
+   },
+   "features": [
+    {
+     "type": "od_step",
+     "dia": 20,
+     "z": [
+      0,
+      -30
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 30,
+     "z": [
+      -30,
+      -70
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 40,
+     "z": [
+      -70,
+      -110
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 30,
+     "z": [
+      -110,
+      -160
+     ]
+    },
+    {
+     "type": "od_groove",
+     "dia": 28.6,
+     "width": 1.6,
+     "z": [
+      -60,
+      -61.6
+     ],
+     "note": "DIN 471 circlip, 30 shaft"
+    }
+   ],
+   "volume": 122999.38,
+   "faces": 20,
+   "file_from_truth": [
+    [
+     0.918591435,
+     0.007942751,
+     0.395128698,
+     120.0
+    ],
+    [
+     0.367789087,
+     0.34873148,
+     -0.862042657,
+     -40.0
+    ],
+    [
+     -0.144640806,
+     0.937189024,
+     0.317420494,
+     15.0
+    ]
+   ]
+  },
+  {
+   "id": "T02_bearing_sleeve",
+   "file": "parts/T02_bearing_sleeve.stp",
+   "file_unit": "MM",
+   "schema": "AP242DIS",
+   "name": "Bearing sleeve with flange",
+   "process": "turning",
+   "setups": 2,
+   "stock": {
+    "form": "round_bar",
+    "min_dia": 80,
+    "min_len": 45
+   },
+   "features": [
+    {
+     "type": "od_step",
+     "dia": 60,
+     "z": [
+      0,
+      -37
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 80,
+     "z": [
+      -37,
+      -45
+     ]
+    },
+    {
+     "type": "bore",
+     "dia": 42,
+     "z": [
+      0,
+      -16
+     ],
+     "note": "6004 bearing seat"
+    },
+    {
+     "type": "bore",
+     "dia": 35,
+     "z": [
+      -16,
+      -45
+     ],
+     "through": true
+    },
+    {
+     "type": "id_groove",
+     "dia": 44.5,
+     "width": 1.85,
+     "z": [
+      -12,
+      -13.85
+     ],
+     "note": "DIN 472 circlip, 42 bore"
+    }
+   ],
+   "volume": 94020.139,
+   "faces": 18,
+   "file_from_truth": [
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     -1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "T03_belt_pulley",
+   "file": "parts/T03_belt_pulley.stp",
+   "file_unit": "MM",
+   "schema": "AP203",
+   "name": "V-belt pulley",
+   "process": "turning",
+   "setups": 2,
+   "stock": {
+    "form": "round_bar",
+    "min_dia": 150,
+    "min_len": 30
+   },
+   "trap": "the longest dimension (150) is across the rotation axis, not along it",
+   "features": [
+    {
+     "type": "od_step",
+     "dia": 50,
+     "z": [
+      0,
+      -10
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 150,
+     "z": [
+      -10,
+      -30
+     ]
+    },
+    {
+     "type": "od_groove",
+     "dia": 122,
+     "width": 12.7,
+     "z": [
+      -13.65,
+      -26.35
+     ],
+     "note": "SPA belt groove, 38 degrees"
+    },
+    {
+     "type": "bore",
+     "dia": 25,
+     "z": [
+      0,
+      -30
+     ],
+     "through": true
+    }
+   ],
+   "volume": 310078.617,
+   "faces": 16,
+   "file_from_truth": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     10.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0,
+     20.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     30.0
+    ]
+   ]
+  },
+  {
+   "id": "M01_mounting_plate",
+   "file": "parts/M01_mounting_plate.stp",
+   "file_unit": "INCH",
+   "schema": "AP214IS",
+   "name": "Mounting plate",
+   "process": "milling",
+   "setups": 2,
+   "stock": {
+    "form": "plate",
+    "min_size": [
+     150,
+     100,
+     20
+    ]
+   },
+   "features": [
+    {
+     "type": "outer_profile",
+     "size": [
+      150,
+      100
+     ],
+     "corner_r": 10,
+     "depth": 20,
+     "dir": [
+      0,
+      0,
+      -1
+     ]
+    },
+    {
+     "type": "pocket",
+     "closed": true,
+     "size": [
+      70,
+      40
+     ],
+     "corner_r": 6,
+     "depth": 10,
+     "at": [
+      [
+       0,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 1
+    },
+    {
+     "type": "hole",
+     "dia": 9,
+     "at": [
+      [
+       -60,
+       -37,
+       0.0
+      ],
+      [
+       -60,
+       37,
+       0.0
+      ],
+      [
+       60,
+       -37,
+       0.0
+      ],
+      [
+       60,
+       37,
+       0.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 20,
+     "count": 4,
+     "through": true,
+     "cbore_dia": 15,
+     "cbore_depth": 8.6,
+     "note": "M8 cap screw"
+    },
+    {
+     "type": "hole",
+     "dia": 8,
+     "at": [
+      [
+       -60.0,
+       0.0,
+       0.0
+      ],
+      [
+       60.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 15,
+     "count": 2,
+     "through": false,
+     "tip": 118,
+     "note": "dowel"
+    }
+   ],
+   "volume": 260023.779,
+   "faces": 35,
+   "file_from_truth": [
+    [
+     0.795077062,
+     -0.189476244,
+     0.576152079,
+     -15.0
+    ],
+    [
+     0.260139326,
+     0.964668459,
+     -0.04174081,
+     60.0
+    ],
+    [
+     -0.547886847,
+     0.183066975,
+     0.816275986,
+     5.0
+    ]
+   ]
+  },
+  {
+   "id": "M02_bearing_block",
+   "file": "parts/M02_bearing_block.stp",
+   "file_unit": "MM",
+   "schema": "AP242DIS",
+   "name": "Bearing block",
+   "process": "milling",
+   "setups": 2,
+   "stock": {
+    "form": "block",
+    "min_size": [
+     120,
+     40,
+     80
+    ]
+   },
+   "features": [
+    {
+     "type": "step",
+     "size": [
+      25,
+      40
+     ],
+     "depth": 60,
+     "at": [
+      [
+       -47.5,
+       0,
+       0
+      ],
+      [
+       47.5,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 2
+    },
+    {
+     "type": "hole",
+     "dia": 47,
+     "at": [
+      [
+       0,
+       -20,
+       -32
+      ]
+     ],
+     "dir": [
+      0,
+      1,
+      0
+     ],
+     "depth": 40,
+     "count": 1,
+     "through": true,
+     "note": "6005 bearing seat"
+    },
+    {
+     "type": "hole",
+     "dia": 11,
+     "at": [
+      [
+       -48,
+       0,
+       -60
+      ],
+      [
+       48,
+       0,
+       -60
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 20,
+     "count": 2,
+     "through": true,
+     "note": "M10 clearance"
+    },
+    {
+     "type": "hole",
+     "dia": 5,
+     "at": [
+      [
+       0,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 8.633,
+     "count": 1,
+     "through": true,
+     "note": "M6 tap drill, breaks into the bore"
+    }
+   ],
+   "volume": 190633.34,
+   "faces": 14,
+   "file_from_truth": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "M03_manifold_block",
+   "file": "parts/M03_manifold_block.stp",
+   "file_unit": "MM",
+   "schema": "AP214IS",
+   "name": "Hydraulic manifold block",
+   "process": "milling",
+   "setups": 4,
+   "stock": {
+    "form": "block",
+    "min_size": [
+     100,
+     60,
+     50
+    ]
+   },
+   "trap": "intersecting holes: the cylinders are interrupted and share edges",
+   "features": [
+    {
+     "type": "hole",
+     "dia": 10,
+     "at": [
+      [
+       -50,
+       0,
+       -30
+      ]
+     ],
+     "dir": [
+      1,
+      0,
+      0
+     ],
+     "depth": 85,
+     "count": 1,
+     "through": false,
+     "tip": 118,
+     "note": "gallery"
+    },
+    {
+     "type": "hole",
+     "dia": 11.8,
+     "at": [
+      [
+       -30.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       30.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 15,
+     "count": 3,
+     "through": false,
+     "tip": 118,
+     "note": "G1/4 tap drill"
+    },
+    {
+     "type": "hole",
+     "dia": 6,
+     "at": [
+      [
+       -30.0,
+       0.0,
+       0.0
+      ],
+      [
+       0.0,
+       0.0,
+       0.0
+      ],
+      [
+       30.0,
+       0.0,
+       0.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 25,
+     "count": 3,
+     "through": true,
+     "note": "port to gallery, below the 11.8 hole"
+    },
+    {
+     "type": "hole",
+     "dia": 6,
+     "at": [
+      [
+       0,
+       -30,
+       -30
+      ]
+     ],
+     "dir": [
+      0,
+      1,
+      0
+     ],
+     "depth": 25,
+     "count": 1,
+     "through": true,
+     "note": "side port to gallery"
+    },
+    {
+     "type": "hole",
+     "dia": 6.6,
+     "at": [
+      [
+       -42,
+       -22,
+       0.0
+      ],
+      [
+       -42,
+       22,
+       0.0
+      ],
+      [
+       42,
+       -22,
+       0.0
+      ],
+      [
+       42,
+       22,
+       0.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 50,
+     "count": 4,
+     "through": true,
+     "note": "M6 clearance"
+    }
+   ],
+   "volume": 279711.177,
+   "faces": 22,
+   "file_from_truth": [
+    [
+     0.238712211,
+     0.693290366,
+     0.679974226,
+     300.0
+    ],
+    [
+     0.814210206,
+     0.238712211,
+     -0.529224169,
+     0.0
+    ],
+    [
+     -0.529224169,
+     0.679974226,
+     -0.507500572,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "M04_clevis_bracket",
+   "file": "parts/M04_clevis_bracket.stp",
+   "file_unit": "MM",
+   "schema": "AP214IS",
+   "name": "Clevis bracket",
+   "process": "milling",
+   "setups": 3,
+   "stock": {
+    "form": "block",
+    "min_size": [
+     80,
+     50,
+     65
+    ]
+   },
+   "features": [
+    {
+     "type": "slot",
+     "open": true,
+     "width": 26,
+     "length": 36,
+     "depth": 50,
+     "at": [
+      [
+       0,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 1
+    },
+    {
+     "type": "step",
+     "size": [
+      22,
+      50
+     ],
+     "depth": 50,
+     "at": [
+      [
+       -29,
+       0,
+       0
+      ],
+      [
+       29,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 2
+    },
+    {
+     "type": "outer_profile",
+     "note": "rounded ear tops",
+     "corner_r": 18,
+     "dir": [
+      0,
+      1,
+      0
+     ],
+     "count": 2
+    },
+    {
+     "type": "angled_face",
+     "angle": 30,
+     "normal": [
+      0.5,
+      0.0,
+      0.866025
+     ],
+     "count": 1
+    },
+    {
+     "type": "hole",
+     "dia": 16,
+     "at": [
+      [
+       0,
+       -25,
+       -18
+      ]
+     ],
+     "dir": [
+      0,
+      1,
+      0
+     ],
+     "depth": 50,
+     "count": 1,
+     "through": true,
+     "interrupted": true,
+     "note": "pin hole through both ears"
+    },
+    {
+     "type": "hole",
+     "dia": 3.3,
+     "at": [
+      [
+       35.983717,
+       0.0,
+       -52.3
+      ]
+     ],
+     "dir": [
+      -0.5,
+      -0.0,
+      -0.866025
+     ],
+     "depth": 8,
+     "count": 1,
+     "through": false,
+     "tip": 118,
+     "note": "M4 tap drill, tilted 30 degrees"
+    }
+   ],
+   "volume": 94042.015,
+   "faces": 19,
+   "file_from_truth": [
+    [
+     0.891006524,
+     -0.4539905,
+     0.0,
+     0.0
+    ],
+    [
+     0.4539905,
+     0.891006524,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "X01_flanged_shaft",
+   "file": "parts/X01_flanged_shaft.stp",
+   "file_unit": "MM",
+   "schema": "AP214IS",
+   "name": "Flanged drive shaft",
+   "process": "mill_turn",
+   "setups": 2,
+   "stock": {
+    "form": "round_bar",
+    "min_dia": 90,
+    "min_len": 92
+   },
+   "features": [
+    {
+     "type": "od_step",
+     "dia": 40,
+     "z": [
+      0,
+      -80
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 90,
+     "z": [
+      -80,
+      -92
+     ]
+    },
+    {
+     "type": "hole",
+     "dia": 9,
+     "at": [
+      [
+       35.0,
+       0.0,
+       -80.0
+      ],
+      [
+       17.5,
+       30.310889,
+       -80.0
+      ],
+      [
+       -17.5,
+       30.310889,
+       -80.0
+      ],
+      [
+       -35.0,
+       0.0,
+       -80.0
+      ],
+      [
+       -17.5,
+       -30.310889,
+       -80.0
+      ],
+      [
+       17.5,
+       -30.310889,
+       -80.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 12,
+     "count": 6,
+     "through": true,
+     "pcd": 70,
+     "note": "bolt circle"
+    },
+    {
+     "type": "keyway",
+     "width": 12,
+     "length": 45,
+     "depth": 5,
+     "at": [
+      [
+       20,
+       0,
+       -32.5
+      ]
+     ],
+     "dir": [
+      -1,
+      0,
+      0
+     ],
+     "count": 1,
+     "note": "DIN 6885, 40 shaft"
+    },
+    {
+     "type": "hole",
+     "dia": 8.5,
+     "at": [
+      [
+       0,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 25,
+     "count": 1,
+     "through": false,
+     "tip": 118,
+     "on_axis": true,
+     "note": "M10 tap drill"
+    },
+    {
+     "type": "hole",
+     "dia": 5,
+     "at": [
+      [
+       0,
+       20,
+       -68
+      ]
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "depth": 10,
+     "count": 1,
+     "through": false,
+     "tip": 118,
+     "note": "radial"
+    }
+   ],
+   "volume": 167938.857,
+   "faces": 24,
+   "file_from_truth": [
+    [
+     0.0,
+     0.0,
+     -1.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "X02_hex_fitting",
+   "file": "parts/X02_hex_fitting.stp",
+   "file_unit": "INCH",
+   "schema": "AP203",
+   "name": "Hex pipe fitting",
+   "process": "mill_turn",
+   "setups": 2,
+   "stock": {
+    "form": "round_bar",
+    "min_dia": 30,
+    "min_len": 52
+   },
+   "features": [
+    {
+     "type": "od_step",
+     "dia": 20,
+     "z": [
+      0,
+      -20
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 30,
+     "z": [
+      -20,
+      -34
+     ],
+     "interrupted": true
+    },
+    {
+     "type": "od_step",
+     "dia": 24,
+     "z": [
+      -34,
+      -52
+     ]
+    },
+    {
+     "type": "flat",
+     "count": 6,
+     "across_flats": 27,
+     "z": [
+      -20,
+      -34
+     ]
+    },
+    {
+     "type": "bore",
+     "dia": 12,
+     "z": [
+      0,
+      -52
+     ],
+     "through": true
+    },
+    {
+     "type": "hole",
+     "dia": 4,
+     "at": [
+      [
+       0,
+       12,
+       -43
+      ]
+     ],
+     "dir": [
+      0,
+      -1,
+      0
+     ],
+     "depth": 6.343,
+     "count": 1,
+     "through": true,
+     "note": "cross hole into the bore"
+    }
+   ],
+   "volume": 17178.587,
+   "faces": 24,
+   "file_from_truth": [
+    [
+     -0.57022736,
+     -0.664295608,
+     0.483272287,
+     5.0
+    ],
+    [
+     -0.813565436,
+     0.538168424,
+     -0.220195433,
+     5.0
+    ],
+    [
+     -0.113807026,
+     -0.518735089,
+     -0.847326306,
+     5.0
+    ]
+   ]
+  },
+  {
+   "id": "X03_nozzle_flange",
+   "file": "parts/X03_nozzle_flange.stp",
+   "file_unit": "MM",
+   "schema": "AP242DIS",
+   "name": "Nozzle flange with 45 degree face",
+   "process": "mill_turn",
+   "setups": 2,
+   "stock": {
+    "form": "round_bar",
+    "min_dia": 180,
+    "min_len": 56
+   },
+   "features": [
+    {
+     "type": "od_step",
+     "dia": 156,
+     "z": [
+      0,
+      -40
+     ]
+    },
+    {
+     "type": "od_step",
+     "dia": 180,
+     "z": [
+      -40,
+      -56
+     ]
+    },
+    {
+     "type": "bore",
+     "dia": 100,
+     "z": [
+      0,
+      -56
+     ],
+     "through": true
+    },
+    {
+     "type": "angled_face",
+     "angle": 45,
+     "normal": [
+      0.707107,
+      0.0,
+      0.707107
+     ],
+     "count": 1
+    },
+    {
+     "type": "pocket",
+     "closed": true,
+     "size": [
+      8,
+      24
+     ],
+     "corner_r": 2.5,
+     "depth": 4,
+     "at": [
+      [
+       73.0,
+       0.0,
+       -5.0
+      ]
+     ],
+     "dir": [
+      -0.707107,
+      -0.0,
+      -0.707107
+     ],
+     "count": 1
+    },
+    {
+     "type": "hole",
+     "dia": 5,
+     "at": [
+      [
+       0.0,
+       65.0,
+       0.0
+      ],
+      [
+       -65.0,
+       0.0,
+       0.0
+      ],
+      [
+       -0.0,
+       -65.0,
+       0.0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "depth": 15,
+     "count": 3,
+     "through": false,
+     "tip": 118,
+     "pcd": 130,
+     "note": "axial, M6 tap drill"
+    },
+    {
+     "type": "hole",
+     "dia": 5,
+     "at": [
+      [
+       73.0,
+       -20.0,
+       -5.0
+      ],
+      [
+       73.0,
+       20.0,
+       -5.0
+      ]
+     ],
+     "dir": [
+      -0.707107,
+      -0.0,
+      -0.707107
+     ],
+     "depth": 12,
+     "count": 2,
+     "through": false,
+     "tip": 118,
+     "note": "tilted 45 degrees"
+    },
+    {
+     "type": "hole",
+     "dia": 5,
+     "at": [
+      [
+       -39.0,
+       67.549981,
+       -20.0
+      ]
+     ],
+     "dir": [
+      0.5,
+      -0.866025,
+      0
+     ],
+     "depth": 12,
+     "count": 1,
+     "through": false,
+     "tip": 118,
+     "note": "radial"
+    },
+    {
+     "type": "hole",
+     "dia": 5,
+     "at": [
+      [
+       -39.0,
+       -67.549981,
+       -20.0
+      ]
+     ],
+     "dir": [
+      0.5,
+      0.866025,
+      0
+     ],
+     "depth": 12,
+     "count": 1,
+     "through": false,
+     "tip": 118,
+     "note": "radial"
+    }
+   ],
+   "volume": 726308.021,
+   "faces": 36,
+   "file_from_truth": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "E01_tslot_sharp_pocket",
+   "file": "parts/E01_tslot_sharp_pocket.stp",
+   "file_unit": "MM",
+   "schema": "AP214IS",
+   "name": "Fixture block, T-slot and sharp-cornered pocket",
+   "process": "milling",
+   "setups": 1,
+   "stock": {
+    "form": "block",
+    "min_size": [
+     90,
+     60,
+     25
+    ]
+   },
+   "trap": "the pocket's corners are sharp: no end mill reaches them, the residual must be reported, not hidden",
+   "features": [
+    {
+     "type": "t_slot",
+     "neck_width": 11,
+     "head_width": 20,
+     "depth": 18,
+     "at": [
+      [
+       -25.5,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 1,
+     "needs_tool": "t_slot_cutter"
+    },
+    {
+     "type": "pocket",
+     "closed": true,
+     "size": [
+      30,
+      30
+     ],
+     "corner_r": 0,
+     "depth": 12,
+     "at": [
+      [
+       20,
+       0,
+       0
+      ]
+     ],
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 1,
+     "unreachable": "4 vertical corners"
+    }
+   ],
+   "volume": 108000.0,
+   "faces": 19,
+   "file_from_truth": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -1.0,
+     -0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0,
+     0.0
+    ]
+   ]
+  },
+  {
+   "id": "E02_freeform_core",
+   "file": "parts/E02_freeform_core.stp",
+   "file_unit": "MM",
+   "schema": "AP214IS",
+   "name": "Mould core insert",
+   "process": "milling",
+   "setups": 1,
+   "stock": {
+    "form": "block",
+    "min_size": [
+     110,
+     80,
+     50
+    ]
+   },
+   "trap": "a free-form surface: it must be named as one, not forced into a prismatic feature",
+   "features": [
+    {
+     "type": "freeform_surface",
+     "dir": [
+      0,
+      0,
+      -1
+     ],
+     "count": 1,
+     "z": [
+      0,
+      -30
+     ]
+    }
+   ],
+   "volume": 246301.033,
+   "faces": 8,
+   "file_from_truth": [
+    [
+     0.621836572,
+     0.760071612,
+     -0.188707238,
+     0.0
+    ],
+    [
+     -0.707652919,
+     0.442115339,
+     -0.55114551,
+     -80.0
+    ],
+    [
+     -0.335479691,
+     0.476261662,
+     0.812790382,
+     0.0
+    ]
+   ]
+  }
+ ]
+}

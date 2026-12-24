@@ -1,0 +1,4 @@
+cadquery-ocp==8.0.1.1.0   # OpenCASCADE: STEP import and B-rep geometry (Python 3.11 - 3.14)
+numpy>=2
+shapely>=2.1              # 2D regions and offsets: turning profiles, pocket clearing
+pytest>=8
