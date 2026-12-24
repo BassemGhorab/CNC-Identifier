@@ -645,6 +645,18 @@ def test_countersink_crown_and_a_ball_mill():
     assert v["gouge"]["max"] == pytest.approx(0.2 / math.sqrt(2), abs=0.01) and not v["safe"]
 
 
+def test_a_ball_mill_cuts_only_as_high_as_its_flutes():
+    part = as_part("groove", cad.clean(cad.cut(cad.box(-20, 20, -10, 10, -30, 0), cad.drill(8, (-21, 0, -11), (1, 0, 0), 42), cad.box(-21, 21, -4, 4, -11, 1))))
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+    for slope in (0.0, 1e-3):                                       # level, and as good as level
+        moves = [rapid(-30, 0, 5), rapid(-30, 0, -15), line(30, 0, -15 - slope), rapid(30, 0, 5)]
+        run = lambda flutes: verify.run(part, feats, program({"form": "block", "min": [-20, -10, -30], "max": [20, 10, 0]}, {1: c.frames.IDENTITY},
+                                                             {1: {"kind": "ball_mill", "dia": 8, "flute_len": flutes}}, [(1, 1, 1, "mill", "surface_finish", ["F1"], moves)]))
+        assert run(20)["passed"], run(20)
+        v = run(9)
+        assert "shank_in_material" in kinds(v) and v["uncut"]["max"] == pytest.approx(3, abs=0.1)
+
+
 def test_boring_bar_hits_the_shoulder():
     """An undercut behind a smaller bore: the insert gets there, a thick bar does not."""
     part = as_part("under", cad.clean(cad.turned([(10, 0), (20, 0), (20, -30), (13, -30), (13, -12), (10, -9)])))

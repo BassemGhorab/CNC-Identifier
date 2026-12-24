@@ -44,32 +44,52 @@ class Table:
         self.surf = surf
         self.lo, self.hi = surf.pts.min(0), surf.pts.max(0)
         self.cell = max(cell, float(np.prod(self.hi - self.lo + 4 * cell) / 4e7) ** (1 / 3))
-        self.dim = ((self.hi - self.lo) / self.cell).astype(int) + 5
+        self.dim = ((self.hi - self.lo) / self.cell).astype(int) + 7
         self.first, self.second = (np.full(self.dim.prod(), -1, np.int32) for _ in range(2))
-        at, order = ((surf.pts - self.lo) / self.cell).astype(int) + 2, np.arange(len(surf.pts), dtype=np.int32)
+        at, order = ((surf.pts - self.lo) / self.cell).astype(int) + 3, np.arange(len(surf.pts), dtype=np.int32)
         around = sorted(np.ndindex(3, 3, 3), key=lambda k: -sum(abs(v - 1) for v in k))
+        self.members = np.argsort(self._key(at), kind="stable")
+        self.starts = np.searchsorted(self._key(at)[self.members], np.arange(self.dim.prod() + 1))
+        self.around = np.array(around) - 1
         for table, turn in ((self.first, 1), (self.second, -1)):
             for k in around:                            # the box of the point itself comes last and wins
                 table[self._key(at[::turn] + np.array(k) - 1)] = order[::turn]
 
     def _key(self, at):
-        return (at[:, 0] * self.dim[1] + at[:, 1]) * self.dim[2] + at[:, 2]
-
-    def _look(self, pts):
-        at = np.floor((pts - self.lo) / self.cell).astype(int) + 2
-        ok = np.flatnonzero(((at >= 0) & (at < self.dim)).all(1))
-        k = self._key(at[ok])
-        return ok, self.first[k], self.second[k]
+        return (at[..., 0] * self.dim[1] + at[..., 1]) * self.dim[2] + at[..., 2]
 
     def inside(self, pts):
-        """(indices of points that may be inside, deepest first; the surface point that says so; its depth)."""
-        ok, a, b = self._look(pts)
-        ok, a, b = ok[a >= 0], a[a >= 0], b[a >= 0]
-        da, db = (((self.surf.pts[k] - pts[ok]) * self.surf.normal[k]).sum(1) for k in (a, b))
-        deep = np.maximum(da, db)
+        """(indices of points that may be inside, their rough depths)."""
+        ok = np.flatnonzero(((pts > self.lo - self.cell) & (pts < self.hi + self.cell)).all(1))
+        k = self._key(((pts[ok] - self.lo) / self.cell + 3).astype(int))
+        there = self.first[k] >= 0
+        ok, k = ok[there], k[there]
+        p, deep = pts[ok], np.full(len(ok), -np.inf)
+        for table in (self.first, self.second):
+            at = table[k]
+            deep = np.maximum(deep, ((self.surf.pts[at] - p) * self.surf.normal[at]).sum(1))
         pick = np.flatnonzero(deep > 1e-3)
-        pick = pick[np.argsort(-deep[pick])]
-        return ok[pick], np.where(da > db, a, b)[pick], deep[pick]
+        return ok[pick], deep[pick]
+
+    def certain(self, pts):
+        """(surface point nearest to each point, depth below its tangent plane): slower and much surer than inside()."""
+        best = self._nearest(pts)
+        return best, ((self.surf.pts[best] - pts) * self.surf.normal[best]).sum(1)
+
+    def _nearest(self, pts):
+        """Index of the surface point nearest to each point, from the 27 boxes around it."""
+        out = np.zeros(len(pts), int)
+        for k in range(0, len(pts), 20000):
+            p = pts[k:k + 20000]
+            box = self._key((np.floor((p - self.lo) / self.cell).astype(int) + 3)[:, None] + self.around).ravel()
+            count = self.starts[box + 1] - self.starts[box]
+            row = np.repeat(np.repeat(np.arange(len(p)), len(self.around)), count)
+            k2 = self.members[np.repeat(self.starts[box], count) + np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)]
+            d = ((self.surf.pts[k2] - p[row]) ** 2).sum(1)
+            order = np.lexsort((d, row))
+            first = np.flatnonzero(np.diff(row[order], prepend=-1))
+            out[k + row[order[first]]] = k2[order[first]]
+        return out
 
 
 class Solid:

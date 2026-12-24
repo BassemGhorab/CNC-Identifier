@@ -49,6 +49,41 @@ class Stock:
         return np.array([[x, y, z] for x in (self.lo[0], self.hi[0]) for y in (self.lo[1], self.hi[1]) for z in (self.lo[2], self.hi[2])])
 
 
+class Cleared:
+    """Small boxes of the stock that are known to be empty for good, so that tools passing there need no further look.
+
+    A box counts as empty only when one move, or the turning section, covers it completely."""
+
+    def __init__(self, stock):
+        self.lo, side = stock.lo, stock.hi - stock.lo
+        self.cell = max(1.0, float(side.prod() / 4e5) ** (1 / 3))
+        self.dim = np.ceil(side / self.cell).astype(int) + 1
+        self.empty = np.zeros(self.dim.prod(), bool)
+        self.seen, self.section, self.turned = 0, None, None
+
+    def update(self, sweeps, frame_list, section, original):
+        if section is not self.section and section is not original:
+            x0, z0, x1, z1 = original.bounds
+            nr, nz = math.ceil(x1 / 0.4) + 1, math.ceil((z1 - z0) / 0.4) + 1
+            r, z = np.meshgrid((np.arange(nr) + .5) * 0.4, z0 + (np.arange(nz) + .5) * 0.4, indexing="ij")
+            self.turned = (turning.distance(turning.clean(section), np.stack([r.ravel(), z.ravel()], 1)) < -0.29).reshape(nr, nz)
+        self.section = section
+        new, self.seen = sweeps[self.seen:], len(sweeps)
+        left = np.flatnonzero(~self.empty)
+        if new and len(left):
+            mid = self.lo + (np.stack(np.unravel_index(left, self.dim), 1) + 0.5) * self.cell
+            deep = -(0.8661 * self.cell + 1e-3)
+            self.empty[left[milling.field(mid, new, frame_list, deep)[0] < deep]] = True
+
+    def keep(self, pts):
+        """The points (inside the stock) that do not lie in such a box."""
+        at = np.floor((pts - self.lo) / self.cell).astype(int)
+        gone = self.empty[(at[:, 0] * self.dim[1] + at[:, 1]) * self.dim[2] + at[:, 2]]
+        if self.turned is not None:
+            gone |= self.turned[(np.hypot(pts[:, 0], pts[:, 1]) / 0.4).astype(int), ((pts[:, 2] - self.lo[2]) / 0.4).astype(int)]
+        return pts[~gone]
+
+
 class Simulation:
     """Runs every operation on construction. `material(points)` then tells how deep points lie in what is left."""
 
@@ -60,6 +95,7 @@ class Simulation:
         self.section = self.stock.section
         self.ops, self.op_of, self.queries = [], {}, []
         self.setups, self.tools = {}, {}
+        self.cleared, self.waiting = Cleared(self.stock), 0
         self.moving = {}                                # kind of collision -> sweeps of what must not touch the finished part
         op = None
         for i, r in enumerate(records):
@@ -115,6 +151,7 @@ class Simulation:
             else:
                 self.frame = len(self.frames)
                 self.frames.append(m)
+            self.cleared.update(self.sweeps, self.frames, self.section, self.stock.section)
             self.top = (self.stock.corners() @ m[2, :3] + m[2, 3]).max()
         self.zone = sorted(setup["holding_z"]) if "holding_z" in setup else None
         note = f"setup {op['setup']} has no holding_z: tools entering the chuck or vice were not checked"
@@ -334,10 +371,11 @@ class Simulation:
         pts = (pose[:, None] + ring[None]).reshape(-1, 3)
         inv = frames.invert(self.m)
         pts = pts @ inv[:, :3].T + inv[:, 3]
-        pts = pts[self.stock.inside(pts) > TOUCH]
+        pts = self.cleared.keep(pts[self.stock.inside(pts) > TOUCH])
         if len(pts):
             self.queries.append((i, kind, pts, before, TOUCH))
-            if sum(len(q[2]) for q in self.queries) > 400000:
+            self.waiting += len(pts)
+            if self.waiting > 200000:
                 self._resolve()
 
     def _bore(self, s):
@@ -353,7 +391,8 @@ class Simulation:
     def _resolve(self):
         if not self.queries:
             return
-        queries, self.queries = self.queries, []
+        queries, self.queries, self.waiting = self.queries, [], 0
+        self.cleared.update(self.sweeps, self.frames, self.section, self.stock.section)
         pts = np.vstack([q[2] for q in queries])
         size = [len(q[2]) for q in queries]
         before = np.repeat([q[3] for q in queries], size)
@@ -416,7 +455,7 @@ class Simulation:
     def against(self, pts):
         """Rapids, shanks and holders against points of the finished surface, which is there at every moment."""
         for kind, sweeps in self.moving.items():
-            d, k = milling.field(pts, sweeps, self.frames, 1e-3)
+            d, k = milling.field(pts, sweeps, self.frames, -TOUCH)
             if len(d) and d.min() < -TOUCH:
                 n = int(np.argmin(d))
                 self._hit(int(k[n]), kind, pts[n], -d[n], local=False)
@@ -426,45 +465,58 @@ class Simulation:
 
         It finds gouges too small to hold a point of the part's surface. Points `tol` inside the cutter must not be inside
         the solid: a table of nearby surface points sorts out most of them, the solid itself judges the rest."""
-        near, found, last = surf.table(), [], None
-        skins, seqs = [], []
-
-        def judge():
-            pts = np.vstack(skins)
-            flag, k, deep = near.inside(pts)
-            seq = np.repeat(seqs, [len(q) for q in skins])[flag]
-            rank = np.zeros(len(flag), int)
-            for v in np.unique(seq):                                # the worst of every move first, then the second worst...
-                rank[seq == v] = np.arange((seq == v).sum())
-            found.extend((rank[f], pts[flag[f]], int(seq[f]), int(k[f]), deep[f]) for f in np.flatnonzero((rank < 12) | (rank % 25 == 0)))
-        for s in self.sweeps:
-            lo, hi = s.box()
-            m = frames.invert(self.frames[s.frame])
-            c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) @ m[:, :3].T + m[:, 3]
-            if (c.min(0) > near.hi).any() or (c.max(0) < near.lo).any():
-                last = None
+        near, found = surf.table(), []
+        for _, group in groupby(self.sweeps, key=lambda s: (id(s.cut), s.frame)):
+            group = list(group)
+            cut, m = group[0].cut, frames.invert(self.frames[group[0].frame])
+            ring, step = self._skin(cut, tol)
+            box = np.array([s.box() for s in group])
+            c = np.stack([box[:, [x, y, z], [0, 1, 2]] for x in (0, 1) for y in (0, 1) for z in (0, 1)], 1) @ m[:, :3].T + m[:, 3]
+            hits = ((c.min(1) <= near.hi) & (c.max(1) >= near.lo)).all(1)
+            poses, seqs, last, room = [], [], None, max(1, 60000 // len(ring))
+            for s, hit in zip(group, hits):
+                if hit:
+                    flat = math.dist(s.a[:2], s.b[:2]) if s.centre is None else abs(s.turn) * math.dist(s.a[:2], s.centre[:2])
+                    u = np.linspace(0, 1, math.ceil(math.hypot(flat, s.a[2] - s.b[2]) / step) + 1)
+                    u = u[1:] if last is not None and np.array_equal(last.b, s.a) else u           # its start was the last one's end
+                    if len(u):
+                        poses.append(np.stack([np.broadcast_to(k, len(u)) for k in s.pose(u)], 1))
+                        seqs.append(np.full(len(u), s.seq))
+                last = s if hit else None
+            if not poses:
                 continue
-            skins.append(self._skin(s, tol, last is not None and last.cut is s.cut and np.array_equal(last.b, s.a)) @ m[:, :3].T + m[:, 3])
-            seqs.append(s.seq)
-            last = s
-            if sum(map(len, skins)) > 100000:
-                judge()
-                skins, seqs = [], []
-        if skins:
-            judge()
-        found.sort(key=lambda f: f[0])
-        return found
+            poses, seqs, ring = np.vstack(poses) @ m[:, :3].T + m[:, 3], np.concatenate(seqs), ring @ m[:, :3].T
 
-    def _skin(self, s, inset, joined):
-        out = np.array(self._outline(s.cut, inset))
-        wide = max(float(out[:, 0].max()), .05)
-        flat = math.dist(s.a[:2], s.b[:2]) if s.centre is None else abs(s.turn) * math.dist(s.a[:2], s.centre[:2])
-        u = np.linspace(0, 1, math.ceil(math.hypot(flat, s.a[2] - s.b[2]) / min(2.0, max(.5, wide / 5))) + 1)[int(joined):]
-        pose = np.stack([np.broadcast_to(c, len(u)) for c in s.pose(u)], 1)
-        n = max(12, math.ceil(math.pi / math.acos(1 - min(1, .01 / wide))))
-        ang = 2 * math.pi * np.arange(n) / n
-        ring = np.stack([np.outer(out[:, 0], np.cos(ang)), np.outer(out[:, 0], np.sin(ang)), np.repeat(out[:, 1:], n, 1)], -1).reshape(-1, 3)
-        return (pose[:, None] + ring[None]).reshape(-1, 3)
+            def look(k):
+                some = poses[k:k + room]
+                skin = ring[((ring + some.min(0) <= near.hi) & (ring + some.max(0) >= near.lo)).all(1)]        # the rest is beside the part
+                if not len(skin):
+                    return None
+                pts = (some[:, None] + skin).reshape(-1, 3)
+                flag, deep = near.inside(pts)
+                seq = seqs[k + flag // len(skin)]
+                order = np.lexsort((-deep, seq))                    # the worst of every move first, then the second worst...
+                first = np.flatnonzero(np.diff(seq[order], prepend=-1))
+                rank = np.empty(len(flag), int)
+                rank[order] = np.arange(len(flag)) - np.repeat(first, np.diff(first, append=len(flag)))
+                pick = (rank < 12) | (rank % 25 == 0)
+                return rank[pick], seq[pick], pts[flag[pick]]
+            found += [f for f in milling.WORKERS.map(look, range(0, len(poses), room)) if f]
+        if not found:
+            return []
+        rank, seq, pts = (np.concatenate(k) for k in zip(*found))
+        at, deep = near.certain(pts)
+        order = np.flatnonzero(deep > 2e-3)
+        return [(pts[k], int(seq[k]), int(at[k]), deep[k]) for k in order[np.argsort(rank[order], kind="stable")]]
+
+    def _skin(self, cut, inset):
+        """Points `inset` below the surface of a cutter, and the step along its path."""
+        out = sorted(set(self._outline(cut, inset)))
+        ring = []
+        for rho, h in out:
+            n = max(12, math.ceil(math.pi / math.acos(1 - .01 / rho))) if rho > .02 else 1
+            ring += [(rho * math.cos(a), rho * math.sin(a), h) for a in np.arange(n) * 2 * math.pi / n]
+        return np.array(ring), min(2.0, max(.5, max(rho for rho, _ in out) / 5))
 
     def turning_record(self, p):
         """(record, by its front?) of the first turning move that covers a point."""

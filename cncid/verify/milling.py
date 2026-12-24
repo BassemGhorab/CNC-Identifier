@@ -89,23 +89,26 @@ def cylinder(r, h0, h1):
     return Cutter([(0, h0), (r, h0), (r, h1), (0, h1)], 0.0, r, h1, [])
 
 
-def body_distance(cut, rho, h):
-    """Signed distance from points in tool coordinates to the cutter."""
+def body_distance(cut, rho, h, longer=0.0):
+    """Signed distance from points in tool coordinates to the cutter; `longer`: its flutes made longer, for a vertical move."""
     v = np.array(cut.profile, float)
-    a, e = v[:-1], np.diff(v, axis=0)
-    size = np.hypot(*e.T)
-    keep = size > 1e-12
-    a, e, size = a[keep], e[keep], size[keep]
-    if not len(a):                                                  # a sphere: the profile is a point
+    edges = []
+    for n, ((x, y), (u, w)) in enumerate(zip(v[:-1], v[1:])):
+        last = n - (len(v) - 3)                                     # 0: the side below the top, 1: the top
+        y, w = y + longer if last == 1 else y, w + longer if last >= 0 else w
+        if u - x or np.any(w - y):
+            edges.append((x, y, u - x, w - y))
+    if not edges:                                                   # a sphere: the profile is a point
         return np.hypot(rho, h - v[0, 1]) - cut.round
     d = np.full(rho.shape, -np.inf)
-    for (x, y), (ex, ey), s in zip(a, e, size):
-        d = np.maximum(d, ((rho - x) * ey - (h - y) * ex) / s)
-    out = d > 0
-    if out.any():
-        p, q, best = rho[out], h[out], np.full(int(out.sum()), np.inf)
-        for (x, y), (ex, ey), s in zip(a, e, size):
-            k = np.clip(((p - x) * ex + (q - y) * ey) / s ** 2, 0, 1)
+    for x, y, ex, ey in edges:
+        d = np.maximum(d, ((rho - x) * ey - (h - y) * ex) / np.hypot(ex, ey))
+    out = np.flatnonzero(d > 0)
+    if len(out):
+        p, q, best = rho[out], h[out], np.full(len(out), np.inf)
+        for x, y, ex, ey in edges:
+            y, ey = (k[out] if np.ndim(k) else k for k in (y, ey))
+            k = np.clip(((p - x) * ex + (q - y) * ey) / (ex * ex + ey * ey), 0, 1)
             best = np.minimum(best, (p - x - k * ex) ** 2 + (q - y - k * ey) ** 2)
         d[out] = np.sqrt(best)
     return d - cut.round
@@ -132,7 +135,7 @@ class Sweep:
         if self.centre is not None:
             r = max(math.dist(p[:2], self.centre[:2]) for p in pts)
             lo[:2], hi[:2] = self.centre[:2] - r, self.centre[:2] + r
-        return lo - [self.cut.radius, self.cut.radius, 0], hi + [self.cut.radius, self.cut.radius, self.cut.top]
+        return lo - [self.cut.radius, self.cut.radius, self.cut.round - self.cut.profile[0][1]], hi + [self.cut.radius, self.cut.radius, self.cut.top]
 
     def pose(self, u):
         """Tool position at u in 0..1, one per point."""
@@ -147,149 +150,194 @@ class Sweep:
         x, y, z = self.pose(u)
         return body_distance(self.cut, np.hypot(q[:, 0] - x, q[:, 1] - y), q[:, 2] - z)
 
-    def search(self, q, lo, hi):
-        """Golden section on every point at once; keeps the best real tool position met."""
-        a, b = lo.copy(), hi.copy()
-        x, y = b - GOLD * (b - a), a + GOLD * (b - a)
-        fx, fy = self.at(q, x), self.at(q, y)
-        best = np.minimum(np.minimum(fx, fy), np.minimum(self.at(q, lo), self.at(q, hi)))
-        size = math.dist(self.a, self.b) if self.centre is None else abs(self.turn) * math.dist(self.a[:2], self.centre[:2])
-        for _ in range(max(4, math.ceil(math.log(max(size, .01) / 2e-4) / -math.log(GOLD)))):
-            left = fx < fy
-            b, a = np.where(left, y, b), np.where(left, a, x)
-            new = np.where(left, b - GOLD * (b - a), a + GOLD * (b - a))
-            f = self.at(q, new)
-            x, y, fx, fy = np.where(left, new, y), np.where(left, x, new), np.where(left, f, fy), np.where(left, fx, f)
-            best = np.minimum(best, f)
-        return best
-
-    def distance(self, q):
-        d = self.b - self.a
-        if simple(self):
-            return batch([self], q)[:, 0]
-        if self.centre is None:
-            flat = math.hypot(d[0], d[1])
-            if flat < 1e-9:                                         # vertical: the same tool, only longer
-                p = self.cut.profile
-                tall = Cutter([*p[:-2], (p[-2][0], p[-2][1] + abs(d[2])), (0, p[-1][1] + abs(d[2]))], self.cut.round,
-                              self.cut.radius, 0, [])
-                return body_distance(tall, np.hypot(q[:, 0] - self.a[0], q[:, 1] - self.a[1]), q[:, 2] - min(self.a[2], self.b[2]))
-            return self.search(q, np.zeros(len(q)), np.ones(len(q)))
-        s = self.a[:2] - self.centre[:2]
-        ang = np.arctan2(q[:, 1] - self.centre[1], q[:, 0] - self.centre[0]) - math.atan2(s[1], s[0])
-        near = np.mod(ang * math.copysign(1, self.turn), 2 * math.pi) / abs(self.turn)    # where the arc passes the point
-        turn, best = 2 * math.pi / abs(self.turn), np.full(len(q), np.inf)
-        for k in range(-1, math.ceil(1 / turn) + 1):
-            lo, hi = np.clip(near + (k - .5) * turn, 0, 1), np.clip(near + (k + .5) * turn, 0, 1)
-            use = hi > lo
-            if use.any():
-                mid = np.clip(near[use] + k * turn, 0, 1)
-                best[use] = np.minimum(best[use], np.minimum(self.at(q[use], mid), self.search(q[use], lo[use], hi[use])))
-        return best
-
 
 def simple(s):
-    """Kind of a move whose distance has a closed form: 'line' (level, or by a ball at any slope), 'arc' (level), or None."""
+    """Kind of a move whose distance has a closed form: 'line' (level, or by a ball at any slope), 'arc' (level), 'plunge'; or None."""
     level = abs(s.a[2] - s.b[2]) < 1e-9
     if s.centre is not None:
         return "arc" if level else None
-    return "line" if s.ball or level and math.dist(s.a[:2], s.b[:2]) > 1e-9 else None
+    return "line" if s.ball else "plunge" if math.dist(s.a[:2], s.b[:2]) < 1e-9 else "line" if level else None
 
 
-def batch_arcs(sweeps, q, reach=np.inf):
-    """batch() for level arcs."""
-    a, b, c = (np.array([getattr(s, k) for s in sweeps]) for k in ("a", "b", "centre"))
-    cut, turn = sweeps[0].cut, np.array([s.turn for s in sweeps])
-    r = np.hypot(*(a - c)[:, :2].T)
-    x, y = q[:, 0, None] - c[:, 0], q[:, 1, None] - c[:, 1]
-    far, wide = np.sqrt(x * x + y * y), cut.radius + reach
-    out = np.full(far.shape, np.inf)
-    i, j = np.nonzero(np.abs(far - r) <= wide)
-    x, y, far = x[i, j], y[i, j], np.abs(far[i, j] - r[j])
-    start = np.arctan2(*(a - c)[:, 1::-1].T)
-    passed = np.mod((np.arctan2(y, x) - start[j]) * np.sign(turn[j]), 2 * np.pi) <= np.abs(turn[j]) + 1e-12
-    ends = np.minimum(*(np.hypot(q[i, 0] - p[j, 0], q[i, 1] - p[j, 1]) for p in (a, b)))
-    out[i, j] = body_distance(cut, np.where(passed, far, ends), q[i, 2] - a[j, 2])
-    return out
-
-
-def batch(sweeps, q, reach=np.inf):
-    """Distances (points, sweeps) to simple moves of one cutter, all at once; infinite where surely beyond `reach`."""
-    if sweeps[0].centre is not None:
-        return batch_arcs(sweeps, q, reach)
+def pairs_line(sweeps, q, i, j):
+    """Distances of point i to simple straight move j of one cutter, pair by pair."""
     a, d = np.array([s.a for s in sweeps]), np.array([s.b - s.a for s in sweeps])
     cut, flat = sweeps[0].cut, np.hypot(d[:, 0], d[:, 1])
     way = np.where(flat[:, None] > 1e-9, d[:, :2] / np.maximum(flat, 1e-12)[:, None], [1.0, 0.0])
-    x, y = q[:, 0, None] - a[:, 0], q[:, 1, None] - a[:, 1]
+    x, y, z = (q[i, k] - a[j, k] for k in range(3))
+    way, flat = way[j], flat[j]
     along, off = x * way[:, 0] + y * way[:, 1], x * way[:, 1] - y * way[:, 0]
-    wide = cut.radius + reach
-    out = np.full(along.shape, np.inf)
-    i, j = np.nonzero((np.abs(off) <= wide) & (along >= -wide) & (along <= flat + wide))
-    along, off, flat, z = along[i, j], off[i, j], flat[j], q[i, 2] - a[j, 2]
     end = np.minimum(np.maximum(along, 0), flat)
     beyond = along - end
     if not sweeps[0].ball:
-        out[i, j] = body_distance(cut, np.sqrt(beyond * beyond + off * off), z)
-        return out
+        return body_distance(cut, np.sqrt(beyond * beyond + off * off), z)
     # the centre of the ball moves along a line and the shaft stands on it: a flat strip, open at the top
-    z = z - cut.round
-    size = flat ** 2 + d[j, 2] ** 2
-    rise = np.divide(d[j, 2], flat, out=np.zeros_like(flat), where=flat > 1e-9)
-    low = np.where(flat > 1e-9, end * rise, np.minimum(d[j, 2], 0))
-    k = np.clip((along * flat + z * d[j, 2]) / np.maximum(size, 1e-18), 0, 1)              # nearest point of the lower edge
-    under = (along - k * flat) ** 2 + (z - k * d[j, 2]) ** 2
-    out[i, j] = np.sqrt(np.where(z >= low, beyond * beyond, under) + off * off) - cut.round
+    z, dz = z - cut.round, d[j, 2]
+    rise = np.divide(dz, flat, out=np.zeros_like(flat), where=flat > 1e-9)
+    low = np.where(flat > 1e-9, end * rise, np.minimum(dz, 0))
+    k = np.clip((along * flat + z * dz) / np.maximum(flat ** 2 + dz ** 2, 1e-18), 0, 1)                # nearest point of the lower edge
+    under = (along - k * flat) ** 2 + (z - k * dz) ** 2
+    d = np.sqrt(np.where(z >= low, beyond * beyond, under) + off * off) - cut.round
+    return np.maximum(d, z + cut.round - cut.top - np.where(flat > 1e-9, end * rise, np.maximum(dz, 0)))
+
+
+def path_distance(sweeps, x, y, i=None, j=None):
+    """Distance in the plane from points (x, y) to the path of each sweep: a table, or pair by pair with i and j."""
+    a, b = (np.array([getattr(s, k)[:2] for s in sweeps]) for k in ("a", "b"))
+    arc = sweeps[0].centre is not None
+    c = np.array([s.centre[:2] for s in sweeps]) if arc else a
+    turn = np.array([s.turn for s in sweeps])
+    if i is None:
+        x, y = x[:, None], y[:, None]
+    else:
+        x, y, a, b, c, turn = x[i], y[i], a[j], b[j], c[j], turn[j]
+    if not arc:
+        d = b - a
+        k = ((x - a[..., 0]) * d[..., 0] + (y - a[..., 1]) * d[..., 1]) / np.maximum((d ** 2).sum(-1), 1e-18)
+        k = np.minimum(np.maximum(k, 0), 1)
+        return np.hypot(x - a[..., 0] - k * d[..., 0], y - a[..., 1] - k * d[..., 1])
+    u, v, r = x - c[..., 0], y - c[..., 1], np.hypot(*(a - c).T)
+    start = np.arctan2(a[..., 1] - c[..., 1], a[..., 0] - c[..., 0])
+    passed = np.mod((np.arctan2(v, u) - start) * np.sign(turn), 2 * np.pi) <= np.abs(turn) + 1e-12
+    ends = np.minimum(np.hypot(x - a[..., 0], y - a[..., 1]), np.hypot(x - b[..., 0], y - b[..., 1]))
+    return np.where(passed, np.abs(np.hypot(u, v) - r), ends)
+
+
+def distances(sweeps, q, i, j, known):
+    """Distances of point i to move j, pair by pair, for moves of one cutter and one kind of path.
+
+    `known`: per pair a value the result must beat to matter; a pair that surely cannot may return anything above it."""
+    if simple(sweeps[0]) == "line":
+        return pairs_line(sweeps, q, i, j)
+    cut, rho = sweeps[0].cut, path_distance(sweeps, q[:, 0], q[:, 1], i, j)
+    za, zb = np.array([s.a[2] for s in sweeps])[j], np.array([s.b[2] for s in sweeps])[j]
+    if simple(sweeps[0]) == "arc":
+        return body_distance(cut, rho, q[i, 2] - za)
+    if simple(sweeps[0]) == "plunge":
+        return body_distance(cut, rho, q[i, 2] - np.minimum(za, zb), np.abs(za - zb))
+    # a sloping move: nowhere better than the nearest point of the path met by the best height; search only what is left open
+    z, low, high = q[i, 2], np.minimum(za, zb), np.maximum(za, zb)
+    out = np.maximum(rho - cut.radius, np.maximum(low - z, z - high - cut.top - cut.round))
+    todo = np.flatnonzero(out < known)
+    if len(todo):
+        out[todo] = search(sweeps, q[i[todo]], j[todo])
     return out
 
 
+def search(sweeps, q, j):
+    """Golden section along sloping moves, for all pairs (point, move j) at once; keeps the best real tool position met."""
+    a, b = np.array([s.a for s in sweeps]), np.array([s.b for s in sweeps])
+    cut, a, d = sweeps[0].cut, a[j], (b - a)[j]
+    length = np.linalg.norm(d, axis=1)
+    if sweeps[0].centre is None:
+        def at(u):
+            return body_distance(cut, np.hypot(q[:, 0] - a[:, 0] - u * d[:, 0], q[:, 1] - a[:, 1] - u * d[:, 1]), q[:, 2] - a[:, 2] - u * d[:, 2])
+        windows = [(np.zeros(len(q)), np.ones(len(q)))]
+    else:
+        c, turn = np.array([s.centre for s in sweeps])[j], np.array([s.turn for s in sweeps])[j]
+        r0, r1 = np.hypot(*(a - c)[:, :2].T), np.hypot(*(a + d - c)[:, :2].T)
+        start = np.arctan2(a[:, 1] - c[:, 1], a[:, 0] - c[:, 0])
+        far, ang = np.hypot(*(q - c)[:, :2].T), np.arctan2(q[:, 1] - c[:, 1], q[:, 0] - c[:, 0])
+
+        def at(u):
+            r = r0 + u * (r1 - r0)
+            rho = np.sqrt(np.maximum(far * far + r * r - 2 * far * r * np.cos(ang - start - u * turn), 0))
+            return body_distance(cut, rho, q[:, 2] - a[:, 2] - u * d[:, 2])
+        length = np.maximum(length, np.abs(turn) * r0)
+        # one window for each time the arc passes the point
+        near, full = np.mod((ang - start) * np.sign(turn), 2 * np.pi) / np.abs(turn), 2 * np.pi / np.abs(turn)
+        windows = [(np.clip(near + (k - .5) * full, 0, 1), np.clip(near + (k + .5) * full, 0, 1)) for k in range(-1, math.ceil(1 / full.min()) + 1)]
+    best = np.full(len(q), np.inf)
+    steps = max(4, math.ceil(math.log(max(length.max(), .01) / 2e-4) / -math.log(GOLD)))
+    for lo, hi in windows:
+        x, y = hi - GOLD * (hi - lo), lo + GOLD * (hi - lo)
+        fx, fy = at(x), at(y)
+        best = np.minimum.reduce([best, fx, fy, at(lo), at(hi), at((lo + hi) / 2)])
+        for _ in range(steps):
+            left = fx < fy
+            hi, lo = np.where(left, y, hi), np.where(left, lo, x)
+            new = np.where(left, hi - GOLD * (hi - lo), lo + GOLD * (hi - lo))
+            f = at(new)
+            x, y, fx, fy = np.where(left, new, y), np.where(left, x, new), np.where(left, f, fy), np.where(left, fx, f)
+            best = np.minimum(best, f)
+    return best
+
+
+class Grid:
+    """Points in square cells of the plane, so that a move is only compared with the points beside its path."""
+
+    def __init__(self, q):
+        self.lo = q[:, :2].min(0)
+        side = q[:, :2].max(0) - self.lo
+        self.cell = max(2.0, math.sqrt(side[0] * side[1] / 3000))
+        at = ((q[:, :2] - self.lo) / self.cell).astype(int)
+        key = at[:, 0] * (int(side[1] / self.cell) + 2) + at[:, 1]
+        self.order = np.argsort(key, kind="stable")
+        _, self.start = np.unique(key[self.order], return_index=True)
+        self.count = np.diff(self.start, append=len(key))
+        self.mid = (at[self.order[self.start]] + 0.5) * self.cell + self.lo
+
+    def near(self, sweeps, wide):
+        """Pairs (point, sweep) in cells that come within `wide` of the path; a few may be further away."""
+        if wide <= 0:
+            return np.zeros(0, int), np.zeros(0, int)
+        wide += self.cell * 0.7072
+        box = np.array([s.box() for s in sweeps])
+        lo, hi = box[:, 0, :2].min(0) + sweeps[0].cut.radius - wide, box[:, 1, :2].max(0) - sweeps[0].cut.radius + wide
+        cells = np.flatnonzero(((self.mid >= lo) & (self.mid <= hi)).all(1))
+        if not len(cells):
+            return np.zeros(0, int), np.zeros(0, int)
+        c, j = np.nonzero(path_distance(sweeps, *self.mid[cells].T) <= wide)
+        c, count = cells[c], self.count[cells[c]]
+        first = np.repeat(np.cumsum(count) - count, count)
+        return self.order[np.repeat(self.start[c], count) + np.arange(count.sum()) - first], np.repeat(j, count)
+
+
 def field(points, sweeps, frames, margin, before=None):
-    """(distance, seq of the nearest sweep) of points in PART coordinates to everything swept; capped at `margin` (> 0).
+    """(distance, seq of the nearest sweep) of points in PART coordinates to everything swept; capped at `margin`.
+    A negative margin looks only for points deeper than that.
 
     `before`: for each point, only sweeps earlier than this count."""
     best, owner = np.broadcast_to(np.asarray(margin, float), len(points)).copy(), np.full(len(points), -1)
-    reach = float(best.max(initial=0))
+    if not len(points):
+        return best, owner
+    reach = float(best.max())
     groups = {}
     for s in sweeps:
         groups.setdefault(s.frame, []).append(s)
     for frame, group in groups.items():
         m = frames[frame]
         local = points @ m[:, :3].T + m[:, 3]
-        boxes = [s.box() for s in group]
-        lo, hi = np.min([b[0] for b in boxes], 0) - reach, np.max([b[1] for b in boxes], 0) + reach
-        idx = np.flatnonzero(((local >= lo) & (local <= hi)).all(1))
-        idx = idx[np.argsort(local[idx, 0])]
+        boxes = np.array([s.box() for s in group])
+        ok = ((boxes[:, 0] - reach <= local.max(0)) & (boxes[:, 1] + reach >= local.min(0))).all(1)
+        group, boxes = [s for s, k in zip(group, ok) if k], boxes[ok]
+        if not group:
+            continue
+        idx = np.flatnonzero(((local >= boxes[:, 0].min(0) - reach) & (local <= boxes[:, 1].max(0) + reach)).all(1))
+        if not len(idx):
+            continue
         q = local[idx]
-        first = None if before is None else np.asarray(before)[idx]
-        runs, k = [], 0                                             # neighbouring simple moves go together
-        while k < len(group):
-            n = k + 1
-            if kind := simple(group[k]):
-                while n < min(k + 16, len(group)) and group[n].cut is group[k].cut and simple(group[n]) == kind:
-                    n += 1
-            runs.append((k, n))
-            k = n
+        grid, until = Grid(q), None if before is None else np.asarray(before)[idx]
+        runs = {}                                                   # neighbouring moves of one tool and one kind go together
+        for k, s in enumerate(group):
+            runs.setdefault((k // 128, id(s.cut), s.centre is not None, simple(s)), []).append(k)
 
         def job(run):
-            some, box = group[run[0]:run[1]], boxes[run[0]:run[1]]
-            lo, hi = np.min([b[0] for b in box], 0) - reach, np.max([b[1] for b in box], 0) + reach
-            i, j = np.searchsorted(q[:, 0], [lo[0], hi[0]])
-            w = q[i:j]
-            ok = (w[:, 1] >= lo[1]) & (w[:, 1] <= hi[1]) & (w[:, 2] >= lo[2]) & (w[:, 2] <= hi[2])
-            if first is not None:
-                ok &= first[i:j] > some[0].seq
-            ok = np.flatnonzero(ok) + i
-            if not len(ok):
-                return None
-            if len(some) == 1:
-                return idx[ok], some[0].distance(q[ok]), np.full(len(ok), some[0].seq)
-            table, order = batch(some, q[ok], reach), np.array([t.seq for t in some])
-            if first is not None:
-                table = np.where(first[ok][:, None] > order, table, np.inf)
-            pick = table.argmin(1)
-            return idx[ok], table[np.arange(len(ok)), pick], order[pick]
-        for got in WORKERS.map(job, runs, chunksize=1) if len(runs) > 40 else map(job, runs):
+            some, cut = [group[k] for k in run], group[run[0]].cut
+            i, j = grid.near(some, cut.radius + reach)
+            seq = np.array([s.seq for s in some])
+            low, high = boxes[run, 0, 2] - reach, boxes[run, 1, 2] + reach
+            ok = (q[i, 2] >= low[j]) & (q[i, 2] <= high[j])
+            if until is not None:
+                ok &= until[i] > seq[j]
+            i, j = i[ok], j[ok]
+            return (idx[i], distances(some, q, i, j, best[idx[i]]), seq[j]) if len(i) else None
+        for got in WORKERS.map(job, runs.values()) if len(runs) > 10 else map(job, runs.values()):
             if got:
                 at, d, seq = got
                 less = d < best[at]
-                best[at[less]], owner[at[less]] = d[less], seq[less]
+                at, d, seq = at[less], d[less], seq[less]
+                np.minimum.at(best, at, d)
+                won = d <= best[at]
+                owner[at[won]] = seq[won]
     return best, owner

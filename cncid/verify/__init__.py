@@ -72,7 +72,7 @@ def _depths(sim, surf):
 def _digs(sim, surf, shape, depth, record):
     """Add the gouges that only the cutter's own surface shows; returns how many doubtful points were left unanswered."""
     solid, doubt, end = surface.Solid(shape), sim.digs(surf, 0.03), time.monotonic() + DIG_TIME
-    for n, (_, p, seq, k, guess) in enumerate(doubt):
+    for n, (p, seq, k, guess) in enumerate(doubt):
         if -depth[k] > guess + 0.02:                    # the surface point shows it already
             continue
         d = solid.depth(p)
