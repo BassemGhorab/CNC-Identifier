@@ -38,8 +38,6 @@ def run(stp, out, material="aluminium", axis=None, force=False):
     from . import geometry, output, planning, tooling, verify
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    for old in [*out.glob("*.NC"), *out.glob("*.cnci"), *out.glob("*.json")]:
-        old.unlink()                                        # never leave G-code of an earlier run beside a failed one
     result = {}
 
     def keep(name, data):
@@ -50,6 +48,9 @@ def run(stp, out, material="aluminium", axis=None, force=False):
         return data
 
     solid = geometry.load(stp, axis=axis)
+    for old in [*out.glob(f"{solid.data['id']}_OP*.NC"), out / f"{solid.data['id']}.cnci",
+                *(out / f"{k}.json" for k in c.schemas.FILES)]:
+        old.unlink(missing_ok=True)                         # never leave G-code of an earlier run beside a failed one
     part = keep("part", solid.data)
     feats = keep("features", features_stage.recognise(solid))
     plan = keep("plan", planning.make_plan(part, feats, material=material))

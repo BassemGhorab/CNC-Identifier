@@ -1,0 +1,56 @@
+"""From the .stp to the text of the G-code, through the real command line, checked by an independent simulation."""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from cncid import cli
+
+ROOT = Path(__file__).parent.parent
+PARTS = {"T01": "T01_motor_shaft", "M01": "M01_mounting_plate"}
+
+
+@pytest.fixture(scope="module")
+def programs(tmp_path_factory):
+    out = tmp_path_factory.mktemp("nc")
+    for short, name in PARTS.items():
+        assert cli.main([str(ROOT / f"samples/parts/{name}.stp"), "-o", str(out / short)]) == 0
+    return out
+
+
+def simulate(folder):
+    r = subprocess.run([sys.executable, str(ROOT / "tests/nc_check.py"), str(folder)], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_gcode_makes_both_parts(programs):
+    code, text = simulate(programs)
+    assert code == 0, text
+
+
+@pytest.mark.parametrize("file, old, new, complaint", [
+    ("M01/M01_mounting_plate_OP10.NC", "Z-10. F343", "Z-10.1 F343", "cut too deep"),
+    ("T01/T01_motor_shaft_OP10.NC", "X28.6 ", "X28.4 ", "gouge"),
+])
+def test_the_check_itself_catches_a_wrong_number(programs, tmp_path, file, old, new, complaint):
+    for f in programs.glob("*/*.NC"):
+        (tmp_path / f.parent.name).mkdir(exist_ok=True)
+        text = f.read_text()
+        if f == programs / file:
+            assert old in text
+            text = text.replace(old, new)
+        (tmp_path / f.parent.name / f.name).write_text(text)
+    code, text = simulate(tmp_path)
+    assert code and re.search(f"{complaint}.*BAD", text), text
+
+
+def test_failed_simulation_writes_no_gcode(tmp_path, monkeypatch, capsys):
+    from cncid import verify
+    real = verify.run
+    monkeypatch.setattr(verify, "run", lambda *a: {**real(*a), "passed": False})
+    (tmp_path / "T01_motor_shaft_OP10.NC").write_text("left over from an earlier run")
+    (tmp_path / "someone_elses.NC").write_text("not ours")
+    assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 1
+    assert [f.name for f in tmp_path.glob("*.NC")] == ["someone_elses.NC"] and "NO G-CODE WRITTEN" in capsys.readouterr().out

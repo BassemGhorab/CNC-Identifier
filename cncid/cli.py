@@ -38,6 +38,7 @@ def report(r):
     lines += ["", "ASSUMED (not in the .stp)", *(f"  {a}" for a in plan["assumptions"])]
     lines += ["", f"SIMULATION {'PASSED' if ver['passed'] else 'FAILED'}: uncut up to {ver['uncut']['max']:.3f} mm, gouge up to "
               f"{ver['gouge']['max']:.3f} mm, {len(ver['collisions'])} collisions (tolerance {ver['tolerance']} mm)"]
+    lines += [f"  sharp inner corner of {k['feature']} at Z{k['at'][2]:g}: the tool leaves R{k['radius']:g} there" for k in ver.get("corners", [])]
     lines += [f"  op {x['op']}: {x['kind']} at {x['at']}" for x in ver["collisions"][:10]]
     lines += [f"  {f['id']}: {f.get('note', 'failed')}" for f in ver["features"] if not f["passed"]]
     lines += [f"  warning: {w}" for d in (part, feats, ver) for w in d.get("warnings", [])]

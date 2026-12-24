@@ -106,7 +106,7 @@ class _Program:
                  f"(STOCK - {self.stock['form'].replace('_', ' ').upper()} {' '.join(span)})",
                  "(UNITS - MM, Z0 IS THE FINISHED FACE TOWARDS THE TOOL)")
         if any(op["mode"] == "turn" for op, _ in self.ops):
-            self.add("(B ANGLE OF TURNING TOOLS IS ASSUMED FROM THE TOOL TYPE - CHECK)")
+            self.add("(B ANGLE AND SPINDLE DIRECTION OF TURNING TOOLS ARE ASSUMED - CHECK)")
         for t in dict.fromkeys(op["t"] for op, _ in self.ops):
             self.add(self.tool_line(t, "DIA - ", "INSERT - "))
         self.add("G28 U0. V0.", "G28 W0.")
@@ -224,7 +224,8 @@ class _Program:
             rpm = op.get("rpm")
             if "css" in op:                                 # the speed that css gives at the approach diameter
                 rpm = min(op["max_rpm"], 1000 * op["css"] / (math.pi * max(2 * abs(p[0]), 1e-3)))
-            self.add(f"G97 S{round(rpm)} M03 {self.spindle}")
+            turn = "M04" if self.op["type"] in ("od_groove", "id_groove") else "M03"      # as every grooving op of the references
+            self.add(f"G97 S{round(rpm)} {turn} {self.spindle}")
         self.turn_head(float(self.tool.get("info", {}).get("B", TURN_B.get(self.tool["kind"], 0.0))))
         self.motion = "G00"
         self.add(f"G00 Y0. Z{num(p[2])}", f"X{num(2 * p[0])}")
