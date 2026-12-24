@@ -4,6 +4,7 @@ import unicodedata
 
 # canned cycles of the reference programs, by the kind of the neutral cycle; G81 does not occur in them
 CYCLES = {"drill": "G83", "peck": "G83", "ream": "G85", "tap": "G84"}
+RAPID_FEED = 5000.0                                         # mm/min; G01 at this feed is a rapid between B0 and B90
 
 
 def num(v):

@@ -146,3 +146,6 @@ where that is more, by using longer stock.
 
 **Rapids.** Controls may move the axes at their own rates, so a rapid must also be free of material when both axes first move
 at the same rate and the longer one then finishes alone. The Verifier checks the straight line and that dogleg.
+In an oblique plane (B strictly between 0 and 90) the control's axes are not the plane's, so even a move along the tool
+would sag. The G-code writer therefore writes every rapid there as `G01 F5000.`, which is always straight, and the reader
+turns it back into a `rapid`. The Verifier checks only the straight line in those planes.

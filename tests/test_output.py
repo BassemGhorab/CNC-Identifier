@@ -184,7 +184,7 @@ def test_tilted_tap_same_tool_and_two_setups(tmp_path):
     assert ops[2].startswith("2)\n(OP)\nG00 G28 U0. V0.\nG00 G28 W0.\nM107 M90\nG00 B45.\nC.667\nM106 M89\n")
     assert "M6" not in ops[2]
     assert ops[3].startswith("3)\n(OP)\nG00 G28 U0. V0.\nS2500 M03 R12\nG00 G17 Z")
-    assert "C0." in ops[4] and "G84 Z-12.5 R0. F500.\nY-5.\nX-5.\nG80" in ops[4] and ops[4].count("M90\nM34\nM01") == 1
+    assert "C0." in ops[4] and "G84 Z-12.5 R0. Q3000 F500.\nY-5. Q3000\nX-5. Q3000\nG80" in ops[4] and ops[4].count("M90\nM34\nM01") == 1
     assert "G17\nG97 S900 M03 R11" in ops[5] and "G95\nG83 Z-40. R0. Q42002 F.1\nG80" in ops[5]
     assert "G97 S995 M03 R11" in ops[6] and "G92 S1800\nG96 S250 R11" in ops[6]
     assert ops[7].startswith("7)\n(OP)\nG00 G28 U0. V0.\nG00 Y0. Z5.\nX70.\nG95 G01")
@@ -322,7 +322,7 @@ def clear_op(*moves, tool="em", mode="mill", **more):
     (clear_op(line(5, 0, 0), arc([-5, 0, 0], [0, 0, 0], True, "y")), "not possible"),
     (clear_op(cycle("tap", [[0, 0]], f=300, pitch=1), tool="tap"), "does not follow the pitch"),
     (clear_op(cycle("drill", [[0, 0]], clear=2, bottom=3)), "downwards"),
-    (clear_op(line(0, 0, 0), B=120), "B120"),
+    (clear_op(line(0, 0, 0), B=120), r"operation 1 \(OP\): B120"),
     (clear_op(line(0, 1, 0, f=.1), tool="od", mode="turn"), "Y0"),
     (clear_op(line(9, 0, -9, f=1), tool="od", mode="turn", type="od_thread"), "G76"),
     (program(*[op("em", [rapid(40, 0, 20), rapid(41, 0, 20)], setup=s) for s in (1, 2, 1)]), "returned to"),
@@ -340,6 +340,152 @@ def test_no_speed_is_refused(tmp_path):
         write(records, tmp_path)
     with pytest.raises(ValueError, match="no speed"):
         output.write_cnci(records, tmp_path / "x.cnci")
+
+
+# ---- complete parts: turning and milling mixed, many planes
+
+HOME = (400.0, 300.0, 500.0)
+
+
+def machine_walk(path, radius, front):
+    """A second look at the text, without the reader: machine axes, clamps, spindles, and the ways from and to home.
+
+    Home is far out in +X. A way outside a tilted plane may take its axes in any order, so its whole box must miss the raw bar."""
+    pos, turn, running, tilt, held, b, seen = [None] * 3, None, None, None, set(), 0.0, set()
+
+    def miss(a, z):
+        low, high = [min(v) for v in zip(a, z)], [max(v) for v in zip(a, z)]
+        return low[2] > front or math.hypot(max(low[0], -high[0], 0), max(low[1], -high[1], 0)) > radius
+
+    for s in body(path):
+        s = re.sub(r"\(.*?\)", "", s)
+        words = {a: float(v) for a, v in re.findall(r"([XYZBCSR])(-?[\d.]+)", s)}
+        codes = set(re.findall(r"[GM]\d+(?:\.\d)?", s))
+        if codes & {"M34", "M35"}:
+            assert running is None and ("M35" in codes or "C" not in held)      # the main spindle must be free to turn
+            turn = "M34" in codes
+        if codes & {"M03", "M04"}:
+            assert words["R"] == (11 if turn else 12)
+            running = words["R"]
+        if "M05" in codes:
+            assert words["R"] == running
+            running = None
+        held = (held | {a for m, a in (("M106", "B"), ("M89", "C")) if m in codes}) - {a for m, a in (("M107", "B"), ("M90", "C")) if m in codes}
+        if {"B", "C"} & set(words):
+            assert pos[0] == HOME[0] and pos[1] == HOME[1] and tilt is None and not held & set(words), s
+            assert "B" not in words or pos[2] == HOME[2]
+            b = words.get("B", b)
+            seen |= {"B", "C"} & set(words)
+        if "G28" in codes:
+            assert tilt is None
+            to = [HOME[i] if a in s else pos[i] for i, a in enumerate("UVW")]
+            assert None in pos or miss(pos, to), s
+            pos = to
+        elif "G68.1" in codes:
+            tilt = c.frames.plane_from_setup({"B": b, "C": 0})
+            assert words["R"] == b
+            here = c.frames.point(tilt, pos)
+        elif "G69.1" in codes:
+            pos, tilt = list(c.frames.point(c.frames.invert(tilt), here)), None
+        elif "G80" not in codes and {"X", "Y", "Z"} & set(words):
+            assert held == ({"B"} if turn else {"B", "C"})
+            at = here if tilt is not None else pos
+            to = [words.get(a, at[i]) if a in words else at[i] for i, a in enumerate("XYZ")]
+            if turn and "X" in words:
+                to[0] /= 2
+            if "G83" in codes or "G84" in codes or "G85" in codes:
+                to = at                                     # back to the height before it
+            if tilt is not None:
+                assert at[0] != HOME[0]
+                here = to
+            else:
+                assert HOME[0] not in (at[0], to[0]) or miss(at, to), s
+                pos = to
+    assert running is None and pos[:2] == list(HOME[:2])
+    return seen
+
+
+def mixed(rnd, n):
+    """A long random mill-turn job in one setup on a bar of 60: many planes in a row and back to turning."""
+    ops = []
+    for _ in range(n):
+        kind = rnd.choice(["turn", "groove", "mill", "mill", "drill", "tap", "axis"])
+        B, C = rnd.choice([0, 0, 45, 90, 90, round(rnd.uniform(1, 89), 3)]), rnd.choice([0, 30, 270, round(rnd.uniform(0, 360), 3)])
+        x, y, up = round(rnd.uniform(-20, 20), 3), round(rnd.uniform(-20, 20), 3), 48
+        if kind == "turn":
+            tool, r = rnd.choice(["od", "bar"]), rnd.uniform(5, 25)
+            ops.append(op(tool, [rapid(33, 0, 5), rapid(r, 0, 3), line(r, 0, -20, f=.2), line(r + 1, 0, -20, f=.2), rapid(r + 1, 0, 3), rapid(33, 0, 5)],
+                          "turn", **rnd.choice([{"rpm": 900}, {"css": 200, "max_rpm": 2500}])))
+        elif kind == "groove":
+            ops.append(op("od", [rapid(33, 0, 5), rapid(33, 0, -30), line(25, 0, -30, f=.05), rapid(33, 0, -30)], "turn", type="od_groove", rpm=900))
+        elif kind == "mill":
+            ops.append(op("em", [rapid(x, y, up), line(x, y, 20), arc([x, y, 18], [x + 3, y, 20], True), line(x + 9, y, 18), rapid(x + 9, y, up)],
+                          type=rnd.choice(["area_rough", "area_finish", "t_slot_mill", "surface_finish", "waterline_finish"]), B=B, C=C))
+        elif kind == "axis":
+            ops.append(op("drill", [rapid(0, 0, 20), cycle("peck", [[0, 0]], peck=4), rapid(0, 0, 20)], type="drill"))
+        else:
+            how = {"f": 500, "pitch": 1} if kind == "tap" else {}
+            ops.append(op(kind, [rapid(x, y, up), cycle(kind, [[x, y], [y, x], [x, -y - 1]], clear=40, bottom=20, **how), rapid(x, -y - 1, up)],
+                          type=kind, B=B, C=C, rpm=500))
+    return program(*ops)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_mill_turn_sequences(seed, tmp_path):
+    records = mixed(random.Random(seed), 60)
+    paths = write(records, tmp_path)
+    assert_same(records, paths)
+    assert machine_walk(paths[0], 30, 2) == {"B", "C"}
+
+
+def test_first_and_last_way_in_a_tilted_plane_miss_the_part(tmp_path):
+    """Points beside the bar and below its top: at B90 the extra retract is one axis, between B0 and B90 it feeds."""
+    moves = [rapid(5, 45, 0), line(5, 20, 0), rapid(5, 45, 0)]
+    paths = write(program(op("em", moves, B=90, C=10), op("em", moves, B=30)), tmp_path)
+    machine_walk(paths[0], 30, 2)
+    ninety, thirty = "\n".join(body(paths[0])).split("(OPERATION # ")[1:]
+    assert "G00 X5. Y45. Z40.\nZ0.\nG94 G01 Y20." in ninety and "G00 Y45.\nZ40.\nG69.1" in ninety
+    assert "G00 X5. Y45. Z27.\nG94 G01 Z0. F5000.\nY20. F500.\nY45. F5000.\nZ27.\nG69.1" in thirty
+
+
+def test_rapids_in_an_oblique_plane_are_fed(tmp_path):
+    """No G00 between the entry and G69.1, one cycle per hole, and a cutting feed of 5000 stays a cut."""
+    records = program(
+        op("em", [rapid(5, 0, 50), rapid(5, 0, 40), line(5, 0, 20, f=5000), line(9, 0, 20, f=300), rapid(9, 0, 40), rapid(20, 9, 40),
+                  line(20, 9, 20, f=300), rapid(20, 9, 50)], B=30),
+        op("drill", [rapid(5, 0, 50), cycle("peck", [[5, 0], [30, 0]], clear=35, bottom=9, peck=4), rapid(30, 0, 50)], type="drill", B=60),
+        op("tap", [rapid(5, 0, 50), cycle("tap", [[5, 0], [30, 0]], clear=35, bottom=9, f=5000, pitch=1), rapid(30, 0, 50)], type="tap", B=60, rpm=5000))
+    mill, drill, tap = "\n".join(body(write(records, tmp_path)[0])).split("(OPERATION # ")[1:]
+    assert "G00 X5. Y0. Z50.\nG94 G01 Z40. F5000.\nZ20. F4999.\nX9. F300.\nZ40. F5000.\nX20. Y9.\nZ20. F300.\nZ50. F5000.\nG69.1" in mill
+    assert "G94 G01 Z35. F5000.\nG83 Z9. R0. Q4000 F300.\nG80\nG01 X30. F5000.\nG83 Z9. R0. Q4000 F300.\nG80\nG01 Z50. F5000.\nG69.1" in drill
+    assert "G84 Z9. R0. Q3000 F5000.\nG80\nG01 X30. F5000.\nG84" in tap
+    for s in (mill, drill, tap):
+        assert "G00" not in s.split("G68.1")[1].split("G69.1")[0].split("\n", 2)[2]
+    next(r for r in records if r["rec"] == "line")["f"] = 4999
+    assert_same(records, [tmp_path / "P1_OP10.NC"])
+
+
+def test_tilted_tap_and_drill_on_the_axis_with_the_live_tool(tmp_path):
+    text = "\n".join(body(write(program(
+        op("tap", [rapid(10, 0, 60), cycle("tap", [[10, 0], [20, 0]], clear=35, bottom=18, f=250, pitch=1), rapid(20, 0, 60)], type="tap", B=90, C=100, rpm=250),
+        op("drill", [rapid(0, 0, 20), cycle("peck", [[0, 0]], peck=4), rapid(0, 0, 20)], type="drill"), ), tmp_path)[0]))
+    assert "G68.1 X0. Y0. Z0. I0. J1. K0. R90.\nG00 X10. Y0. Z60.\nZ35.\nG94\nG84 Z18. R0. Q3000 F250.\nX20. Q3000\nG80\nG00 Z60.\nG69.1" in text
+    assert "M35\nG54\nT002 T003 M6 D002\nG97 S3000 M03 R12\nM248\nG00 G28 W0.\nM107 M90\nG00 B0.\nC0.\nM106 M89\nG00 G17 Z20.\nX0. Y0.\nZ2.\nG94\nG83" in text
+
+
+@pytest.mark.parametrize("end, warning", [("", None), ("_INCOMPLETE", "(INCOMPLETE - MATERIAL IS LEFT, SEE REPORT)"), ("_FAILED", "(FAILED SIMULATION - DO NOT RUN)")])
+def test_header_says_what_the_simulation_found(end, warning, tmp_path):
+    path, = output.write_gcode(clear_op(line(0, 0, 0)), tmp_path / f"P1{end}.NC")
+    lines = body(path)
+    assert path.name == f"P1{end}_OP10.NC" and lines[2] == "(PART - P1)"
+    assert [s for s in lines if "INCOMPLETE" in s or "FAILED" in s] == ([warning] if warning else [])
+
+
+def test_long_surface_path(tmp_path):
+    """Every point of a long path arrives; time is not asserted, a run of 60000 lines took 2 s to write and 0.3 s to read."""
+    path = [line(-30 + i % 200 * .3, -30 + i // 200 * .6, -5 + 3 * math.sin(i / 40), f=900) for i in range(8000)]
+    records = clear_op(*path, type="surface_finish")
+    assert_same(records, write(records, tmp_path))
 
 
 # ---- the reader on the real programs

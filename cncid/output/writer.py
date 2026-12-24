@@ -8,12 +8,14 @@ from pathlib import Path
 import numpy as np
 
 from .. import contracts as c
-from .words import CYCLES, num, sweep, text
+from .words import CYCLES, RAPID_FEED, num, sweep, text
 
 LIMIT = 2000.0                                              # mm; a coordinate beyond it is a mistake, not a part
 MAX_FEED = {"mm/rev": 10.0, "mm/min": 20000.0}              # catches a feed given in the wrong unit
 ARC_ERROR = 0.002                                           # allowed difference between the start and end radius of an arc
 PARK = 10.0                                                 # extra retract above the raw stock when an op ends below its top
+TAP_Q = 3000                                                # every G84 of the references has it: 3 mm pecks, in microns
+WARNINGS = {"_INCOMPLETE": "(INCOMPLETE - MATERIAL IS LEFT, SEE REPORT)", "_FAILED": "(FAILED SIMULATION - DO NOT RUN)"}
 # B of the head for a turning tool, by its kind, read from 11-1.NC. A tool can override it with info: {"B": degrees}
 TURN_B = {"turn_od": 45.0, "groove_od": 90.0, "thread_od": 90.0, "cutoff": 90.0}
 
@@ -38,7 +40,9 @@ def check_values(records):
 
 
 def write_gcode(records, path):
-    """One program per setup that has operations, `<stem>_OP10.NC`, `<stem>_OP20.NC`. Returns their paths."""
+    """One program per setup that has operations, `<stem>_OP10.NC`, `<stem>_OP20.NC`. Returns their paths.
+
+    A stem that ends in _INCOMPLETE or _FAILED puts a warning in the header."""
     check_values(records)
     c.check_records(records)
     tools = {r["t"]: r for r in records if r["rec"] == "tool"}
@@ -54,7 +58,8 @@ def write_gcode(records, path):
         raise ValueError("the operations of a setup must follow each other: a setup cannot be returned to")
     path = Path(path)
     stem = path.stem if path.suffix.lower() == ".nc" else path.name
-    done = [(path.with_name(f"{stem}_OP{s * 10}.NC"), _Program(records[0], setups[s], tools, g).text()) for s, g in groups]
+    warning = [w for end, w in WARNINGS.items() if stem.endswith(end)]
+    done = [(path.with_name(f"{stem}_OP{s * 10}.NC"), _Program(records[0], setups[s], tools, g, warning).text()) for s, g in groups]
     for p, t in done:                                       # nothing is written unless every setup is good
         p.write_bytes(t.encode("ascii"))
     return [p for p, _ in done]
@@ -69,7 +74,8 @@ def _stock_box(stock):
 
 
 class _Program:
-    def __init__(self, program, setup, tools, ops):
+    def __init__(self, program, setup, tools, ops, warning):
+        self.warning = warning
         self.part, self.setup, self.tools, self.ops = program["part"], setup, tools, ops
         self.stock = program["stock"]
         low, high = _stock_box(self.stock)
@@ -101,7 +107,7 @@ class _Program:
         if "dia" in self.stock:
             bore = f" BORE {num(self.stock['bore'])}" if "bore" in self.stock else ""
             span = [f"DIA {num(self.stock['dia'])}{bore}", span[2]]
-        self.add("%", "O0000 ( UPPER TURRET )", f"(PART - {text(self.part)})", "(CNC-IDENTIFIER - GENERIC FANUC MILL TURN)",
+        self.add("%", "O0000 ( UPPER TURRET )", f"(PART - {text(self.part)})", *self.warning, "(CNC-IDENTIFIER - GENERIC FANUC MILL TURN)",
                  "(NOT PROVEN - SIMULATE AND DRY RUN FIRST)", f"(SETUP - {self.setup['id']})",
                  f"(STOCK - {self.stock['form'].replace('_', ' ').upper()} {' '.join(span)})",
                  "(UNITS - MM, Z0 IS THE FINISHED FACE TOWARDS THE TOOL)")
@@ -124,6 +130,7 @@ class _Program:
     def operation(self, op, moves, previous, following):
         self.op, self.tool, self.turn = op, self.tools[op["t"]], op["mode"] == "turn"
         self.spindle = "R11" if self.turn else "R12"
+        self.oblique = not self.turn and 0 < round(op["plane"]["B"], 3) < 90
         self.last, self.motion, self.feed_word, self.feed_mode = {}, None, None, None
         self.check_op(moves)
         same = previous is not None and self.keeps_tool(previous, op)
@@ -133,14 +140,15 @@ class _Program:
             self.add("", f"N{self.seq}", f"(OPERATION # {op['n']})", f"({text(op['name'])})", "G00 G28 U0. V0.",
                      self.tool_line(op["t"], "DIA. -  ", "INSERT -  "), "M34" if self.turn else "M35", "G54", self.tool_call())
             self.seq += 10
-        speed = [op.get(k) for k in ("css", "max_rpm", "rpm")]
-        new_speed = not same or speed != [previous.get(k) for k in ("css", "max_rpm", "rpm")]
+        new_speed = not same or self.speed(op) != self.speed(previous)
         start = self.parked(moves[0]["p"])
         if self.turn:
             self.start_turning(start or moves[0]["p"], same, new_speed)
         else:
             self.start_milling(start or moves[0]["p"], same, new_speed)
-        for r in moves[0 if start else 1:]:
+        if start:
+            self.go("G00", moves[0]["p"])
+        for r in moves[1:]:
             getattr(self, r["rec"])(r)
         end = self.parked(moves[-1]["p"])
         if end:
@@ -156,6 +164,12 @@ class _Program:
     @staticmethod
     def keeps_tool(a, b):
         return a["t"] == b["t"] and a["mode"] == b["mode"]
+
+    @staticmethod
+    def speed(op):
+        """What the spindle does; the hand of a turning tool is assumed: M04 in every grooving op of the references."""
+        turn = "M04" if op["type"] in ("od_groove", "id_groove") else "M03"
+        return turn, op.get("css"), op.get("max_rpm"), op.get("rpm")
 
     def check_op(self, moves):
         op, kinds = self.op, {r["rec"] for r in moves}
@@ -192,7 +206,7 @@ class _Program:
         low, high = self.box
         if self.turn:
             radius = self.stock["dia"] / 2 if "dia" in self.stock else math.hypot(*np.maximum(-low, high)[:2])
-            top, free = high[2], p[0] >= radius or p[2] > high[2]
+            top, free = high[2], p[0] > radius or p[2] > high[2]
         else:
             plane, sides = self.op["plane"], list(zip(low, high))
             if "dia" in self.stock:                         # round: C does not matter, its highest line is at Y0
@@ -224,8 +238,7 @@ class _Program:
             rpm = op.get("rpm")
             if "css" in op:                                 # the speed that css gives at the approach diameter
                 rpm = min(op["max_rpm"], 1000 * op["css"] / (math.pi * max(2 * abs(p[0]), 1e-3)))
-            turn = "M04" if self.op["type"] in ("od_groove", "id_groove") else "M03"      # as every grooving op of the references
-            self.add(f"G97 S{round(rpm)} {turn} {self.spindle}")
+            self.add(f"G97 S{round(rpm)} {self.speed(op)[0]} {self.spindle}")
         self.turn_head(float(self.tool.get("info", {}).get("B", TURN_B.get(self.tool["kind"], 0.0))))
         self.motion = "G00"
         self.add(f"G00 Y0. Z{num(p[2])}", f"X{num(2 * p[0])}")
@@ -262,6 +275,9 @@ class _Program:
         self.last = {"X": num((2 if self.turn else 1) * p[0]), "Y": num(p[1]), "Z": num(p[2])}
 
     def go(self, code, p, f=None, extra=""):
+        """One move. In an oblique plane a rapid needs two machine axes, which G00 may run at their own rates: it is fed."""
+        if code == "G00" and self.oblique:
+            code, f = "G01", "F" + num(RAPID_FEED)
         before = self.last
         self.set(p)
         words = [a + v for a, v in self.last.items() if v != before[a]]
@@ -290,6 +306,8 @@ class _Program:
             f *= round(self.op["rpm"])                      # the references mill and drill in mm/min only
         if round(f, 3) <= 0:
             raise ValueError("the feed rounds to zero")
+        if self.oblique and round(f, 3) == RAPID_FEED:
+            f -= 1                                          # that feed means a rapid here
         return "F" + num(f)
 
     def rapid(self, r):
@@ -346,7 +364,13 @@ class _Program:
         return i, j
 
     def cycle(self, r):
-        """R0. as in the references: the tool feeds from, and returns to, the height it has before the cycle."""
+        """R0. as in the references: the tool feeds from, and returns to, the height it has before the cycle.
+
+        The control goes from hole to hole with G00, so in an oblique plane every hole is a cycle of its own."""
+        if self.oblique and len(r["at"]) > 1:
+            for xy in r["at"]:
+                self.cycle({**r, "at": [xy]})
+            return
         clear, bottom, first = r["clear"], r["bottom"], r["at"][0]
         if clear <= bottom:
             raise ValueError("a cycle must feed downwards")
@@ -355,7 +379,7 @@ class _Program:
         self.go("G00", [*first, clear])
         f, q = self.feed(r["f"]), ""
         if r["kind"] == "tap":
-            f = self.tap_feed(r)
+            f, q = self.tap_feed(r), f" Q{TAP_Q}"
         elif r["kind"] != "ream":                           # Q in microns; a plain drill goes down in one peck
             if r["kind"] == "peck" and "peck" not in r:
                 raise ValueError("a peck cycle needs its peck")

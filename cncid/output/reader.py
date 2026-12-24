@@ -10,7 +10,7 @@ import numpy as np
 
 from .. import contracts as c
 from ..contracts.schemas import OPS
-from .words import CYCLES
+from .words import RAPID_FEED
 
 IGNORED = {"G5.1", "G28", "G49", "G54", "G55", "G56", "G57", "G58", "G59", "G40", "G17", "G18", "G19", "G80",
            "G0", "G1", "G2", "G3", "G68.1", "G69.1", "G92", "G94", "G95", "G96", "G97"}
@@ -229,7 +229,8 @@ class _Reader:
         if None in self.pos:
             return
         p = self.local(self.pos)
-        if self.motion == "G0" or None in old:
+        fed_rapid = self.motion == "G1" and self.f == RAPID_FEED and self.tilted and not self.turn and 0 < self.b < 90
+        if self.motion == "G0" or fed_rapid or None in old:
             return self.emit({"rec": "rapid", "p": p})
         if self.motion == "G1":
             return self.emit({"rec": "line", "p": p, "f": self.f})

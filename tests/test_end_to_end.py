@@ -49,7 +49,7 @@ def test_the_check_itself_catches_a_wrong_number(programs, tmp_path, file, old, 
 def test_failed_simulation_writes_no_gcode(tmp_path, monkeypatch, capsys):
     from cncid import verify
     real = verify.run
-    monkeypatch.setattr(verify, "run", lambda *a: {**real(*a), "passed": False})
+    monkeypatch.setattr(verify, "run", lambda *a: {**real(*a), "passed": False, "safe": False})
     (tmp_path / "T01_motor_shaft_OP10.NC").write_text("left over from an earlier run")
     (tmp_path / "someone_elses.NC").write_text("not ours")
     assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 1
