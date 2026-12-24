@@ -6,12 +6,15 @@ grid and no facets limit the accuracy: only the move itself is approximated, by 
 a line search along ramps and helices.
 """
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 
 FAR = 1000.0                # flute length when the tool does not give one
 RUB = 0.04                  # mm: a shank this close to a wall rubs on it
+WORKERS = ThreadPoolExecutor(min(4, os.cpu_count() or 1))        # numpy lets go of Python's lock while it computes
 GOLD = (math.sqrt(5) - 1) / 2
 
 
@@ -24,6 +27,7 @@ class Cutter:
     bodies: list            # (name, from h, to h, radius, margin) above it; margin > 0 where even rubbing is wrong
     sideways: bool = True   # may cut sideways
     cuts: bool = True
+    reach: float = 0.0      # of a drill, where shorter than its flutes: room for the chips
 
 
 def cutter(t):
@@ -39,6 +43,8 @@ def cutter(t):
     c, sideways, cuts = 0.0, True, True
     if kind == "t_slot_cutter":
         top = need("width")
+    elif top is None and kind == "chamfer_mill" and "point_angle" in t:
+        top = 1e-3                                                  # a countersink: its cone, set below
     elif top is None:
         top = FAR
         notes.append(f"T{t['t']} has no flute_len: its cutting length is not checked")
@@ -73,7 +79,14 @@ def cutter(t):
         bodies.append(("shank", max(top, reach), stick, t.get("shank_dia", t["dia"]) / 2, RUB))
     if stick < FAR and "holder_dia" in t:
         bodies.append(("holder", stick, stick + 60, t["holder_dia"] / 2, 0.0))
-    return Cutter(profile, c, r, top, bodies, sideways, cuts), notes
+    elif cuts or kind == "tap":
+        notes.append(f"T{t['t']} has no stickout or holder_dia: its holder is not checked")
+    return Cutter(profile, c, r, top, bodies, sideways, cuts, reach if kind == "drill" and reach < min(top, stick) else 0.0), notes
+
+
+def cylinder(r, h0, h1):
+    """A part of a tool that does not cut."""
+    return Cutter([(0, h0), (r, h0), (r, h1), (0, h1)], 0.0, r, h1, [])
 
 
 def body_distance(cut, rho, h):
@@ -109,6 +122,10 @@ class Sweep:
     centre: np.ndarray = None
     turn: float = 0.0
 
+    @property
+    def ball(self):
+        return self.cut.round > 0 and self.cut.round >= self.cut.radius - 1e-9
+
     def box(self):
         pts = np.stack([self.a, self.b])
         lo, hi = pts.min(0), pts.max(0)
@@ -136,7 +153,8 @@ class Sweep:
         x, y = b - GOLD * (b - a), a + GOLD * (b - a)
         fx, fy = self.at(q, x), self.at(q, y)
         best = np.minimum(np.minimum(fx, fy), np.minimum(self.at(q, lo), self.at(q, hi)))
-        for _ in range(28):
+        size = math.dist(self.a, self.b) if self.centre is None else abs(self.turn) * math.dist(self.a[:2], self.centre[:2])
+        for _ in range(max(4, math.ceil(math.log(max(size, .01) / 2e-4) / -math.log(GOLD)))):
             left = fx < fy
             b, a = np.where(left, y, b), np.where(left, a, x)
             new = np.where(left, b - GOLD * (b - a), a + GOLD * (b - a))
@@ -147,6 +165,8 @@ class Sweep:
 
     def distance(self, q):
         d = self.b - self.a
+        if simple(self):
+            return batch([self], q)[:, 0]
         if self.centre is None:
             flat = math.hypot(d[0], d[1])
             if flat < 1e-9:                                         # vertical: the same tool, only longer
@@ -154,23 +174,72 @@ class Sweep:
                 tall = Cutter([*p[:-2], (p[-2][0], p[-2][1] + abs(d[2])), (0, p[-1][1] + abs(d[2]))], self.cut.round,
                               self.cut.radius, 0, [])
                 return body_distance(tall, np.hypot(q[:, 0] - self.a[0], q[:, 1] - self.a[1]), q[:, 2] - min(self.a[2], self.b[2]))
-            if abs(d[2]) < 1e-9:                                    # level: the nearest point of the path
-                return self.at(q, np.clip(((q[:, :2] - self.a[:2]) @ d[:2]) / flat ** 2, 0, 1))
             return self.search(q, np.zeros(len(q)), np.ones(len(q)))
         s = self.a[:2] - self.centre[:2]
         ang = np.arctan2(q[:, 1] - self.centre[1], q[:, 0] - self.centre[0]) - math.atan2(s[1], s[0])
         near = np.mod(ang * math.copysign(1, self.turn), 2 * math.pi) / abs(self.turn)    # where the arc passes the point
         turn, best = 2 * math.pi / abs(self.turn), np.full(len(q), np.inf)
         for k in range(-1, math.ceil(1 / turn) + 1):
-            if abs(d[2]) < 1e-9:
-                best = np.minimum(best, self.at(q, np.clip(near + k * turn, 0, 1)))
-                continue
             lo, hi = np.clip(near + (k - .5) * turn, 0, 1), np.clip(near + (k + .5) * turn, 0, 1)
             use = hi > lo
             if use.any():
                 mid = np.clip(near[use] + k * turn, 0, 1)
                 best[use] = np.minimum(best[use], np.minimum(self.at(q[use], mid), self.search(q[use], lo[use], hi[use])))
         return best
+
+
+def simple(s):
+    """Kind of a move whose distance has a closed form: 'line' (level, or by a ball at any slope), 'arc' (level), or None."""
+    level = abs(s.a[2] - s.b[2]) < 1e-9
+    if s.centre is not None:
+        return "arc" if level else None
+    return "line" if s.ball or level and math.dist(s.a[:2], s.b[:2]) > 1e-9 else None
+
+
+def batch_arcs(sweeps, q, reach=np.inf):
+    """batch() for level arcs."""
+    a, b, c = (np.array([getattr(s, k) for s in sweeps]) for k in ("a", "b", "centre"))
+    cut, turn = sweeps[0].cut, np.array([s.turn for s in sweeps])
+    r = np.hypot(*(a - c)[:, :2].T)
+    x, y = q[:, 0, None] - c[:, 0], q[:, 1, None] - c[:, 1]
+    far, wide = np.sqrt(x * x + y * y), cut.radius + reach
+    out = np.full(far.shape, np.inf)
+    i, j = np.nonzero(np.abs(far - r) <= wide)
+    x, y, far = x[i, j], y[i, j], np.abs(far[i, j] - r[j])
+    start = np.arctan2(*(a - c)[:, 1::-1].T)
+    passed = np.mod((np.arctan2(y, x) - start[j]) * np.sign(turn[j]), 2 * np.pi) <= np.abs(turn[j]) + 1e-12
+    ends = np.minimum(*(np.hypot(q[i, 0] - p[j, 0], q[i, 1] - p[j, 1]) for p in (a, b)))
+    out[i, j] = body_distance(cut, np.where(passed, far, ends), q[i, 2] - a[j, 2])
+    return out
+
+
+def batch(sweeps, q, reach=np.inf):
+    """Distances (points, sweeps) to simple moves of one cutter, all at once; infinite where surely beyond `reach`."""
+    if sweeps[0].centre is not None:
+        return batch_arcs(sweeps, q, reach)
+    a, d = np.array([s.a for s in sweeps]), np.array([s.b - s.a for s in sweeps])
+    cut, flat = sweeps[0].cut, np.hypot(d[:, 0], d[:, 1])
+    way = np.where(flat[:, None] > 1e-9, d[:, :2] / np.maximum(flat, 1e-12)[:, None], [1.0, 0.0])
+    x, y = q[:, 0, None] - a[:, 0], q[:, 1, None] - a[:, 1]
+    along, off = x * way[:, 0] + y * way[:, 1], x * way[:, 1] - y * way[:, 0]
+    wide = cut.radius + reach
+    out = np.full(along.shape, np.inf)
+    i, j = np.nonzero((np.abs(off) <= wide) & (along >= -wide) & (along <= flat + wide))
+    along, off, flat, z = along[i, j], off[i, j], flat[j], q[i, 2] - a[j, 2]
+    end = np.minimum(np.maximum(along, 0), flat)
+    beyond = along - end
+    if not sweeps[0].ball:
+        out[i, j] = body_distance(cut, np.sqrt(beyond * beyond + off * off), z)
+        return out
+    # the centre of the ball moves along a line and the shaft stands on it: a flat strip, open at the top
+    z = z - cut.round
+    size = flat ** 2 + d[j, 2] ** 2
+    rise = np.divide(d[j, 2], flat, out=np.zeros_like(flat), where=flat > 1e-9)
+    low = np.where(flat > 1e-9, end * rise, np.minimum(d[j, 2], 0))
+    k = np.clip((along * flat + z * d[j, 2]) / np.maximum(size, 1e-18), 0, 1)              # nearest point of the lower edge
+    under = (along - k * flat) ** 2 + (z - k * d[j, 2]) ** 2
+    out[i, j] = np.sqrt(np.where(z >= low, beyond * beyond, under) + off * off) - cut.round
+    return out
 
 
 def field(points, sweeps, frames, margin, before=None):
@@ -191,15 +260,36 @@ def field(points, sweeps, frames, margin, before=None):
         idx = idx[np.argsort(local[idx, 0])]
         q = local[idx]
         first = None if before is None else np.asarray(before)[idx]
-        for s, (lo, hi) in zip(group, boxes):
-            i, j = np.searchsorted(q[:, 0], [lo[0] - reach, hi[0] + reach])
+        runs, k = [], 0                                             # neighbouring simple moves go together
+        while k < len(group):
+            n = k + 1
+            if kind := simple(group[k]):
+                while n < min(k + 16, len(group)) and group[n].cut is group[k].cut and simple(group[n]) == kind:
+                    n += 1
+            runs.append((k, n))
+            k = n
+
+        def job(run):
+            some, box = group[run[0]:run[1]], boxes[run[0]:run[1]]
+            lo, hi = np.min([b[0] for b in box], 0) - reach, np.max([b[1] for b in box], 0) + reach
+            i, j = np.searchsorted(q[:, 0], [lo[0], hi[0]])
             w = q[i:j]
-            ok = (w[:, 1] >= lo[1] - reach) & (w[:, 1] <= hi[1] + reach) & (w[:, 2] >= lo[2] - reach) & (w[:, 2] <= hi[2] + reach)
+            ok = (w[:, 1] >= lo[1]) & (w[:, 1] <= hi[1]) & (w[:, 2] >= lo[2]) & (w[:, 2] <= hi[2])
             if first is not None:
-                ok &= first[i:j] > s.seq
+                ok &= first[i:j] > some[0].seq
             ok = np.flatnonzero(ok) + i
-            if len(ok):
-                d, k = s.distance(q[ok]), idx[ok]
-                less = d < best[k]
-                best[k[less]], owner[k[less]] = d[less], s.seq
+            if not len(ok):
+                return None
+            if len(some) == 1:
+                return idx[ok], some[0].distance(q[ok]), np.full(len(ok), some[0].seq)
+            table, order = batch(some, q[ok], reach), np.array([t.seq for t in some])
+            if first is not None:
+                table = np.where(first[ok][:, None] > order, table, np.inf)
+            pick = table.argmin(1)
+            return idx[ok], table[np.arange(len(ok)), pick], order[pick]
+        for got in WORKERS.map(job, runs, chunksize=1) if len(runs) > 40 else map(job, runs):
+            if got:
+                at, d, seq = got
+                less = d < best[at]
+                best[at[less]], owner[at[less]] = d[less], seq[less]
     return best, owner

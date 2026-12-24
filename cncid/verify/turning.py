@@ -22,6 +22,7 @@ class Insert:
     holder: Polygon         # what certainly stands behind the insert: the same wedge carried on
     inside: bool
     min_bore: float
+    bars: list              # boring bar, shank and sleeve behind an inside tool, as rectangles; [] if unknown
 
 
 def circle(x, z, r):
@@ -29,6 +30,29 @@ def circle(x, z, r):
         return [(x, z)]
     n = math.ceil(math.pi / math.acos(1 - min(CHORD, r / 2) / r)) + 1
     return [(x + r * math.cos(a), z + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 4 * math.ceil(n / 4) + 1)[:-1]]
+
+
+def _bars(t):
+    """An inside tool reaches min_bore / 2 to one side of the middle of its bar."""
+    if not {"min_bore", "shank_dia", "stickout"} <= set(t) or not t["kind"].endswith("_id"):
+        return []
+    r, off, stick = t["shank_dia"] / 2, t["min_bore"] / 2, t["stickout"]
+    side = -(t["tip"][1] or -1)
+    rect = lambda x0, x1, z0, z1: Polygon([(x0, z0 * side), (x1, z0 * side), (x1, z1 * side), (x0, z1 * side)])
+    if t["kind"] == "turn_id" and r < off:
+        out, reach = [rect(-off - r, r - off, 1.0, stick)], stick
+    else:                                                           # a head that fits min_bore, then a thicker shank
+        reach = min(stick, t.get("info", {}).get("reach", stick))
+        out = [rect(-2 * off + 0.1, -t.get("max_depth", 0.1), t.get("width", 1.0), reach)]
+        out += [rect(-off - r, r - off, reach, stick)] if stick > reach else []
+    return out + [rect(-off - r - 8, r + 8 - off, stick, stick + 40)]
+
+
+def dogleg(a, b):
+    """Way points of a rapid whose axes all run at the same rate until each is done; None if that is the straight line."""
+    a, d = np.array(a, float), np.array(b, float) - a
+    steps = sorted({round(float(v), 6) for v in abs(d) if v > 1e-6})
+    return [a, *(a + np.sign(d) * np.minimum(abs(d), k) for k in steps)] if len(steps) > 1 else None
 
 
 def insert(t):
@@ -51,7 +75,7 @@ def insert(t):
         body = MultiPoint([*circle(r * x, r * z, r), *circle(r * x, (w - r) * z, r), (deep * x, 0), (deep * x, w * z)]).convex_hull
         far, rub = (deep + 20) * x, 0.04 * z                        # the holder may not even rub on the walls of the groove
         holder = Polygon([(deep * x, -rub), (far, -rub), (far, w * z + rub), (deep * x, w * z + rub)])
-        return Insert(body, body, holder, inside, t.get("min_bore", 0))
+        return Insert(body, body, holder, inside, t.get("min_bore", 0), _bars(t))
     k, e, size = math.radians(t["lead_angle"]), math.radians(t["insert_angle"]), t["edge_len"]
     side = tz or -1
     way = lambda a: np.array([-tx * math.sin(a), side * math.cos(a)])
@@ -61,7 +85,7 @@ def insert(t):
     wedge = lambda a, b: [c + r * n1 + a * e1, c + r * n1 + b * e1, c + r * n2 + a * e2, c + r * n2 + b * e2]
     front = MultiPoint([*circle(*c, r), c + r * n1 + size * e1, c + 1e-3 * e2]).convex_hull
     body = MultiPoint([*circle(*c, r), *wedge(0, size), c + size * (e1 + e2)]).convex_hull
-    return Insert(body, front, MultiPoint(wedge(size, 2.5 * size)).convex_hull, inside, t.get("min_bore", 0))
+    return Insert(body, front, MultiPoint(wedge(size, 2.5 * size)).convex_hull, inside, t.get("min_bore", 0), _bars(t))
 
 
 def path(a, b, centre=None, ccw=None):

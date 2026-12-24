@@ -5,13 +5,17 @@ from dataclasses import dataclass
 import numpy as np
 from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 from OCP.BRepGProp import BRepGProp_Face
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
 from OCP.gp import gp_Dir, gp_Lin, gp_Pnt, gp_Vec
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_IN, TopAbs_REVERSED, TopAbs_SHELL
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
@@ -28,6 +32,77 @@ class Surface:
     face: np.ndarray        # (n,) index into ids
     weight: np.ndarray      # (n,) mm2 that the point stands for; 0 on edges
     corners: list           # the sharp inner edges
+
+    def table(self):
+        return Table(self)
+
+
+class Table:
+    """Boxes that know two surface points in or beside them: a quick, rough answer to 'inside the solid?' near its surface."""
+
+    def __init__(self, surf, cell=0.8):
+        self.surf = surf
+        self.lo, self.hi = surf.pts.min(0), surf.pts.max(0)
+        self.cell = max(cell, float(np.prod(self.hi - self.lo + 4 * cell) / 4e7) ** (1 / 3))
+        self.dim = ((self.hi - self.lo) / self.cell).astype(int) + 5
+        self.first, self.second = (np.full(self.dim.prod(), -1, np.int32) for _ in range(2))
+        at, order = ((surf.pts - self.lo) / self.cell).astype(int) + 2, np.arange(len(surf.pts), dtype=np.int32)
+        around = sorted(np.ndindex(3, 3, 3), key=lambda k: -sum(abs(v - 1) for v in k))
+        for table, turn in ((self.first, 1), (self.second, -1)):
+            for k in around:                            # the box of the point itself comes last and wins
+                table[self._key(at[::turn] + np.array(k) - 1)] = order[::turn]
+
+    def _key(self, at):
+        return (at[:, 0] * self.dim[1] + at[:, 1]) * self.dim[2] + at[:, 2]
+
+    def _look(self, pts):
+        at = np.floor((pts - self.lo) / self.cell).astype(int) + 2
+        ok = np.flatnonzero(((at >= 0) & (at < self.dim)).all(1))
+        k = self._key(at[ok])
+        return ok, self.first[k], self.second[k]
+
+    def inside(self, pts):
+        """(indices of points that may be inside, deepest first; the surface point that says so; its depth)."""
+        ok, a, b = self._look(pts)
+        ok, a, b = ok[a >= 0], a[a >= 0], b[a >= 0]
+        da, db = (((self.surf.pts[k] - pts[ok]) * self.surf.normal[k]).sum(1) for k in (a, b))
+        deep = np.maximum(da, db)
+        pick = np.flatnonzero(deep > 1e-3)
+        pick = pick[np.argsort(-deep[pick])]
+        return ok[pick], np.where(da > db, a, b)[pick], deep[pick]
+
+
+class Solid:
+    """The solid itself as the judge of single points."""
+
+    def __init__(self, shape):
+        self.shape, self.state = shape, BRepClass3d_SolidClassifier(shape)
+
+    def depth(self, p):
+        """Distance from a point inside to the surface; 0 outside."""
+        q = gp_Pnt(*(float(v) for v in p))
+        self.state.Perform(q, 1e-6)
+        if self.state.State() != TopAbs_IN:
+            return 0.0
+        shell = TopExp_Explorer(self.shape, TopAbs_SHELL).Current()     # the solid itself would be at distance 0
+        return float(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(q).Vertex(), shell).Value())
+
+
+def describe(face):
+    """A face in a machinist's words."""
+    a = BRepAdaptor_Surface(face)
+    way = lambda d: next((f"{'+' if v > 0 else '-'}{n}" for n, v in zip("XYZ", d) if abs(v) > 0.999), "at an angle")
+    rev = face.Orientation() == TopAbs_REVERSED
+    kind = a.GetType()
+    if kind == GeomAbs_Plane:
+        n = _evaluate(face, np.array([[(a.FirstUParameter() + a.LastUParameter()) / 2, (a.FirstVParameter() + a.LastVParameter()) / 2]]))[0, 3:]
+        side = way(n)
+        return "the flat face " + (side if side == "at an angle" else f"looking {side}")
+    if kind == GeomAbs_Cylinder:
+        c = a.Cylinder()
+        inner = c.Position().Direct() == rev
+        return f"the round {'inside' if inner else 'outside'} wall, diameter {2 * c.Radius():.2f}"
+    return {GeomAbs_Cone: "the cone", GeomAbs_Torus: "the rounding", GeomAbs_Sphere: "the ball surface"}.get(kind, "the free-form surface")
 
 
 @dataclass
@@ -161,7 +236,7 @@ def bounds(shape):
     return np.array([[lo.X(), lo.Y(), lo.Z()], [hi.X(), hi.Y(), hi.Z()]])
 
 
-def dexels(shape, lo, hi, rays=2500, per_ray=16, seed=2):
+def dexels(shape, lo, hi, rays=1800, per_ray=12, seed=2):
     """Random points in a box with 'is it inside the solid', and the volume in mm3 that one point stands for."""
     rng = np.random.default_rng(seed)
     side = hi - lo

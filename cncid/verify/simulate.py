@@ -1,5 +1,7 @@
 """Plays the records against the stock: what is left, and what the tools run into on the way."""
 import math
+from functools import lru_cache
+from itertools import groupby
 
 import numpy as np
 import shapely
@@ -53,10 +55,12 @@ class Simulation:
     def __init__(self, records):
         self.stock = Stock(records[0]["stock"])
         self.sweeps, self.frames, self.warnings, self.collisions = [], [], [], []
+        self.unchecked = []                             # what could not be judged: the toolpath is then not safe
         self.turned, self.shots = [], [(-1, self.stock.section)]            # insert sweeps; material section after each op
         self.section = self.stock.section
         self.ops, self.op_of, self.queries = [], {}, []
         self.setups, self.tools = {}, {}
+        self.moving = {}                                # kind of collision -> sweeps of what must not touch the finished part
         op = None
         for i, r in enumerate(records):
             kind = r["rec"]
@@ -82,7 +86,7 @@ class Simulation:
         m = frames.plane_from_part(setup, op["plane"])
         if not np.allclose(m[:, :3] @ m[:, :3].T, np.eye(3), atol=1e-6) or np.linalg.det(m[:, :3]) < 0:
             raise Unsupported(f"setup {op['setup']} is not a pure rotation and shift")
-        self.op, self.m, self.last = op, m, None
+        self.op, self.m, self.last, self.gone = op, m, None, {}
         self.axial = abs(abs(m[2, 2]) - 1) < 1e-7 and np.hypot(*m[:2, 3]) < 1e-6
         self.ops.append(op)
         turns = t["kind"] in turning.INSERTS | turning.GROOVERS
@@ -91,13 +95,16 @@ class Simulation:
                 self.insert, self.cutter = turning.insert(t), None
             else:
                 (self.cutter, notes), self.insert = milling.cutter(t), None
-                self.warnings += [n for n in notes if n not in self.warnings]
+                for n in notes:
+                    self._cannot(n)
         except ValueError as e:
             raise Unsupported(f"operation {op['n']}: {e}") from e
         if turns and (op["mode"] != "turn" or not self.axial or abs(m[2, 2]) < 1):
             raise Unsupported(f"operation {op['n']}: turning needs mode 'turn' and the plane B0 of a setup that turns about the part axis")
         if op["mode"] == "turn" and not turns and not self.axial:
             raise Unsupported(f"operation {op['n']}: a drill in turning must stand on the part axis")
+        if self.insert and self.insert.inside and not self.insert.bars:
+            self._cannot(f"T{t['t']} has no shank_dia, stickout or min_bore: its boring bar is not checked")
         if self.cutter:
             if not self.cutter.cuts:
                 self.warnings.append(f"operation {op['n']}: the thread itself is not in the .stp and is not checked")
@@ -111,8 +118,13 @@ class Simulation:
             self.top = (self.stock.corners() @ m[2, :3] + m[2, 3]).max()
         self.zone = sorted(setup["holding_z"]) if "holding_z" in setup else None
         note = f"setup {op['setup']} has no holding_z: tools entering the chuck or vice were not checked"
-        if not self.zone and note not in self.warnings:
-            self.warnings.append(note)
+        if not self.zone:
+            self._cannot(note)
+
+    def _cannot(self, note):
+        if note not in self.unchecked:
+            self.unchecked.append(note)
+            self.warnings.append("NOT CHECKED: " + note)
 
     def _hit(self, i, kind, at, depth=None, local=True):
         """Keep the worst collision of each kind per operation, with a count."""
@@ -161,34 +173,50 @@ class Simulation:
             raise Unsupported(f"record {i}: Y is not 0 in turning")
         p, s, t = (r["p"][0], r["p"][2]), self.m[2, 2], self.m[2, 3]
         a = p if self.last is None else (self.last[0], self.last[2])
-        arc = r["rec"] == "arc"
-        stops = [a, *turning.path(a, p, (r["centre"][0], r["centre"][2]) if arc else None, r.get("ccw"))]
+        arc, rapid = r["rec"] == "arc", r["rec"] == "rapid"
         to_part = lambda g: affinity.affine_transform(g, [1, 0, 0, s, 0, -t * s])
-        sweep = lambda g: to_part(shapely.union_all([turning.swept(g, u, v) for u, v in zip(stops, stops[1:])]))
-        body, holder = sweep(self.insert.body), sweep(self.insert.holder)
-        if r["rec"] == "rapid":
-            self._overlap(i, "rapid_in_material", shapely.union(body, holder))
-        else:
-            self.section = self.section.difference(body)
-            self.turned.append((i, body, self.insert, sweep(self.insert.front)))
-            self._overlap(i, "beyond_insert", holder)
+        sweep = lambda g, way: to_part(shapely.union_all([turning.swept(g, u, v) for u, v in zip(way, way[1:])]))
+        ways = [("rapid" if rapid else "", [a, *turning.path(a, p, (r["centre"][0], r["centre"][2]) if arc else None, r.get("ccw"))])]
+        bent = turning.dogleg(a, p) if rapid else None
+        for name, way in ways + ([("dogleg", bent)] if bent else []):
+            body, holder = sweep(self.insert.body, way), sweep(self.insert.holder, way)
+            if name:
+                self._overlap(i, name + "_in_material", shapely.union(body, holder))
+            else:
+                self.section = self.section.difference(body)
+                self.turned.append((i, body, self.insert, sweep(self.insert.front, way)))
+                self._overlap(i, "beyond_insert", holder)
+            for bar in (sweep(g, way) for g in self.insert.bars):
+                self._overlap(i, "boring_bar_in_material", shapely.union(bar, affinity.scale(bar, -1, 1, origin=(0, 0))))
+            if self.zone:
+                _, z0, _, z1 = shapely.union_all([body, holder, *(sweep(g, way) for g in self.insert.bars)]).bounds
+                self._zone(i, r["p"], z0, z1)
         if self.insert.inside and self.insert.min_bore:
             front = Polygon([(0, p[1] + .5), (999, p[1] + .5), (999, 9999), (0, 9999)])
             left = self.section.intersection(to_part(front))
             if not left.is_empty and left.bounds[0] < self.insert.min_bore / 2 - 0.01:
                 self._hit(i, "bore_too_small", r["p"], self.insert.min_bore / 2 - left.bounds[0])
-        if self.zone:
-            _, z0, _, z1 = shapely.union(body, holder).bounds
-            self._zone(i, r["p"], z0, z1)
         self.last = r["p"]
 
     def _overlap(self, i, kind, area):
         if self.section.intersects(area):
             both = self.section.intersection(area)
             d = 2 * turning.depth(both, TOUCH / 2)
-            if d:
+            if d and self._still_there(i, both):
                 q = both.representative_point()
                 self._hit(i, kind, [q.x, 0, q.y], d, local=False)
+
+    def _still_there(self, i, area):
+        """The turning section ignores what was milled away before: look at real points all round."""
+        if not self.sweeps:
+            return True
+        x0, z0, x1, z1 = area.bounds
+        rng = np.random.default_rng(3)
+        q = np.array([x0, z0]) + rng.random((4000, 2)) * [x1 - x0, z1 - z0]
+        q = q[shapely.contains_xy(area.buffer(-TOUCH / 4), q[:, 0], q[:, 1])][:150]
+        ang = np.radians(np.arange(0, 360, 5))
+        pts = np.stack([np.outer(q[:, 0], np.cos(ang)), np.outer(q[:, 0], np.sin(ang)), np.repeat(q[:, 1:], len(ang), 1)], -1).reshape(-1, 3)
+        return not len(pts) or bool((milling.field(pts, self.sweeps, self.frames, 0.1)[0] > TOUCH / 4).any())
 
     def _zone(self, i, at, z0, z1):
         deep = min(z1, self.zone[1]) - max(z0, self.zone[0])
@@ -218,12 +246,14 @@ class Simulation:
             s.turn = turn % (2 * math.pi) if r["ccw"] else -(-turn % (2 * math.pi))
             if abs(s.turn) < 1e-9 or math.dist(a[:2], p[:2]) < 1e-6:
                 s.turn = 2 * math.pi if r["ccw"] else -2 * math.pi
-        flat, down = math.dist(a[:2], p[:2]) + abs(s.turn), a[2] - p[2]
+        flat, down = math.dist(a[:2], s.centre[:2]) * abs(s.turn) if arc else math.dist(a[:2], p[:2]), a[2] - p[2]
         if self.op["mode"] == "turn" and max(np.hypot(*a[:2]), np.hypot(*p[:2])) > 1e-6 and not rapid:
             raise Unsupported(f"record {i}: a drill off the axis in turning")
-        if rapid or not cut.cuts:
-            self._probe(i, s, "rapid_in_material" if rapid else "tap_in_material", self._outline(cut), i)
-        else:
+        moves = [("rapid" if rapid else "tap" if not cut.cuts else "", s)]
+        square = min(abs(self.op["plane"]["B"] - b) for b in (0, 90)) < 1e-6         # oblique planes are written as straight G01
+        if rapid and square and (bent := turning.dogleg(a, p)):
+            moves += [("dogleg", milling.Sweep(cut, u, v, self.frame, i)) for u, v in zip(bent, bent[1:])]
+        if not moves[0][0]:
             if flat > 1e-3 and not cut.sideways:
                 self._hit(i, "drill_moved_sideways", p)
             self.sweeps.append(s)
@@ -231,34 +261,60 @@ class Simulation:
                 self._bore(s)
             if down > 0.05 and flat < down and self.tools[self.op["t"]]["kind"] in ("end_mill", "bull_mill", "face_mill"):
                 self.queries.append((i, "plunge", frames.point(frames.invert(self.m), p + [0, 0, 0.01])[None], i, 0.0))
-        for name, h0, h1, radius, rub in cut.bodies:
-            h1 = min(h1, self.top - min(a[2], p[2]))
-            if h1 > h0 + .05:
-                levels = np.linspace(h0 + .05, h1, math.ceil((h1 - h0) / 5) + 1)
-                self._probe(i, s, name + "_in_material", [(radius + rub, h) for h in levels], i + 1)
-        if self.zone:
-            axis, z = self.m[2, 2], [frames.point(frames.invert(self.m), q)[2] for q in (a, p)]
-            tall = min([cut.top, 50.0]) if not cut.bodies else min(cut.bodies[-1][2], cut.top + 50)
-            wide = cut.radius * math.sqrt(max(0, 1 - axis ** 2))
-            ends = [*z, *(v + axis * tall for v in z)]
-            self._zone(i, p, min(ends) - wide, max(ends) + wide)
+        for name, m in moves:
+            low = min(m.a[2], m.b[2])
+            if name:
+                self._probe(i, m, name + "_in_material", self._outline(cut), i, fine=False)
+                self.moving.setdefault(name + "_in_material", []).append(m)
+            inner = cut.radius
+            for body, h0, h1, radius, rub in cut.bodies:
+                if low + h0 < self.top:
+                    top = min(h1, self.top - low)
+                    ring = [(radius + rub, h) for h in np.linspace(h0 + .05, max(top, h0 + .05), math.ceil((top - h0) / 5) + 1)]
+                    ring += [(rho, h0) for rho in np.arange(inner + 1, radius, 2.0)]      # the face where the tool gets thicker
+                    self.gone[body] = self.gone.get(body, radius) + flat + abs(down)
+                    if name or self.gone[body] >= max(1.0, radius / 4):                     # not at every 0.1 mm step
+                        self._probe(i, m, body + "_in_material", ring, i + 1, fine=rub > 0)
+                        self.gone[body] = 0.0
+                    self.moving.setdefault(body + "_in_material", []).append(
+                        milling.Sweep(self.solid_of(radius, h0, h1), m.a, m.b, m.frame, i, m.centre, m.turn))
+                inner = radius
+            if cut.reach and not name and low + cut.reach < self.top:
+                self._probe(i, m, "chips", [(cut.radius + 2 * TOUCH, cut.reach)], i + 1)
+            self._grip(i, m)
 
     @staticmethod
-    def _outline(cut):
-        """(rho, h) points on the surface of a cutter, without its top."""
+    @lru_cache
+    def solid_of(radius, h0, h1):
+        return milling.cylinder(radius, h0, h1)
+
+    def _grip(self, i, m):
+        """How far any part of a tool, its shank or its holder reaches into the gripped slab of the part."""
+        if not self.zone:
+            return
+        cut, up = m.cut, self.m[2, 2]                               # up: part Z of the tool axis
+        side = math.sqrt(max(0.0, 1 - up ** 2))
+        z = [frames.point(frames.invert(self.m), q)[2] for q in (m.a, m.b)]
+        rims = [(rho, h, cut.round) for rho, h in cut.profile] + [(r, h, 0) for _, h0, h1, r, _ in cut.bodies for h in (h0, h1)]
+        ends = [v + up * min(h, 200) + k * (rho * side + c) for v in z for rho, h, c in rims for k in (-1, 1)]
+        self._zone(i, m.b, min(ends), max(ends))
+
+    @staticmethod
+    def _outline(cut, inset=0.0):
+        """(rho, h) points on the surface of a cutter, without its top; or at least `inset` below that surface."""
         v, out = np.array(cut.profile, float), []
         for a, b in zip(v[:-2], v[1:-1]):
             e = b - a
             size = math.hypot(*e)
             if size > 1e-9:
                 n = np.array([e[1], -e[0]]) / size * cut.round
-                steps = np.linspace(0, 1, 3) if a[0] != b[0] else np.minimum(np.arange(0, 60, 4) / size, 1)
+                steps = np.linspace(0, 1, 3) if a[0] != b[0] else np.minimum(np.array([0, 2, 5, 10, 18, 30, 45, 60]) / size, 1)
                 out += [tuple(a + e * k + n) for k in np.unique(steps)]
         c = v[1] if len(v) == 4 else v[0]
         out += [(c[0] + cut.round * math.sin(k), c[1] - cut.round * math.cos(k)) for k in (0, .5, 1, 1.4)] if cut.round else []
-        return out
+        return [(max(0.0, rho - inset), min(h + inset, cut.top - inset) if inset else h) for rho, h in out]
 
-    def _probe(self, i, sweep, kind, outline, before):
+    def _probe(self, i, sweep, kind, outline, before, fine=True):
         """Queue points on a moving body of revolution; _resolve() looks which of them were in material at that time."""
         low = min(sweep.a[2], sweep.b[2])
         outline = np.array([q for q in outline if low + q[1] < self.top - TOUCH])
@@ -267,9 +323,11 @@ class Simulation:
         wide = outline[:, 0].max()
         length = math.hypot(math.dist(sweep.a[:2], sweep.b[:2]) if sweep.centre is None
                             else abs(sweep.turn) * math.dist(sweep.a[:2], sweep.centre[:2]), sweep.a[2] - sweep.b[2])
-        u = np.linspace(0, 1, min(400, math.ceil(length / max(1.0, wide / 5)) + 1))
+        u = np.linspace(0, 1, min(400, math.ceil(length / max(1.0, wide / 4))) + 1)
+        if before > i and len(u) > 1 and self.sweeps and len(self.sweeps) > 1 and np.array_equal(self.sweeps[-2].b, sweep.a):
+            u = u[1:]                                               # the move before ended there
         pose = np.stack([np.broadcast_to(c, len(u)) for c in sweep.pose(u)], 1)
-        n = max(16, math.ceil(math.pi / math.acos(1 - min(1, .008 / max(wide, .01)))))
+        n = max(16, math.ceil(math.pi / math.acos(1 - min(1, (.008 if fine else .05) / max(wide, .01)))))
         ang = 2 * math.pi * np.arange(n) / n
         ring = np.stack([np.outer(outline[:, 0], np.cos(ang)), np.outer(outline[:, 0], np.sin(ang)),
                          np.repeat(outline[:, 1:], n, 1)], -1).reshape(-1, 3)
@@ -279,6 +337,8 @@ class Simulation:
         pts = pts[self.stock.inside(pts) > TOUCH]
         if len(pts):
             self.queries.append((i, kind, pts, before, TOUCH))
+            if sum(len(q[2]) for q in self.queries) > 400000:
+                self._resolve()
 
     def _bore(self, s):
         """A tool on the axis also takes its hole out of the turning section."""
@@ -293,9 +353,10 @@ class Simulation:
     def _resolve(self):
         if not self.queries:
             return
-        pts = np.vstack([q[2] for q in self.queries])
-        size = [len(q[2]) for q in self.queries]
-        before = np.repeat([q[3] for q in self.queries], size)
+        queries, self.queries = self.queries, []
+        pts = np.vstack([q[2] for q in queries])
+        size = [len(q[2]) for q in queries]
+        before = np.repeat([q[3] for q in queries], size)
         depth = self.stock.inside(pts)
         rz = np.stack([np.hypot(pts[:, 0], pts[:, 1]), pts[:, 2]], 1)
         done = [k for k, _ in self.shots]
@@ -304,24 +365,43 @@ class Simulation:
             if self.turned and k:
                 use = shot == k
                 depth[use] = np.minimum(depth[use], turning.distance(turning.clean(self.shots[k][1]), rz[use]))
-        for margin, live in ((1.0, depth > 0), (30.0, None)):               # the wide search only where it is deep
-            live = np.flatnonzero(depth >= 1.0 if live is None else live)
-            d, _ = milling.field(pts[live], self.sweeps, self.frames, margin, before[live])
-            if margin == 1.0:
-                shallow = live[d < 1.0]
-                depth[shallow] = np.minimum(depth[shallow], d[d < 1.0])
-            else:
-                depth[live] = np.minimum(depth[live], d)
-        for (i, kind, p, _, floor), d in zip(self.queries, np.split(depth, np.cumsum(size)[:-1])):
+        depth = self._milled(pts, depth, 0.03, before)
+        deep = np.flatnonzero(depth > 0.03)
+        for part in np.array_split(deep, len(deep) // 20000 + 1):
+            depth[part] = np.minimum(depth[part], milling.field(pts[part], self.sweeps, self.frames, 30.0, before[part])[0])
+        for (i, kind, p, _, floor), d in zip(queries, np.split(depth, np.cumsum(size)[:-1])):
             k = int(np.argmax(d))
             if d[k] > floor:
-                if kind == "plunge":
+                if kind == "chips":
+                    note = f"operation {self.op_of[i]['n']}: the drill goes deeper than its reach, chips may jam: take a longer one"
+                    if note not in self.warnings:
+                        self.warnings.append(note)
+                elif kind == "plunge":
                     op, t = self.op_of[i]["n"], self.tools[self.op_of[i]["t"]]["kind"]
-                    note = f"operation {op}: the {t.replace('_', ' ')} plunges straight into solid material; it needs a centre-cutting tool or a ramp"
+                    note = (f"operation {op}: the {t.replace('_', ' ')} plunges straight into solid material: "
+                            "it needs a centre-cutting tool or a ramp")
                     if note not in self.warnings:
                         self.warnings.append(note)
                 else:
                     self._hit(i, kind, p[k], d[k], local=False)
+
+    def _milled(self, pts, depth, margin, before=None):
+        """Lower the depths below `margin` that some milling move causes. For points that mostly lie where the stock is long
+        gone: the big cutters and the latest moves are asked first, and what they removed is not asked again."""
+        slabs = [list(g)[::-1] for _, g in groupby(self.sweeps, key=lambda s: id(s.cut))][::-1]
+        slabs = [g[k:k + 400][::-1] for g in sorted(slabs, key=lambda g: -g[0].cut.radius) for k in range(0, len(g), 400)]
+        for sweeps in slabs:
+            live = np.flatnonzero(depth > 0)
+            d = milling.field(pts[live], sweeps, self.frames, margin, None if before is None else before[live])[0]
+            depth[live] = np.where(d < margin, np.minimum(depth[live], d), depth[live])
+        return depth
+
+    def left(self, pts, margin):
+        """Like material(), but quick and only right below `margin`."""
+        depth = self.stock.inside(pts)
+        if self.turned:
+            depth = np.minimum(depth, turning.distance(self.final, np.stack([np.hypot(pts[:, 0], pts[:, 1]), pts[:, 2]], 1)))
+        return self._milled(pts, depth, margin)
 
     def material(self, pts, margin=1.0):
         """(depth, record): depth of points in the final material in mm, negative outside it; capped at `margin` inside.
@@ -332,6 +412,59 @@ class Simulation:
             depth = np.minimum(depth, turning.distance(self.final, np.stack([np.hypot(pts[:, 0], pts[:, 1]), pts[:, 2]], 1)))
         d, k = milling.field(pts, self.sweeps, self.frames, margin)
         return np.minimum(depth, d), np.where(d < depth, k, owner)
+
+    def against(self, pts):
+        """Rapids, shanks and holders against points of the finished surface, which is there at every moment."""
+        for kind, sweeps in self.moving.items():
+            d, k = milling.field(pts, sweeps, self.frames, 1e-3)
+            if len(d) and d.min() < -TOUCH:
+                n = int(np.argmin(d))
+                self._hit(int(k[n]), kind, pts[n], -d[n], local=False)
+
+    def digs(self, surf, tol):
+        """The cutter's own surface against the solid: (point of `surf`, depth, record) wherever a feed move leans into it.
+
+        It finds gouges too small to hold a point of the part's surface. Points `tol` inside the cutter must not be inside
+        the solid: a table of nearby surface points sorts out most of them, the solid itself judges the rest."""
+        near, found, last = surf.table(), [], None
+        skins, seqs = [], []
+
+        def judge():
+            pts = np.vstack(skins)
+            flag, k, deep = near.inside(pts)
+            seq = np.repeat(seqs, [len(q) for q in skins])[flag]
+            rank = np.zeros(len(flag), int)
+            for v in np.unique(seq):                                # the worst of every move first, then the second worst...
+                rank[seq == v] = np.arange((seq == v).sum())
+            found.extend((rank[f], pts[flag[f]], int(seq[f]), int(k[f]), deep[f]) for f in np.flatnonzero((rank < 12) | (rank % 25 == 0)))
+        for s in self.sweeps:
+            lo, hi = s.box()
+            m = frames.invert(self.frames[s.frame])
+            c = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]) @ m[:, :3].T + m[:, 3]
+            if (c.min(0) > near.hi).any() or (c.max(0) < near.lo).any():
+                last = None
+                continue
+            skins.append(self._skin(s, tol, last is not None and last.cut is s.cut and np.array_equal(last.b, s.a)) @ m[:, :3].T + m[:, 3])
+            seqs.append(s.seq)
+            last = s
+            if sum(map(len, skins)) > 100000:
+                judge()
+                skins, seqs = [], []
+        if skins:
+            judge()
+        found.sort(key=lambda f: f[0])
+        return found
+
+    def _skin(self, s, inset, joined):
+        out = np.array(self._outline(s.cut, inset))
+        wide = max(float(out[:, 0].max()), .05)
+        flat = math.dist(s.a[:2], s.b[:2]) if s.centre is None else abs(s.turn) * math.dist(s.a[:2], s.centre[:2])
+        u = np.linspace(0, 1, math.ceil(math.hypot(flat, s.a[2] - s.b[2]) / min(2.0, max(.5, wide / 5))) + 1)[int(joined):]
+        pose = np.stack([np.broadcast_to(c, len(u)) for c in s.pose(u)], 1)
+        n = max(12, math.ceil(math.pi / math.acos(1 - min(1, .01 / wide))))
+        ang = 2 * math.pi * np.arange(n) / n
+        ring = np.stack([np.outer(out[:, 0], np.cos(ang)), np.outer(out[:, 0], np.sin(ang)), np.repeat(out[:, 1:], n, 1)], -1).reshape(-1, 3)
+        return (pose[:, None] + ring[None]).reshape(-1, 3)
 
     def turning_record(self, p):
         """(record, by its front?) of the first turning move that covers a point."""

@@ -33,7 +33,7 @@ B0 = {"B": 0, "C": 0}
 @pytest.fixture(autouse=True)
 def fewer_points(request, monkeypatch):
     """A third of the points is enough for faults as big as these, and three times as fast."""
-    if request.node.name not in ("test_correct_pin_passes", "test_correct_plate_passes", "test_small_local_dig"):
+    if request.node.name not in ("test_correct_pin_passes", "test_correct_plate_passes", "test_small_local_dig", "test_a_dig_smaller_than_the_point_spacing"):
         monkeypatch.setattr(surface, "TARGET", 40000)
 
 
@@ -84,8 +84,9 @@ def cycle(at, bottom, clear=2.0):
 def program(stock, setups, tools, ops):
     """ops: (number, setup, tool, mode, type, features, moves[, plane])"""
     out = [{"rec": "program", "contract": "cnci/1", "part": "test", "units": "mm", "stock": stock}]
-    out += [{"rec": "setup", "id": i, "setup_from_part": m, "spindle": "main"} for i, m in setups.items()]
-    out += [{"rec": "tool", "catalogue": "TEST", "name": t["kind"], "t": i, **t} for i, t in tools.items()]
+    out += [{"rec": "setup", "id": i, "setup_from_part": m, "spindle": "main", "holding_z": [-900, -901]} for i, m in setups.items()]
+    slim = lambda t: {"stickout": 60, "holder_dia": 12} if "dia" in t else {}
+    out += [{"rec": "tool", "catalogue": "TEST", "name": t["kind"], "t": i, **slim(t), **t} for i, t in tools.items()]
     for n, setup, t, mode, kind, feats, moves, *plane in ops:
         out += [{"rec": "op", "n": n, "name": kind.upper(), "type": kind, "mode": mode, "setup": setup, "features": feats, "t": t,
                  "plane": plane[0] if plane else B0, "feed_unit": "mm/min", "rpm": 1000}, *moves, {"rec": "end_op"}]
@@ -370,7 +371,7 @@ def test_wrong_arc_direction_in_turning():
 def test_turning_rapid_through_stock():
     part, feats, rec = pin()
     v = verify.run(part, feats, change(rec, 2, lambda ms: [ms[0], rapid(16, 0, 2), rapid(16, 0, -30), *ms]))
-    assert not v["passed"] and [(h["op"], h["kind"]) for h in v["collisions"]] == [(2, "rapid_in_material")]
+    assert not v["passed"] and [(h["op"], h["kind"]) for h in v["collisions"]] == [(2, "rapid_in_material"), (2, "dogleg_in_material")]
     assert v["collisions"][0]["info"]["depth"] == pytest.approx(1, abs=0.1)
 
 
@@ -396,7 +397,7 @@ def test_back_edge_of_the_insert_gouges():
 def test_boring_and_a_bar_too_big_for_the_hole():
     part = as_part("ring", cad.clean(cad.turned([(8, 0), (20, 0), (20, -20), (8, -20)])))
     feats = features(part, F1=lambda p: p[:, 2] < 9)
-    bar = {"kind": "turn_id", "tip": [1, -1], "nose_r": 0.4, "insert_angle": 55, "lead_angle": 93, "edge_len": 7, "min_bore": 13}
+    bar = {"kind": "turn_id", "tip": [1, -1], "nose_r": 0.4, "insert_angle": 55, "lead_angle": 93, "edge_len": 7, "min_bore": 13, "shank_dia": 10, "stickout": 40}
     rec = program({"form": "round_bar", "dia": 40, "z": [0, -20]}, {1: c.frames.IDENTITY},
                   {1: {"kind": "drill", "dia": 14, "point_angle": 118, "flute_len": 60}, 2: bar}, [
         (1, 1, 1, "turn", "drill", ["F1"], drilling([(0, 0)], -25)),
@@ -435,7 +436,7 @@ def test_small_local_dig():
 
 def test_tap():
     part, feats, rec = plate()
-    tools = [*rec[:8], {"rec": "tool", "t": 6, "catalogue": "M9", "name": "M9", "kind": "tap", "dia": 9, "pitch": 1.25, "flute_len": 30}, *rec[8:]]
+    tools = [*rec[:8], {"rec": "tool", "t": 6, "catalogue": "M9", "name": "M9", "kind": "tap", "dia": 9, "pitch": 1.25, "flute_len": 30, "stickout": 60, "holder_dia": 12}, *rec[8:]]
     tap = lambda z: [*tools, *program(rec[0]["stock"], {1: c.frames.IDENTITY}, {6: tools[8]}, [
         (10, 1, 6, "mill", "tap", ["F5"], [rapid(60, 0, 20), {**cycle([(60, 0)], z), "kind": "tap", "pitch": 1.25}, rapid(60, 0, 20)])])[3:]]
     v = verify.run(part, feats, tap(-13))
@@ -465,7 +466,7 @@ def test_hole_misplaced_and_too_shallow():
 def test_milling_rapids_through_stock():
     part, feats, rec = plate()
     v = verify.run(part, feats, change(rec, 4, lambda ms: [*ms[:-1], rapid(-50, 0, -5), ms[-1]]))
-    assert [(h["op"], h["kind"]) for h in v["collisions"]] == [(4, "rapid_in_material")] and not v["passed"]
+    assert [(h["op"], h["kind"]) for h in v["collisions"]] == [(4, "rapid_in_material"), (4, "dogleg_in_material")] and not v["passed"]
     assert v["collisions"][0]["info"]["depth"] > 2 and rec_at(rec, v)["name"] == "POCKET_ROUGH"
     v = verify.run(part, feats, change(rec, 1, lambda ms: [ms[0], rapid(-60, 0, 20), rapid(-60, 0, 1.9), rapid(-60, 0, 20), *ms]))
     assert v["collisions"][0]["info"]["depth"] == pytest.approx(0.1, abs=0.005)
@@ -556,6 +557,134 @@ def test_tilted_and_radial_holes_and_a_t_slot():
     assert "shank_in_material" in kinds(verify.run(part, feats, retool(rec, 3, neck_dia=12)))
 
 
+def test_dogleg_rapid():
+    part, feats, rec = plate()
+    away = [rapid(0, 0, 30), rapid(0, -160, -10), rapid(0, -160, 30)]       # straight: 10 above the edge of the stock; bent: into it
+    v = verify.run(part, feats, change(rec, 1, lambda ms: [*away, *ms]))
+    assert "dogleg_in_material" in kinds(v) and "rapid_in_material" not in kinds(v) and not v["safe"]
+    back = [rapid(0, -160, 30), rapid(0, -160, -10), rapid(0, 0, 30)]       # the other way round the bend is on the far side
+    assert verify.run(part, feats, change(rec, 1, lambda ms: [*back, *ms]))["passed"]
+    part, feats, rec = pin()
+    assert kinds(verify.run(part, feats, change(rec, 2, lambda ms: [rapid(12, 0, 15), rapid(22, 0, -30), rapid(20, 0, 5), *ms]))) == {
+        "rapid_in_material"}
+    assert kinds(verify.run(part, feats, change(rec, 2, lambda ms: [rapid(10, 0, 5), rapid(60, 0, -16), rapid(60, 0, 5), *ms]))) == {"dogleg_in_material"}
+
+
+def test_safe_but_not_passed_and_not_checked():
+    part, feats, rec = plate()
+    v = verify.run(part, feats, change(rec, 8, None))
+    assert v["safe"] and not v["passed"]
+    assert not verify.run(part, feats, change(rec, 4, lambda ms: pocket(floor=-10.1)))["safe"]
+    for bare in ([{k: x for k, x in r.items() if k != "holding_z"} for r in rec], [{k: x for k, x in r.items() if k != "holder_dia"} for r in rec],
+                 [{k: x for k, x in r.items() if k != "flute_len" or r["t"] != 3} for r in rec]):
+        v = verify.run(part, feats, bare)
+        assert not v["safe"] and not v["passed"] and any(w.startswith("NOT CHECKED") for w in v["warnings"]), v["warnings"]
+
+
+def test_holder_against_part_and_grip():
+    side, deep = (0, 1, 0), 10
+    shape = cad.cut(cad.fuse(cad.box(-30, 30, -20, 20, -40, 0), cad.box(-30, 30, -40, -19, -40, -30)), cad.drill(5, (0, -20, -15), side, deep, tip=118))
+    part = as_part("step", cad.clean(shape))
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+    tip = 2.5 / math.tan(math.radians(59))
+
+    def run(plane=None, **tool):
+        plane = c.frames.plane_for(side)
+        x, y, z = c.frames.point(c.frames.plane_from_setup(plane), (0, -20, -15))
+        drill = {"kind": "drill", "dia": 5, "point_angle": 118, "flute_len": 40, "stickout": 40, "holder_dia": 20, **tool}
+        rec = program({"form": "block", "min": [-30, -40, -40], "max": [30, 20, 0]}, {1: c.frames.IDENTITY},
+                      {1: {"kind": "end_mill", "dia": 20, "corner_r": 0, "flute_len": 60, "stickout": 70}, 2: drill}, [
+            (1, 1, 1, "mill", "slot_mill", ["F1"], [rapid(-60, y0, 20) if k == 0 else rapid(-60, y0, zz) if k == 1 else line(60, y0, zz) if k == 2 else rapid(60, y0, 20)
+                                                   for zz in (-15, -30) for y0 in (-38, -30) for k in range(4)]),
+            (2, 1, 2, "mill", "drill", ["F1"], [rapid(x, y, z + 60), cycle([(x, y)], z - deep - tip, z + 3), rapid(x, y, z + 60)], plane)])
+        return verify.run(part, feats, rec if "grip" not in tool else [{**r, "holding_z": tool["grip"]} if r["rec"] == "setup" else r for r in rec])
+    assert run()["passed"], run()
+    assert kinds(run(stickout=20, holder_dia=40)) == {"holder_in_material"}        # 20 mm below the axis, the foot is 15 below
+    real = verify.run
+    try:
+        verify.run = lambda p, f, r: real(p, f, [{**x, "holding_z": [-24, -40]} if x["rec"] == "setup" else x for x in r])
+        v = run()                                                                  # slot at -30 and the holder's radius of 10 at -15
+        assert ("tool_in_holding", 2) in {(h["kind"], h["op"]) for h in v["collisions"]}
+        assert next(h for h in v["collisions"] if h["op"] == 2)["info"]["depth"] == pytest.approx(1, abs=0.01)
+    finally:
+        verify.run = real
+
+
+def test_countersink_crown_and_a_ball_mill():
+    """A crowned top (radius 60) milled with a ball, one hole countersunk with a spot drill, another with a chamfer mill."""
+    rise = lambda x: math.sqrt(3600 - x * x) - 60
+    top = [(15, rise(15)), *((x, rise(x)) for x in np.arange(14, -15, -1.0).tolist()), (-15, rise(15))]
+    crown = cad.cut(cad.box(-15, 15, -20, 20, -20, 1), cad.cut(cad.box(-16, 16, -21, 21, -10, 2), cad.drill(120, (0, -30, -60), (0, 1, 0), 60)))
+    cone = lambda x: cad.turned([(0, 1), (5, 1), (0, -4)])
+    from OCP.gp import gp_Vec
+    move = gp_Trsf()
+    move.SetTranslation(gp_Vec(0, 10, 0))
+    csink = BRepBuilderAPI_Transform(cone(0), move, True).Shape()
+    move.SetTranslation(gp_Vec(0, -10, 0))
+    csink2 = BRepBuilderAPI_Transform(cone(0), move, True).Shape()
+    part = as_part("crown", cad.clean(cad.cut(crown, cad.drill(4, (0, 10, 0), (0, 0, -1), 21), cad.drill(4, (0, -10, 0), (0, 0, -1), 21), csink, csink2)))
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+    ball, r = [rapid(-22, -30, 20)], 5
+    for k, x in enumerate(np.arange(-15.6, 15.61, 0.6)):
+        a = math.asin(x / 60)
+        px, pz, y = 65 * math.sin(a), 65 * math.cos(a) - 60 - r, (-26, 26)[k % 2]
+        ball += [line(px, y, pz), line(px, -y, pz)]
+    ball += [rapid(22, -30, 20)]
+    tools = {1: {"kind": "ball_mill", "dia": 10, "flute_len": 22}, 2: {"kind": "drill", "dia": 4, "point_angle": 118, "flute_len": 43},
+             3: {"kind": "spot_drill", "dia": 12, "point_angle": 90, "tip_dia": 0, "flute_len": 30}, 4: {"kind": "chamfer_mill", "dia": 10, "point_angle": 90, "tip_dia": 3, "flute_len": 3.5}}
+    ops = [(1, 1, 1, "mill", "surface_finish", ["F1"], ball), (2, 1, 2, "mill", "drill", ["F1"], drilling([(0, 10), (0, -10)], -22)),
+           (3, 1, 3, "mill", "chamfer_mill", ["F1"], drilling([(0, 10)], -4)),
+           (4, 1, 4, "mill", "chamfer_mill", ["F1"], [rapid(1, -10, 20), rapid(1, -10, 3), line(.5, -10, -2), arc((.5, -10, -2), (0, -10, -2), True), rapid(1, -10, 20)])]
+    rec = program({"form": "block", "min": [-15, -20, -20], "max": [15, 20, 1]}, {1: c.frames.IDENTITY}, tools, ops)
+    v = verify.run(part, feats, rec)
+    assert v["passed"], v
+    assert 0.001 < v["uncut"]["max"] < 0.03                         # the scallops of the ball
+    v = verify.run(part, feats, retool(rec, 1, dia=20))
+    assert not v["safe"] and v["gouge"]["max"] == pytest.approx(5 * (1 / math.cos(math.asin(.25)) - 1), abs=0.03)
+    v = verify.run(part, feats, change(rec, 3, lambda ms: drilling([(0, 10)], -4.2)))
+    assert v["gouge"]["max"] == pytest.approx(0.2 / math.sqrt(2), abs=0.01) and not v["safe"]
+
+
+def test_boring_bar_hits_the_shoulder():
+    """An undercut behind a smaller bore: the insert gets there, a thick bar does not."""
+    part = as_part("under", cad.clean(cad.turned([(10, 0), (20, 0), (20, -30), (13, -30), (13, -12), (10, -9)])))
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+    bar = {"kind": "turn_id", "tip": [1, -1], "nose_r": 0.4, "insert_angle": 35, "lead_angle": 93, "edge_len": 11, "min_bore": 17, "shank_dia": 10, "stickout": 45}
+    rec = program({"form": "tube", "dia": 40, "bore": 20, "z": [0, -30]}, {1: c.frames.IDENTITY}, {1: bar}, [
+        (1, 1, 1, "turn", "id_finish", ["F1"], [rapid(8, 0, 5), rapid(9.5, 0, 2), rapid(9.5, 0, -8), line(10 - .4 * (1 - .4142) + .001, 0, -9),
+                                                line(13, 0, -12 - .4 * .5858), line(13, 0, -31), line(9.5, 0, -31), rapid(9.5, 0, 5), rapid(8, 0, 5)])])
+    v = verify.run(part, feats, rec)
+    assert "boring_bar_in_material" not in kinds(v), v
+    v = verify.run(part, feats, retool(rec, 1, shank_dia=15.5))
+    assert "boring_bar_in_material" in kinds(v) and not v["safe"]
+    assert "boring_bar_in_material" in kinds(verify.run(part, feats, retool(rec, 1, stickout=20)))
+
+
+def test_sharp_pocket_corner_is_named():
+    part = as_part("sharp", cad.clean(cad.cut(cad.box(-30, 30, -30, 30, -20, 0), cad.box(-15, 15, -10, 10, -6, 1))))
+    feats = features(part, F2=lambda p: (abs(p[:, 0]) < 15.01) & (abs(p[:, 1]) < 10.01) & (p[:, 2] > -6.01), F1=lambda p: p[:, 2] < 9)
+    moves = [rapid(-8, 0, 5), rapid(-8, 0, 1), line(-8, 0, 0), line(8, 0, -6), line(-8, 0, -6), line(0, 0, -6),
+             *[m for x, y in ((8, 3), (12, 7)) for m in (line(0, -y, -6), line(x, -y, -6), line(x, y, -6), line(-x, y, -6), line(-x, -y, -6), line(0, -y, -6), line(0, 0, -6))],
+             rapid(0, 0, 5)]
+    rec = program({"form": "block", "min": [-30, -30, -20], "max": [30, 30, 0]}, {1: c.frames.IDENTITY}, {1: {"kind": "end_mill", "dia": 6, "corner_r": 0, "flute_len": 13}},
+                  [(1, 1, 1, "mill", "pocket_finish", ["F2"], moves)])
+    v = verify.run(part, feats, rec)
+    assert v["safe"] and not v["passed"] and v["uncut"]["max"] == pytest.approx(3 * (math.sqrt(2) - 1), abs=0.01)
+    assert "corner left with R3.0" in feature(v, "F2")["note"] and "needs erosion" in feature(v, "F2")["note"]
+    v = verify.run(part, feats, change(rec, 1, lambda ms: ms[:-8] + ms[-1:]))
+    assert "corner left" not in feature(v, "F2")["note"]
+
+
+def test_a_dig_smaller_than_the_point_spacing():
+    part, feats, rec = plate()
+    tools = [*rec[:8], {**rec[5], "t": 6, "dia": 3}, *rec[8:]]
+    for x in (-13.3, 0.4, 7.9, 21.25):                              # 0.08 deep, 1 mm wide, 0.2 mm high
+        dig = program(rec[0]["stock"], {1: c.frames.IDENTITY}, {6: {**PLATE_TOOLS[3], "dia": 3}}, [
+            (10, 1, 6, "mill", "slot_mill", ["F3"], [rapid(x, 0, 20), rapid(x, 0, 1), line(x, 0, -9.8), line(x, 18.58, -9.8), line(x, 0, -9.8), line(x, 0, -9), rapid(x, 0, 20)])])
+        v = verify.run(part, feats, [*tools, *dig[3:]])
+        assert not v["safe"] and feature(v, "F3")["gouge"] == pytest.approx(0.08, abs=0.01), x
+
+
 # -- never by accident --------------------------------------------------------------------------------------------------
 
 
@@ -570,7 +699,7 @@ def test_nothing_passes_by_accident():
                 change(rec, 4, lambda ms: [{**m, "axis": "y"} if m["rec"] == "arc" else m for m in ms]),
                 change(rec, 4, lambda ms: [{**m, "p": [float("nan"), 0, 0]} if m["rec"] == "line" else m for m in ms])):
         v = verify.run(part, feats, bad)
-        assert not v["passed"] and v["warnings"][0].startswith("NOT CHECKED")
+        assert not v["passed"] and v["warnings"][0].startswith("NOT CHECKED") and not v["safe"]
     small = [{**r, "stock": {"form": "plate", "min": [-80, -55, -33], "max": [80, 49.5, 2]}} if r["rec"] == "program" else r for r in rec]
     v = verify.run(part, feats, small)
     assert not v["passed"] and v["gouge"]["max"] == pytest.approx(0.5, abs=0.01) and "stock does not cover" in feature(v, "F2")["note"]
