@@ -243,6 +243,32 @@ def test_no_finishing_where_roughing_was_refused():
     assert "follows operation 1" in select(part, features, plan)["refused"][1]["reason"]
 
 
+@pytest.mark.parametrize("gap, rough, finish", [(13, 12, 12), (12, 10, 10), (10.6, 8, 10), (6.5, 5, 6)])
+def test_rest_milling_passes_the_gap_between_bosses(gap, rough, finish):
+    boss = {"type": "boss", "dia": 20, "depth": 10, "at": [[-20, 0, 0], [20, 0, 0]]}
+    pair = [{"type": "area_rough", "bottom": -10, "leave": {"wall": 0.3, "floor": 0.1}}, {"type": "area_finish", "bottom": -10}]
+    rest = [{**o, "name": n, "info": {"gap": gap}} for o, n in zip(pair, ("AREA_REST_ROUGH", "AREA_REST_FINISH"))]
+    got = by_op(select(*milled(boss, *pair, *rest)))
+    assert got[1][0]["dia"] == got[2][0]["dia"] == 20                       # the first pair keeps its choice
+    assert got[3][0]["dia"] + 0.6 < gap and got[4][0]["dia"] < gap
+    assert got[3][0]["dia"] >= rough and got[4][0]["dia"] >= min(rough, finish) and "gap" in got[3][1]["reason"]
+
+
+def test_gap_too_narrow_for_any_cutter_is_refused():
+    boss = {"type": "boss", "dia": 20, "depth": 30}
+    refusal = select(*milled(boss, {"type": "area_rough", "bottom": -30, "info": {"gap": 2.5}}))["refused"][0]
+    assert refusal["closest"]
+
+
+@pytest.mark.parametrize("dia, depth", [(2.5, 5), (4, 8), (5, 12), (6, 15), (8, 20), (12, 30)])
+@pytest.mark.parametrize("material", ["aluminium", "steel"])
+def test_flat_bottomed_blind_hole_gets_a_cutter_that_fits(dia, depth, material):
+    hole = {"type": "hole", "dia": dia, "depth": depth, "through": False}
+    result = select(*milled(hole, {"type": "bore_mill", "dia": dia, "bottom": -depth}, material=material))
+    tool = result["tools"][0]
+    assert dia / 2 <= tool["dia"] <= 0.9 * dia and tool["corner_r"] == 0 and tool["info"]["reach"] >= depth
+
+
 def test_island_leaves_a_narrow_gap():
     part, features, plan = pocket(60, 60, 8, 10)
     features["features"][0]["contour"]["islands"] = [rounded(46, 46, 2)["segments"]]       # 7 mm all round

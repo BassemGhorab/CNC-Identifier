@@ -126,7 +126,7 @@ class Job:
         self.floor = max((f.get("floor_r", 0) for f in self.fs), default=0)
         self.width = min((v for f in self.fs if f["type"] in ("slot", "keyway", "pocket", "t_slot") for v in
                           (f.get("width"), f.get("neck_width"), *(f.get("size") or [None] if not f.get("open") else [None])) if v), default=None)
-        self.head = None
+        self.head, self.gap = None, op.get("info", {}).get("gap")           # gap: the narrowest way between bosses
         if self.type in ("tap", "ream", "drill", "bore_mill") and not self.dia:
             self.refuse = "The diameter of the hole is not known."
         if self.type.startswith("pocket") and self.corner is None and not self.walls:
@@ -288,6 +288,9 @@ class Job:
             tight = over(dia / 2, self.corner, f"has a radius of {dia / 2:g} mm, too big for the {self.corner:g} mm inner corners")
         if not tight and self.width and self.type != "chamfer_mill":
             tight = over(2 * r, self.width, f"is {dia:g} mm wide, too wide for the {self.width:g} mm opening")
+        if not tight and self.gap and 2 * r >= self.gap:
+            left = f" with {self.wall:g} mm left on each wall" if self.wall else ""
+            tight = (2 * r / self.gap - 0.99, f"is {dia:g} mm wide and does not pass the {self.gap:g} mm gap between the bosses{left}")
         touch = r if self.type == "chamfer_mill" else dia / 2
         if not tight and any(touch > w.widest + 1e-6 for w in self.walls):
             tight = (1, f"at {dia:g} mm is too wide to follow all the walls")
@@ -382,6 +385,8 @@ class Job:
             text += " opens the space for a smaller cutter in the sharp corners"
         elif self.corner:
             text += f" (radius {t['dia'] / 2:g}) fits the {self.corner:g} mm inner corners"
+        elif self.gap:
+            text += f" passes the {self.gap:g} mm gap between the bosses"
         elif self.width:
             text += f" fits the {self.width:g} mm opening"
         else:
