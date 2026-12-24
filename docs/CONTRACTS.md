@@ -11,7 +11,7 @@ Only the Lead changes a contract. Every schema object that has an `info` field a
 | Geometry | `cncid.geometry.load(path, axis=None) -> Part` |
 | Features | `cncid.features.recognise(part: Part) -> features` |
 | Planner | `cncid.planning.make_plan(part, features, material="aluminium") -> plan` |
-| Tooling | `cncid.tooling.select(part, features, plan) -> tools` |
+| Tooling | `cncid.tooling.select(part, features, plan) -> tools`; `part` may be the `Part`, which gives better clearances |
 | Turning, Milling | `cncid.toolpath.turning.make(op, assignment, tool, job) -> moves`, same for `milling` |
 | Output | `cncid.output.write_cnci(records, path)`, `write_gcode(records, path) -> [paths]`, `read_gcode(path) -> records` |
 | Verifier | `cncid.verify.run(part: Part, features, records) -> verify` |

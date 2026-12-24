@@ -52,14 +52,14 @@ def _share(scores):
 
 
 def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
-    part = getattr(part, "data", part)
+    real, part = getattr(part, "faces", None), getattr(part, "data", part)      # a Part gives the true outline of its faces
     c.check("plan", plan)
     material, data = speeds.material(plan["material"])
     top = catalogue.cutting_data()["limits"]
     speed = speeds.Speeds(material, data, max_turn_rpm or top["turn_rpm"], max_mill_rpm or top["mill_rpm"])
     jobs, scores, refused = {}, {}, []
     for op in plan["operations"]:
-        job = jobs[op["id"]] = limits.Job(part, features, plan, op, material)
+        job = jobs[op["id"]] = limits.Job(part, features, plan, op, material, real)
         good, refusal = _judge(job, [t for t in catalogue.tools() if t["kind"] in job.kinds and job.suits(t)])
         missing = [p["id"] for p in plan["operations"] if p["type"] in NEEDS.get(op["type"], ()) and p["setup"] == op["setup"]
                    and set(p["features"]) & set(op["features"]) and any(r["op"] == p["id"] for r in refused)]

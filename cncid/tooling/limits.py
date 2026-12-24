@@ -43,7 +43,8 @@ def pitch_of(op, fs, taps):
 
 
 class Job:
-    def __init__(self, part, features, plan, op, material):
+    def __init__(self, part, features, plan, op, material, real=None):
+        self.real = real                                                    # {face id: TopoDS_Face}, if the solid is at hand
         self.op, self.material, self.type = op, material, op["type"]
         self.fs = [f for f in features["features"] if f["id"] in op["features"]]
         self.kinds, self.refuse, self.advice, self.pitch = list(KINDS[self.type]), None, "", None
@@ -113,7 +114,7 @@ class Job:
         self.walls = [w for f in self.fs for w in needs.outlines(f, view)] if not holes else []
         self.spots = np.array([frames.point(view, p)[:2] for f in self.fs for p in op.get("info", {}).get("at", f.get("at", []))]).reshape(-1, 2)
         self.grip = needs.Grip(op, plan)
-        self.around = needs.Around(part, view, op, {i for f in self.fs for i in f["faces"]})
+        self.around = needs.Around(part, view, op, {i for f in self.fs for i in f["faces"]}, self.real)
         # inner corners, floor and width
         corners = [w.corner for w in self.walls if w.corner is not None]
         for f in self.fs:

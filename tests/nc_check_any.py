@@ -201,7 +201,7 @@ def read(path):
 # ---------------------------------------------------------------- the tools
 def cutter(t):
     """(radius that cuts, radius of anything) as functions of the height above the tip."""
-    r, cr, kind, flute = t["dia"] / 2, t.get("corner_r", 0.0), t["kind"], t.get("flute_len", 1e9)
+    r, cr, kind, flute = t["dia"] / 2, t.get("corner_r", 0.0), t["kind"], t.get("flute_len", t.get("width", 1e9))
     if kind == "ball_mill":
         cr = r
 

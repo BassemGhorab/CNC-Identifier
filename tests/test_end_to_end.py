@@ -73,3 +73,15 @@ def test_an_impossible_operation_is_skipped_and_reported(tmp_path, monkeypatch, 
     names = sorted(f.name for f in tmp_path.glob("*.NC"))
     assert names == ["T01_motor_shaft_INCOMPLETE_OP10.NC", "T01_motor_shaft_INCOMPLETE_OP20.NC"]
     assert "(INCOMPLETE" in (tmp_path / names[0]).read_text()
+
+
+def test_l_shaped_part_leaves_room_for_the_holder(tmp_path):
+    """The side of an angle is an L: the counterbores in its foot are open to a short cutter, beside a tall leg."""
+    import build
+    from cad import box, cut, drill, fuse
+    from cncid import pipeline
+    angle = fuse(box(-30, 30, -25, 25, -80, -66), box(18, 30, -25, 25, -66, 0))
+    angle = cut(angle, *[drill(d, (-14, y, -66), (0, 0, -1), h) for y in (-14, 14) for d, h in ((5.5, 15), (10, 5.5))])
+    build.write_step(build.clean(angle), tmp_path / "angle.stp", "MM", "AP214IS")
+    r = pipeline.run(tmp_path / "angle.stp", tmp_path / "out")
+    assert not r["tools"]["refused"] and r["verify"]["passed"]

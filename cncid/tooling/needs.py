@@ -3,6 +3,7 @@ import math
 from functools import cached_property
 
 import numpy as np
+import shapely
 
 from ..contracts import frames
 
@@ -90,8 +91,25 @@ def outlines(f, view):
     return [Outline(k, view, f.get("dir"), outside) for k in found if not (k["closed"] and is_open)]
 
 
-def _points(face, step=3.0):
-    """Points spread over a face, in part coordinates; a flat face is taken as its box, so holes in it are filled."""
+def outer_ring(face, k):
+    """The outer edge of a real flat face as a polygon, looking along axis k; an L-shaped side is an L, not its box."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
+    from OCP.GeomAbs import GeomAbs_Line
+    from OCP.TopAbs import TopAbs_REVERSED
+    walk, ring = BRepTools_WireExplorer(BRepTools.OuterWire_s(face), face), []
+    while walk.More():
+        edge = walk.Current()
+        curve = BRepAdaptor_Curve(edge)
+        t = np.linspace(curve.FirstParameter(), curve.LastParameter(), 2 if curve.GetType() == GeomAbs_Line else 25)
+        ring += [curve.Value(v) for v in (t[::-1] if edge.Orientation() == TopAbs_REVERSED else t)[:-1]]
+        walk.Next()
+    return shapely.Polygon(np.delete([[q.X(), q.Y(), q.Z()] for q in ring], k, 1)).buffer(0.5)
+
+
+def _points(face, real=None, step=3.0):
+    """Points spread over a face, in part coordinates; holes in a flat face are filled. `real` is its TopoDS_Face: without
+    it a flat face is taken as its whole box."""
     box = np.array(face["box"], float)
     grids = [np.linspace(lo, hi, 2 + int((hi - lo) / step)) if hi - lo > 1e-6 else np.array([lo]) for lo, hi in box.T]
     if face["surface"] == "plane":
@@ -100,6 +118,8 @@ def _points(face, step=3.0):
         grids[k] = np.array([0.0])
         p = np.stack(np.meshgrid(*grids, indexing="ij"), -1).reshape(-1, 3)
         p[:, k] = face["origin"][k] - (p - face["origin"]) @ np.where(np.arange(3) == k, 0, face["normal"]) / face["normal"][k]
+        if real is not None:
+            p = p[shapely.contains_xy(outer_ring(real, k), np.delete(p, k, 1))]
     elif face["surface"] == "cylinder" and "origin" in face:
         axis = np.array(face["axis"], float)
         u = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis))])
@@ -117,13 +137,13 @@ def _points(face, step=3.0):
 class Around:
     """The rest of the finished part above the start of a cut, as points in the plane of the tool."""
 
-    def __init__(self, part, view, op, own):
+    def __init__(self, part, view, op, own, real=None):
         view, found = np.asarray(view, float), [np.empty((0, 3))]
         for face in part["faces"]:
             facing = face["surface"] == "plane" and view[2, :3] @ face["normal"] > 0.95
             if face["id"] in own or facing:                 # a level face ends at walls, and those are looked at
                 continue
-            p = _points(face) @ view[:, :3].T + view[:, 3]
+            p = _points(face, (real or {}).get(face["id"])) @ view[:, :3].T + view[:, 3]
             found.append(p[p[:, 2] > op["top"] + 0.01])
         self.points, self.near = np.concatenate(found), {}
 
