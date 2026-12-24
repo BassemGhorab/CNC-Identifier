@@ -85,3 +85,11 @@ def test_l_shaped_part_leaves_room_for_the_holder(tmp_path):
     build.write_step(build.clean(angle), tmp_path / "angle.stp", "MM", "AP214IS")
     r = pipeline.run(tmp_path / "angle.stp", tmp_path / "out")
     assert not r["tools"]["refused"] and r["verify"]["passed"]
+
+
+@pytest.mark.parametrize("name, text", [("missing.stp", None), ("not_step.stp", "hello")])
+def test_a_bad_file_gives_a_sentence_not_a_traceback(tmp_path, capsys, name, text):
+    if text:
+        (tmp_path / name).write_text(text)
+    assert cli.main([str(tmp_path / name), "-o", str(tmp_path / "out")]) == 1
+    assert f"{name} could not be processed: " in capsys.readouterr().err

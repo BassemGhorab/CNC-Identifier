@@ -62,25 +62,35 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
     If the first orientation leaves material, the runner-up of the Geometry stage is tried too and the better result kept.
     G-code is written when the simulation passes. When it is safe (no gouge, no collision) but leaves material that no
     tool or stage could remove, the files are named _INCOMPLETE. Anything else gets no G-code unless `force` is set."""
-    from . import output
+    from . import geometry, output
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     ident = Path(stp).stem                                  # geometry.load names the part after its file
     for old in [*(f for kind in ("", "_INCOMPLETE", "_FAILED") for f in out.glob(f"{ident}{kind}_OP*.NC")),
                 out / f"{ident}.cnci", *(out / f"{k}.json" for k in c.schemas.FILES)]:
         old.unlink(missing_ok=True)                         # never leave G-code of an earlier run beside a failed one
-    result = attempt(stp, axis, material, tap)
-    second = result["part"]["orientation"].get("runner_up")
-    if axis is None and second and not result["verify"]["passed"]:
-        try:
-            other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap)
-        except (ValueError, NotImplementedError):
-            other = None                                    # the first orientation stands
-        if other and _rank(other) > _rank(result):
-            first = result["part"]["orientation"]["reason"]
-            other["part"]["orientation"]["reason"] = f"second choice, because the first left material ({first})"
-            other["part"]["orientation"]["confidence"] = 1 - result["part"]["orientation"]["confidence"]
+    result, trouble = None, None
+    try:
+        result = attempt(stp, axis, material, tap)
+    except (ValueError, NotImplementedError) as e:
+        if axis is not None:
+            raise
+        trouble = e
+    if axis is None and not (result and result["verify"]["passed"]):
+        first = (result["part"] if result else geometry.load(stp).data)["orientation"]
+        other, second = None, first.get("runner_up")
+        if second:
+            try:
+                other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap)
+            except (ValueError, NotImplementedError):
+                pass                                        # the first orientation stands
+        if other and (result is None or _rank(other) > _rank(result)):
+            why = "left material" if result else f"failed: {trouble}"
+            other["part"]["orientation"].update(reason=f"second choice, because the first {why} ({first['reason']})",
+                                                confidence=round(1 - first["confidence"], 3))
             result = other
+    if result is None:
+        raise trouble
     for name in c.schemas.FILES:
         c.save(out / f"{name}.json", c.check(name, result[name]))
     output.write_cnci(result["cnci"], out / f"{ident}.cnci")

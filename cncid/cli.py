@@ -65,7 +65,11 @@ def main(argv=None):
         i = argv.index("--axis")
         argv[i:i + 2] = [f"--axis={argv[i + 1]}"]
     a = p.parse_args(argv)
-    result = pipeline.run(a.stp, a.out or Path("out") / a.stp.stem, material=a.material, axis=a.axis, force=a.force, tap=a.tap)
+    try:
+        result = pipeline.run(a.stp, a.out or Path("out") / a.stp.stem, material=a.material, axis=a.axis, force=a.force, tap=a.tap)
+    except (ValueError, NotImplementedError, OSError) as e:
+        print(f"{a.stp.name} could not be processed: {e}", file=sys.stderr)
+        return 1
     text = report(result)
     ((a.out or Path("out") / a.stp.stem) / "report.txt").write_text(text + "\n", encoding="utf-8")
     print(text)
