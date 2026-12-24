@@ -32,16 +32,21 @@ class Speeds:
     def _rpm(self, vc, dia, top):
         return max(1, round(min(1000 * vc / (math.pi * dia), top)))
 
+    def _slow(self, table, ratio, row="speed"):
+        """Factor for a slender tool."""
+        return float(np.interp(ratio, self.shared[table]["ratio"], self.shared[table][row]))
+
     def _turn(self, job, t):
         d = self.data
         if t["kind"] in ("groove_od", "groove_id", "cutoff"):
-            (css, feed), depth = d["groove"], job.depth
+            (css, feed), depth = d["groove"], min(job.depth, 1.5 * t["width"])      # deeper ones in steps, to break the chip
         else:
             inside, finish = t["kind"] == "turn_id", job.type.endswith("finish")
             row = d["turn"]["bore_" * inside + ("finish" if finish else "rough")]
             css, feed = row[:2]
             left = job.op.get("info", {}).get("depth_of_cut", 0.4)
-            depth = left if finish else min(row[2], t["edge_len"] / 2)
+            stiff = min(2, max(1, t["shank_dia"] / 12)) if inside else 1    # a thick bar takes more; own choice
+            depth = left if finish else min(row[2] * stiff, t["edge_len"] / 2)
         return {"css": css, "max_rpm": self.turn_rpm, "feed": feed, "feed_unit": "mm/rev", "depth_of_cut": round(depth, 3)}
 
     def _hole(self, job, t):
@@ -50,12 +55,15 @@ class Speeds:
         if t["kind"] == "tap":
             rpm, f, more = self._rpm(self.data["tap"], dia, top), job.pitch, {}
         else:
-            row = self.data["ream" if t["kind"] == "reamer" else "drill"]
-            rpm, f, more = self._rpm(row["vc"], dia, top), float(np.interp(dia, self.shared["drill_dia"], row["f"])), {}
-            if t["kind"] == "drill":
+            insert = t["info"].get("indexable")
+            row = self.data["ream" if t["kind"] == "reamer" else "indexable_drill" if insert else "drill"]
+            slow = self._slow("slender_drill", t["flute_len"] / dia) if t["kind"] == "drill" else 1
+            rpm, more = self._rpm(row["vc"] * slow, dia, top), {}
+            f = float(np.interp(dia, [21, 30, 40] if insert else self.shared["drill_dia"], row["f"])) * slow
+            if t["kind"] == "drill" and not insert:                         # an indexable drill goes through in one push
                 f *= min(1, dia / self.shared["drill_dia"][0])
                 if job.depth > 1.5 * dia:
-                    more = {"peck": round(max(0.5, row["peck"] * dia), 1)}
+                    more = {"peck": round(max(0.5, row["peck"] * dia * slow), 1)}
         if turning:
             return {"rpm": rpm, "feed": round(f, 3), "feed_unit": "mm/rev", **more}
         return {"rpm": rpm, "feed": round(rpm * f, 2 if t["kind"] == "tap" else 1), "feed_unit": "mm/min", **more}
@@ -72,16 +80,27 @@ class Speeds:
             fz = float(np.interp(dia, self.shared["t_slot_dia"], m["fz"]))
             rpm = self._rpm(m["vc"], dia, self.mill_rpm)
             return {"rpm": rpm, "feed": round(rpm * fz * t["flutes"], 1), "feed_unit": "mm/min", "depth_of_cut": t["width"]}
-        m, long = d["end_mill"], self.shared["long"] if t["info"].get("long") else dict.fromkeys(("vc", "fz"), 1)
-        fz = float(np.interp(dia, self.shared["feed_dia"], m["fz"])) * min(1, dia / 3) * long["fz"] * (self.shared["finish_fz"] if finish else 1)
-        hss = t["kind"] == "chamfer_mill" and t["info"].get("plunge_only")  # countersinks are HSS
-        rpm = self._rpm(d["drill"]["vc"] / 2 if hss else m["vc"][finish] * long["vc"], dia, self.mill_rpm)
+        m, info, ratio = d["end_mill"], t["info"], t["info"].get("reach", dia) / dia
+        slow, less = (self._slow("slender", ratio, row) for row in ("speed", "cut"))
+        fz = float(np.interp(dia, self.shared["feed_dia"], m["fz"])) * min(1, dia / 3) * slow * (self.shared["finish_fz"] if finish else 1)
+        vc = m["vc"][finish] * slow * (self.shared["hss"] if info.get("hss") else 1)
+        if info.get("plunge_only"):                                         # countersinks are HSS too
+            vc = d["drill"]["vc"] / 2
+        rpm = self._rpm(vc, dia, self.mill_rpm)
         feed = rpm * fz * t["flutes"]
         out = {"rpm": rpm, "feed": round(feed, 1), "feed_unit": "mm/min", "plunge_feed": round(feed * self.shared["plunge"], 1)}
-        if t["kind"] == "chamfer_mill":
+        if job.type == "chamfer_mill":
             return {**out, "depth_of_cut": round(job.chamfer, 3)}
-        ap = t["flute_len"] if finish else min(long.get("ap", m["ap"]) * dia, t["flute_len"])
-        if t["kind"] == "ball_mill" and not finish:
-            ap = min(ap, 0.1 * dia)
-        ae = dia / 2 if finish else min(long["ae"] if "ae" in long else m["ae"], 1) * dia
+        step = job.op.get("info", {}).get("step")
+        if job.type == "surface_finish":
+            h = self.shared["scallop"]
+            return {**out, "stepover": step or math.floor(200 * math.sqrt(dia * h - h * h)) / 100}
+        if job.type == "waterline_finish":
+            return {**out, "depth_of_cut": step or self.shared["level"]}
+        if finish:
+            ap, ae = min(t["flute_len"], dia if job.sharp else 2 * dia if ratio > 3.5 else 1e9), dia / 2
+        else:
+            ap, ae = min(m["ap"] * less * dia, t["flute_len"]), m["ae"] * less * dia
+            if t["kind"] == "ball_mill":
+                ap = min(ap, 0.1 * dia)
         return {**out, "depth_of_cut": round(min(ap, job.depth), 3), "stepover": round(ae, 2)}

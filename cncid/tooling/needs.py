@@ -72,59 +72,87 @@ class Outline:
         """The largest radius that can touch every point of the walls without cutting into another one.
 
         A circle that touches at p (normal n) reaches q when its radius is |q-p|^2 / 2n.(q-p); GOUGE is forgiven."""
-        best = np.inf
+        best = []
         for i in range(0, len(self.points), 200):
             d = self.points[None] - self.points[i:i + 200, None]
             ahead = np.einsum("ijk,ik->ij", d, self.normals[i:i + 200]) - GOUGE
             size = np.sum(d ** 2, 2) - GOUGE ** 2
-            best = min(best, np.min(np.divide(size, 2 * ahead, out=np.full_like(size, np.inf), where=ahead > 0)))
-        return float(best)
+            best.append(np.min(np.divide(size, 2 * ahead, out=np.full_like(size, np.inf), where=ahead > 0), 1))
+        # no circle gets into a sharp corner: there, ask that at least half of the walls can be touched
+        return float(np.median(np.concatenate(best)) if self.corner == 0 else np.min(np.concatenate(best)))
 
 
-def outline(f, view):
-    """The Outline of a feature, or None if it has no contour or its contour also runs along open sides."""
-    contour = f.get("contour")
-    if not contour or contour["closed"] and (f.get("open") or f["type"] == "step" or f.get("closed") is False):
-        return None
-    return Outline(contour, view, f.get("dir"), f["type"] in ("outer_profile", "boss"))
+def outlines(f, view):
+    """The Outline of every copy of a feature; none if it has no contour or its contour also runs along open sides."""
+    found = f.get("info", {}).get("contours") or [f["contour"]] if f.get("contour") else []
+    is_open = f.get("open") or f["type"] in ("step", "t_slot") or f.get("closed") is False
+    return [Outline(k, view, f.get("dir"), f["type"] in ("outer_profile", "boss")) for k in found if not (k["closed"] and is_open)]
 
 
-def _distance(face, view, round_part):
-    """A function points -> distance to a face that stands up along the tool axis; None if the face says nothing certain."""
+def _points(face, step=3.0):
+    """Points spread over a face, in part coordinates; a flat face is taken as its box, so holes in it are filled."""
     box = np.array(face["box"], float)
-    corners = np.array([frames.point(view, [box[i][0], box[j][1], box[k][2]]) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
-    lo, hi = corners.min(0), corners.max(0)
-    axis = face.get("axis") if face["surface"] in ("cylinder", "cone") else face.get("normal")
-    along = abs(frames.vector(view, axis)[2]) if axis else 0
-    mid, half = (lo + hi)[:2] / 2, (hi - lo)[:2] / 2
-    if face["surface"] in ("cylinder", "cone"):
-        if along < 0.999:
-            return None
-        if round_part and math.hypot(*mid) < 1e-3 and abs(half[0] - half[1]) < 1e-2:            # all around the axis
-            sign = 1 if face.get("outward", True) else -1
-            return lambda p: np.maximum(0, sign * (np.hypot(*(p - mid).T) - half[0]))
-    elif face["surface"] != "plane" or along > 0.001 or min(half) > 0.01:
-        return None                                         # a level face ends at walls, which are looked at themselves
-    return lambda p: np.hypot(*np.maximum(0, np.abs(p - mid) - half).T)
+    grids = [np.linspace(lo, hi, 2 + int((hi - lo) / step)) if hi - lo > 1e-6 else np.array([lo]) for lo, hi in box.T]
+    if face["surface"] == "plane":
+        n = np.abs(face["normal"])
+        k = int(np.argmax(n))
+        grids[k] = np.array([0.0])
+        p = np.stack(np.meshgrid(*grids, indexing="ij"), -1).reshape(-1, 3)
+        p[:, k] = face["origin"][k] - (p - face["origin"]) @ np.where(np.arange(3) == k, 0, face["normal"]) / face["normal"][k]
+    elif face["surface"] == "cylinder" and "origin" in face:
+        axis = np.array(face["axis"], float)
+        u = np.cross(axis, np.eye(3)[np.argmin(np.abs(axis))])
+        u /= np.linalg.norm(u)
+        w = np.linspace(0, math.tau, 73)[:-1]
+        ring = face["radius"] * (np.cos(w)[:, None] * u + np.sin(w)[:, None] * np.cross(axis, u))
+        far = np.linalg.norm(box[1] - box[0])
+        middle = np.array(face["origin"]) + axis * ((box.mean(0) - face["origin"]) @ axis)
+        p = (middle + np.linspace(-far, far, 2 + int(2 * far / step))[:, None, None] * axis + ring).reshape(-1, 3)
+    else:
+        return np.empty((0, 3))                             # cones and rounds are the small transitions; free-form: not judged
+    return p[np.all((p >= box[0] - 0.5) & (p <= box[1] + 0.5), 1)]
 
 
 class Around:
-    """Faces that rise above the start of a cut and could be hit by the holder."""
+    """The rest of the finished part above the start of a cut, as points in the plane of the tool."""
 
     def __init__(self, part, view, op, own):
-        round_part = part["envelope"]["kind"] == "cylinder"
-        self.faces = []
+        view, found = np.asarray(view, float), [np.empty((0, 3))]
         for face in part["faces"]:
-            z = max(frames.point(view, [x, y, zz])[2] for x, y, zz in
-                    ((face["box"][i][0], face["box"][j][1], face["box"][k][2]) for i in (0, 1) for j in (0, 1) for k in (0, 1)))
-            if z > op["top"] + 0.01 and face["id"] not in own:
-                d = _distance(face, view, round_part)
-                if d:
-                    self.faces.append((z, d))
+            facing = face["surface"] == "plane" and view[2, :3] @ face["normal"] > 0.95
+            if face["id"] in own or facing:                 # a level face ends at walls, and those are looked at
+                continue
+            p = _points(face) @ view[:, :3].T + view[:, 3]
+            found.append(p[p[:, 2] > op["top"] + 0.01])
+        self.points, self.near = np.concatenate(found), {}
 
-    def height(self, points, radius):
+    def height(self, path, radius):
         """The highest material within `radius` of any of these tool positions, or None."""
-        return max((z for z, d in self.faces if np.min(d(points)) < radius), default=None)
+        if not len(self.points) or not len(path):
+            return None
+        path = path[::max(1, len(path) // 200)]
+        key = path.tobytes()
+        if key not in self.near:                            # many tools share the same path, a drill's for one
+            self.near[key] = np.concatenate([np.min(np.sum((q[:, None, :2] - path[None]) ** 2, 2), 1)
+                                             for q in np.array_split(self.points, len(self.points) // 2000 + 1)])
+        near = self.near[key]
+        z = self.points[near < (radius + 0.5) ** 2, 2]
+        return float(z.max()) if len(z) else None
+
+
+class Grip:
+    """The chuck or vice, which a tilted tool must stay above."""
+
+    def __init__(self, op, plan):
+        setup, turn = setup_of(op, plan), frames.plane_from_setup(op["plane"])[:, :3]
+        m = setup["setup_from_part"]
+        self.top = max(m[2][2] * z + m[2][3] for z in setup["holding"]["z"])
+        self.up, self.tilted = turn[:, 2], abs(op["plane"]["B"]) > 0.01
+
+    def gap(self, path, z, radius):
+        """Room between the gripped zone and a round body of this radius that starts at height z over the path."""
+        lowest = path @ self.up[:2] + z * self.up[2] - radius * math.sqrt(max(0.0, 1 - self.up[2] ** 2))
+        return float(lowest.min()) - self.top
 
 
 # ---- turning: the half-section as the tool meets it, feeding towards the chuck
@@ -149,6 +177,9 @@ class Profile:
         lo, hi = sorted(op.get("z_range", (-1e9, 1e9)))
         to_setup = lambda p: np.array([sign * p[0], m[2][2] * p[1] + m[2][3]])       # noqa: E731  height towards the tool, z
         self.slope, self.slope_z, self.fillet, self.sharp, self.radii = 0.0, None, None, [], []
+        end = min(m[2][2] * z + m[2][3] for z in op.get("z_range", (0,)))
+        self.way_in = min((p[0] for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
+                           if m[2][2] * p[1] + m[2][3] >= end - 1e-6), default=None)       # tightest place on the way into a bore
         before = None
         profile = features.get("turned_profile", {}).get("inner" if inner else "outer", [])
         for s in profile[::-1] if turned else profile:

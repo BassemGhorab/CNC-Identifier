@@ -8,7 +8,13 @@ drill_dia: [2.5, 4, 6.3, 10, 16, 25, 40]                # diameters of the drill
 t_slot_dia: [12.5, 16, 18, 21, 25, 32, 40, 50]
 plunge: 0.3                                             # of the feed of an end mill; own choice
 finish_fz: 0.8                                          # of the roughing feed; own choice
-long: {vc: 0.7, fz: 0.7, ap: 0.25, ae: 0.1}             # extra long end mills; own choice, [G] says ae 0.1 x D
+# Slender end mills are slowed down: factors over (working length / diameter). Own choice; [G] asks for ae 0.1 x D at 4 x D
+# with full ap, or a third of the speed and feed when slotting.
+slender: {ratio: [3.5, 5, 6, 10, 15], speed: [1, 0.9, 0.8, 0.6, 0.45], cut: [1, 0.7, 0.5, 0.2, 0.1]}
+slender_drill: {ratio: [10, 14], speed: [1, 0.8]}       # flute length / diameter; own choice
+scallop: 0.015                                          # mm, ridge between two passes of a ball mill
+level: 0.05                                             # mm, level step of waterline_finish
+hss: 0.3                                                # speed of an HSS end mill as a share of carbide; handbook ratio
 
 aliases: {aluminum: aluminium, alu: aluminium, stainless steel: stainless, stainless_steel: stainless, carbon steel: steel}
 
@@ -21,6 +27,7 @@ materials:
     end_mill: {vc: [200, 250], fz: [0.017, 0.033, 0.044, 0.060, 0.07, 0.10, 0.12], ap: 0.5, ae: 0.4}   # [G] 230 / 345
     face_mill: {vc: 260, fz: 0.12, ap: 2.0}             # typical handbook range 250-1000; 260 is the shop's D50 at S1655
     drill: {vc: 70, f: [0.08, 0.125, 0.16, 0.25, 0.315, 0.5, 0.63], peck: 1.0}    # [W] 70 / G, one feed column lower
+    indexable_drill: {vc: 300, f: [0.15, 0.17, 0.2]}        # [TD] 200-400; feeds for D21, D30, D40
     ream: {vc: 20, f: [0.08, 0.125, 0.16, 0.25, 0.315, 0.5, 0.63]}                # [W] 18-22 / F
     tap: 20                                             # typical handbook range 15-30
     t_slot: {vc: 38, fz: [0.01, 0.017, 0.018, 0.022, 0.036, 0.047, 0.055, 0.065]} # [Z] cast aluminium
@@ -32,6 +39,7 @@ materials:
     end_mill: {vc: [120, 140], fz: [0.012, 0.024, 0.032, 0.042, 0.05, 0.07, 0.08], ap: 0.5, ae: 0.35}  # [G]
     face_mill: {vc: 200, fz: 0.12, ap: 2.0}             # typical handbook range 150-250
     drill: {vc: 30, f: [0.063, 0.1, 0.125, 0.2, 0.25, 0.4, 0.5], peck: 0.75}      # [W] 26-35 / E
+    indexable_drill: {vc: 150, f: [0.08, 0.09, 0.11]}       # [TD] 80-250; feeds for D21, D30, D40
     ream: {vc: 10, f: [0.063, 0.1, 0.125, 0.2, 0.25, 0.4, 0.5]}                   # [W] 8-10 / E
     tap: 12                                             # typical handbook range 8-15
     t_slot: {vc: 24, fz: [0.008, 0.013, 0.014, 0.017, 0.028, 0.036, 0.042, 0.05]} # [Z] up to 850 N/mm2
@@ -43,6 +51,7 @@ materials:
     end_mill: {vc: [80, 100], fz: [0.008, 0.017, 0.022, 0.030, 0.04, 0.05, 0.06], ap: 0.4, ae: 0.3}    # [G]
     face_mill: {vc: 140, fz: 0.1, ap: 1.5}              # typical handbook range 100-180
     drill: {vc: 12, f: [0.04, 0.063, 0.08, 0.125, 0.16, 0.25, 0.315], peck: 0.5}  # [W] 12-16 / C
+    indexable_drill: {vc: 130, f: [0.07, 0.08, 0.08]}       # [TD] 100-200; feeds for D21, D30, D40
     ream: {vc: 5, f: [0.04, 0.063, 0.08, 0.125, 0.16, 0.25, 0.315]}               # [W] 4-6 / C
     tap: 6                                              # typical handbook range 4-8
     t_slot: {vc: 12, fz: [0.006, 0.01, 0.011, 0.013, 0.021, 0.027, 0.031, 0.037]} # own estimate below [Z] steel

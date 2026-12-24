@@ -120,7 +120,7 @@ extra setup for them. A direction that needs more than B90 in one setup is withi
 
 **Order on turned parts.** Face, rough outside, drill, bore, finish outside, grooves, then milling and drilling with the
 live tool, all in the setup where the zone is free. On-axis holes are drilled with the rotating tool (`mode: "mill"`,
-`drill`, at X0 Y0). Bores: drill the largest suitable size, then `id_rough`, `id_finish`; a bore too small for a boring bar
+`drill`, at X0 Y0). The drill op of a `bore`, which has no `at`, carries `info.at` in the PART frame. Bores: drill the largest suitable size, then `id_rough`, `id_finish`; a bore too small for a boring bar
 is drilled to size and only its chamfers are bored.
 
 **Area milling.** `area_rough` and `area_finish` clear, from `top` to `bottom` in the op's plane, all stock that is not

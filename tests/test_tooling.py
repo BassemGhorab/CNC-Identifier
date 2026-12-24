@@ -179,20 +179,31 @@ def test_small_face_gets_the_small_face_mill():
 # ---- hard limits of milling
 
 @pytest.mark.parametrize("contour", [True, False])
-def test_sharp_pocket_is_refused(contour):
+def test_sharp_pocket_gets_a_small_cutter_and_says_what_stays(contour):
     part, features, plan = pocket(30, 30, 0, 12)
     if not contour:
         del features["features"][0]["contour"]
-    result = select(part, features, plan)
-    assert not result["assignments"] and len(result["refused"]) == 2
-    for r in result["refused"]:
-        assert "sharp" in r["reason"] and r["closest"].startswith("EM_D")
+    got = by_op(select(part, features, plan))
+    (rough, a), (finish, b) = got[1], got[2]
+    assert rough["dia"] > finish["dia"] and 3 <= finish["dia"] <= 5 and finish["info"]["reach"] >= 12
+    assert b["info"]["leaves_corner_r"] == finish["dia"] / 2 and "drawn sharp" in b["reason"]
+    assert "leaves_corner_r" not in a.get("info", {})
+
+
+def test_a_deeper_sharp_pocket_gets_a_stiffer_cutter():
+    small, big = (by_op(select(*pocket(60, 60, 0, d)))[2][0]["dia"] for d in (6, 36))
+    assert small < big <= 12
 
 
 def test_sharp_corner_hidden_behind_a_wrong_corner_r():
     part, features, plan = pocket(30, 30, 0, 5)
     features["features"][0]["corner_r"] = 5
-    assert len(select(part, features, plan)["refused"]) == 2
+    assert "leaves_corner_r" in by_op(select(part, features, plan))[2][1]["info"]
+
+
+def test_sharp_pocket_too_deep_for_any_cutter_is_refused():
+    refused = select(*pocket(8, 8, 0, 60))["refused"]
+    assert len(refused) == 2 and refused[0]["closest"]
 
 
 @pytest.mark.parametrize("r, biggest", [(6, 10), (4, 6), (2.5, 4), (1.6, 3)])
@@ -266,12 +277,23 @@ def test_holder_beside_a_shoulder_needs_a_long_drill():
     """A hole 33 mm from the axis, at the foot of an 80 mm long shaft of 20 mm radius: the holder has 13 mm of room."""
     hole = {"type": "hole", "dia": 9, "depth": 12, "through": True, "at": [[33, 0, -80]]}
     drill = {"type": "drill", "dia": 9, "top": -80, "bottom": -92.5}
-    shaft = {"id": "f2", "surface": "cylinder", "area": 1, "box": [[-20, -20, -80], [20, 20, 0]], "axis": [0, 0, 1], "radius": 20, "outward": True}
+    shaft = {"id": "f2", "surface": "cylinder", "area": 1, "box": [[-20, -20, -80], [20, 20, 0]], "origin": [0, 0, 0], "axis": [0, 0, 1], "radius": 20, "outward": True}
     part, features, plan = milled(hole, drill, faces=[shaft])
     part["envelope"] = {"kind": "cylinder", "min": [-45, -45, -92], "max": [45, 45, 0], "radius": 45}
     assert select(part, features, plan)["tools"][0]["stickout"] > 92.5
     features["features"][0]["at"] = [[43, 0, -80]]
     assert select(part, features, plan)["tools"][0]["stickout"] < 60
+
+
+def test_side_hole_keeps_the_holder_out_of_the_vice():
+    """A radial hole: at B90 the holder lies along the vice, so its radius counts."""
+    hole = {"type": "hole", "dia": 11, "depth": 20, "at": [[30, 0, -10]], "dir": [-1, 0, 0]}
+    part, features, plan = milled(hole, {"type": "drill", "dia": 11, "plane": {"B": 90, "C": 0}, "top": 30, "bottom": 10})
+    setup = plan["setups"][0]["holding"]
+    setup["z"] = [-10 - 25, -60]                                            # the holder's radius is 17 mm
+    assert not select(part, features, plan)["refused"]
+    setup["z"] = [-10 - 15, -60]
+    assert "vice" in select(part, features, plan)["refused"][0]["reason"]
 
 
 def test_drill_reamer_and_tap():

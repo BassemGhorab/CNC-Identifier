@@ -39,7 +39,9 @@ def _rows(family, sizes):
 def _length(t, shank):
     """Fill in how far the tool sticks out of the holder, how deep it can work (`reach`) and the holder's diameter."""
     kind, l1 = t["kind"], t.pop("l1", None)
-    if kind == "drill":
+    if t.get("indexable"):
+        pass                                                                # everything is in its row
+    elif kind == "drill":
         t.update(stickout=t["flute_len"], reach=round(t["flute_len"] - 1.5 * t["dia"], 2))      # room for the chips
     elif kind in ("turn_id", "groove_id", "thread_id"):
         t.setdefault("reach", t["shank"] * (6 if t.get("bar") == "E" else 4))
@@ -47,7 +49,7 @@ def _length(t, shank):
     elif l1:
         held = 40 if kind in ("reamer", "tap") else shank.get(t.get("shank_dia"), 40)
         t["stickout"] = l1 - held
-        t.setdefault("reach", t["stickout"])
+        t.setdefault("reach", t["flute_len"] if kind.endswith("mill") and "flute_len" in t else t["stickout"])
         t["reach"] = min(t["reach"], t["stickout"])
     if kind == "face_mill":
         t["reach"] = t["stickout"]

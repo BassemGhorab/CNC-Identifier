@@ -10,7 +10,8 @@ __all__ = ["select"]
 
 # what must have been cut before: such an operation is refused with the one it relies on
 NEEDS = {"od_finish": ["od_rough"], "id_rough": ["drill"], "id_finish": ["drill", "id_rough"], "contour_finish": ["contour_rough"],
-         "pocket_finish": ["pocket_rough"], "ream": ["drill"], "tap": ["drill"], "id_groove": ["id_rough", "drill"], "id_thread": ["id_rough", "drill"]}
+         "pocket_finish": ["pocket_rough"], "area_finish": ["area_rough"], "surface_finish": ["area_rough"], "waterline_finish": ["area_rough"],
+         "t_slot_mill": ["slot_mill", "area_rough"], "ream": ["drill"], "tap": ["drill"], "id_groove": ["id_rough", "drill"], "id_thread": ["id_rough", "drill"]}
 CLOSE = 0.5                 # a tool this close to the best score may be used if that saves a tool
 
 
@@ -92,7 +93,7 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
         elif cid != max(scores[op["id"]], key=scores[op["id"]].get):
             reason += "; not the stiffest that fits, but it also serves another operation"
         assignments.append({"op": op["id"], "t": numbers[cid], **speed.cut(job, entry), "reason": reason,
-                            **({"info": {"notes": job.notes(entry)}} if job.notes(entry) else {})})
+                            **({"info": job.info(entry)} if job.info(entry) else {})})
     out = {"contract": "tools/1", "part": plan["part"], "material": material, "tools": tools, "assignments": assignments,
            "refused": refused, "info": {"max_rpm": {"turn": speed.turn_rpm, "mill": speed.mill_rpm}}}
     c.check("tools", out)
