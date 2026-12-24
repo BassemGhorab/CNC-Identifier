@@ -223,7 +223,8 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
         elif out:
             hole["parent"] = out[-1]
         out.append(hole)
-    if small < len(chain) - 1:                           # wider again behind: those are cut from the other side
+    beyond = rim(chain[-1], True)[0].kind
+    if small < len(chain) - 1 and beyond == "open":                           # wider again behind: those are cut from the other side
         out += _measure(chain[:small:-1], -d, on_axis, True)
     return out
 
@@ -297,7 +298,7 @@ def find(faces, about_z, is_air, clear, partial=()):
     partial: ids of cylinders that no other rule wants. More than half round, or with a drill's tip, they are holes that a slit or slot has cut open."""
     tipped = lambda f: any(g.kind == "cone" and not g.outward and axis_gap(g, f.origin, f.axis) < TOL for _, g in f.meets("concave"))
     # only walls that go all the way round: a rounded pocket corner is part of a cylinder too
-    bores = [Bore([f], f.origin, f.axis, f.radius) for f in faces if f.kind == "cylinder" and not f.outward and (f.sweep > math.pi + 0.1 or tipped(f) if partial else f.full) and (not partial or f.id in partial)]
+    bores = [Bore([f], f.origin, f.axis, f.radius) for f in faces if f.kind == "cylinder" and not f.outward and (not f.full and (f.sweep > math.pi + 0.1 or tipped(f)) if partial else f.full) and (not partial or f.id in partial)]
     for b in bores:
         b.ends, b.interrupted = _rims(b), not b.faces[0].full
     bores = [b for b in bores if len(b.ends) == 2]

@@ -37,7 +37,7 @@ class Milled:
         self.notes = []                                  # said to the user about faces that stay unrecognised
         self.made, self.standing = [], set()             # standing: faces of bosses
         self.closed_off = set()                          # faces known to need a tool of another kind
-        self.breaks, self.behind = {}, {}                # chamfer or rounding -> True; face -> [face across a broken edge]
+        self.breaks, self.behind = {}, {}                # chamfer or rounding -> normal of the plane it was cut from; face -> [face across a broken edge]
 
     def run(self):
         self.broken_edges()
@@ -95,7 +95,7 @@ class Milled:
     def height(self, f, n):
         """Highest point of a face along n, up to the sharp edge that a chamfer or rounding has taken away."""
         crown = f.origin @ n + f.radius if f.kind == "cylinder" and f.outward and square(f.axis, n) and f.middle @ n > math.cos(f.sweep / 2) - 1e-9 else -math.inf
-        return max([f.span(n)[1], crown] + [g.span(n)[1] for _, g in f.meets() if g in self.breaks])
+        return max([f.span(n)[1], crown] + [g.span(n)[1] for _, g in f.meets() if g in self.breaks and self.breaks[g] @ n > 1 - 1e-6])
 
     def depth_range(self, f, n):
         return -self.height(f, -n), self.height(f, n)
@@ -140,7 +140,7 @@ class Milled:
         wall = lambda f, g: any(footprint(g, axes(-found[h][0].normal)) for _, h in f.meets() if h in found)
         corners = [f for f in self.left if f not in found and f not in caps and f.kind in ("plane", "sphere") and sum(g in found for _, g in f.meets()) > 1
                    and all(e.bend != "concave" and (g in found or wall(f, g)) for e, g in f.meets()) and np.ptp(f.points, axis=0).max() < 2 * SMALL]
-        self.breaks = {f: True for f in [*found, *corners]}
+        self.breaks = {f: found[f][0].normal if f in found else next(found[g][0].normal for _, g in f.meets() if g in found) for f in [*found, *corners]}
         for cap, wall, _, _ in found.values():
             self.behind.setdefault(cap, []).append(wall)
             self.behind.setdefault(wall, []).append(cap)
@@ -166,7 +166,7 @@ class Milled:
                 run = ordered(run) if closed else run if air_left(run[0], m) else [x.reverse() for x in run[::-1]]
                 runs.append((closed, run))
             if not runs:
-                self.breaks = {f: True for f in self.breaks if f not in patch}
+                self.breaks = {f: k for f, k in self.breaks.items() if f not in patch}
                 continue
             closed, run = max(runs, key=lambda r: length(r[1]))
             centre, _, _ = extent(run)
@@ -446,7 +446,11 @@ class Milled:
             self.outline(loop, walls, ends[1], ends[1] - ends[0], **({} if whole else {"info": {"levels": clean([top, low])}}))
             return
         sides = {}
-        angle = lambda n: round(math.atan2(n[1], n[0]) % (2 * math.pi), 5) % 6.28318
+
+        def angle(n):                                    # a hair below a full turn is no turn: noise must not make two sides of one
+            a = round(math.atan2(n[1], n[0]) % (2 * math.pi), 4)
+            return 0.0 if a > 2 * math.pi - 2e-4 else a
+
         for f in upright:
             if f.kind == "plane" and self.reach(f.normal) < f.level() + TOL:
                 sides.setdefault((angle(f.normal), 0), []).append(f)
@@ -467,11 +471,17 @@ class Milled:
             elif b[0].kind == "cylinder":
                 corners.append(footprint(b[0], m)[0].a)
             else:
-                corners.append(np.linalg.solve(np.array([a[0].normal[:2], b[0].normal[:2]]), [a[0].level(), b[0].level()]))
+                pair = np.array([a[0].normal[:2], b[0].normal[:2]])
+                corners.append(np.linalg.solve(pair, [a[0].level(), b[0].level()]) if abs(np.linalg.det(pair)) > 1e-6 else np.full(2, math.inf))
         loop = []
         for i, o in enumerate(order):
             arc = footprint(o[0], m)[0] if o[0].kind == "cylinder" else None
             loop.append(arc or Foot(corners[i - 1], corners[i], wall=o[0]))
+        ends = np.array([p for f in loop for p in (f.a, f.b)])
+        if (ends < self.lo[:2] - 1e-3).any() or (ends > self.hi[:2] + 1e-3).any():
+            # neighbours that do not meet inside the part: a slanting or round side lies between them. The envelope closes it
+            p = [np.array([self.lo[0] if x < 0 else self.hi[0], self.lo[1] if y < 0 else self.hi[1]]) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+            loop = [Foot(p[i], p[(i + 1) % 4]) for i in range(4)]
         top, low = max(zs[f][1] for f in walls), min(zs[f][0] for f in walls)
         self.outline(ordered(loop), walls, top, top - low)
 
@@ -883,6 +893,10 @@ class Milled:
         hidden = []
         for f in self.planes(lambda f: True):
             if f.id not in self.closed_off and not self.plane(f):
+                way = self.directions(f)
+                if len(way) == 1 and abs(f.normal @ way[0]) > 0.02:
+                    self.surface([f], way)               # it leans, and what stands before it leaves only a slanting view
+                    continue
                 hidden.append(f)
         todo = [f for f in self.left if f.kind != "plane"]
         ways = {f: self.directions(f) for f in todo}

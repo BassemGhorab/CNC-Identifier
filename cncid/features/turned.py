@@ -321,14 +321,14 @@ def _at(s, rim, h):
     return clean(s.p[1] + (s.q[1] - s.p[1]) * (rim - a) / (b - a))
 
 
-def _dips(chain, h, base=0):
+def _dips(chain, h, base=0, nested=False):
     """[(first wall, last wall, rim height)] of the recesses: the places where water would stand in the profile. No tool
     can turn them in one pass along the part. A recess comes before those in its own floor."""
     pts = [h(chain[0].p)] + [h(s.q) for s in chain]
     left = np.maximum.accumulate(pts)
     right = np.maximum.accumulate(pts[::-1])[::-1]
     fill = np.minimum(left, right)
-    out = [(base + i, base + i, float(pts[i])) for i, s in enumerate(chain) if same(pts[i], pts[i + 1]) and _lowest(s, h) < pts[i] - TOL]
+    out = []
     i = 1
     while i < len(pts):
         if fill[i] - pts[i] <= TOL:
@@ -340,8 +340,12 @@ def _dips(chain, h, base=0):
         out.append((base + i - 1, base + j, float(fill[i])))
         floor = [k for k in range(i, j) if chain[k].kind == "cylinder"]
         if len(floor) > 2:                               # from the first level of its floor to the last
-            out += _dips(chain[floor[0]:floor[-1] + 1], h, base + floor[0])
+            out += _dips(chain[floor[0]:floor[-1] + 1], h, base + floor[0], True)
         i = j + 1
+    if not nested:                                       # a groove that is one arc; where it is all the floor of a recess it is no groove of its own
+        level = lambda k, i: 0 <= k < len(chain) and chain[k].kind == "cylinder" and same(h(chain[k].p), pts[i])
+        out += [(i, i, float(pts[i])) for i, s in enumerate(chain) if same(pts[i], pts[i + 1]) and _lowest(s, h) < pts[i] - TOL
+                and (level(i - 1, i) or level(i + 1, i) or not any(a < i < b for a, b, _ in out))]
     return out
 
 
@@ -397,7 +401,7 @@ def _classify(chain, od):
                 add([s], type="face", side=side, z=[s.p[1], s.q[1]])
 
     for a, b, rim in _dips(chain, h):
-        parent = next((c.feature for c in chain[a + 1:b] if c.feature), None)
+        parent = next((c.feature for c in (chain[a:b + 1] if a == b else chain[a + 1:b]) if c.feature), None)
         inside = [c for c in chain[a:b + 1] if c.feature is parent]
         for way in (1, -1):                              # a small chamfer or rounding at the rim is an edge, not a wall
             edge, wall = (chain[a], chain[a + 1]) if way > 0 else (chain[b], chain[b - 1])
@@ -500,7 +504,7 @@ def _classify(chain, od):
         if "rim" in f:
             f["dia"] = clean(2 * abs(min(_lowest(s, h) for s in chain if s.feature is f)))
             rim = f.pop("rim")
-            f["parent"] = rim if isinstance(rim, dict) else next((g for g in made if g["type"] in ("od_step", "bore") and same(g["dia"], 2 * rim)
+            f["parent"] = (rim if any(rim is g for g in made) else None) if isinstance(rim, dict) else next((g for g in made if g["type"] in ("od_step", "bore") and same(g["dia"], 2 * rim)
                                 and g["z"][0] >= f["z"][0] - TOL and g["z"][1] <= f["z"][1] + TOL), None)
             if f["parent"] is None:
                 del f["parent"]

@@ -21,7 +21,7 @@ from OCP.BRepBndLib import BRepBndLib  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Curve  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Transform  # noqa: E402
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet  # noqa: E402
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere  # noqa: E402
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus  # noqa: E402
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf  # noqa: E402
 from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideAngle, ShapeUpgrade_ShapeDivideClosed  # noqa: E402
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE  # noqa: E402
@@ -451,6 +451,45 @@ def test_keyway_that_breaks_into_a_bore():
     r, (p, _) = only(block(cad.box(-30, 30, -10, 10, -8, 1, r=4), cad.drill(24, (0, -31, -14), (0, 1, 0), 62)))
     p = next(x for x in r["features"] if x["type"] == "pocket")
     assert (p["closed"], p["size"], p["depth"], p["info"]) == (True, [60, 20], 8, {"open_floor": True})
+
+
+@pytest.mark.parametrize("noise", [0, 2e-14, -2e-14, 1e-6])
+def test_outline_stays_in_the_envelope_when_the_sides_are_round(noise):
+    """Two bars lying one on the other: only the ends are upright, and numerical noise must not make four sides of them."""
+    bars = cad.fuse(cad.drill(40, (-22, 0, -30), (1, 0, 0), 44.5), cad.drill(36, (-22, 0, -18), (1, 0, 0), 44.5))
+    r, _ = look(moved(bars, [[1, noise, 0, 1e3 * noise], [-noise, 1, 0, 0], [0, 0, 1, 0]]))
+    out = next(x for x in r["features"] if x["type"] == "outer_profile" and x["dir"] == [0, 0, -1])
+    assert close(out["size"], [45, 40], 0.001) and close(out["at"], [[0, 0, 0]], 0.001) and out["contour"]["closed"] and "warnings" not in r
+
+
+def test_recess_whose_floor_is_one_long_arc():
+    """The arc is the floor of the recess, not a second groove in it. Between cylinders of its own size it is one."""
+    waist = lambda z, half, at: cad.cut(BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), at + math.sqrt(45 ** 2 - half ** 2), 45).Shape(),
+                                        cad.box(-120, 120, -120, 120, z + half, 99), cad.box(-120, 120, -120, 120, -99, z - half))
+    body = cad.turned([(0, 0), (18, 0), (18, -20), (14, -20), (14, -54), (22, -54), (22, -70), (0, -70)])
+    r, f = only(cad.cut(body, waist(-37, 17, 14)), True)
+    (g,) = [x for x in f if x["type"] == "od_groove"]
+    assert g["z"] == [-20, -54] and close(g["dia"], 2 * (14 - 45 + math.sqrt(45 ** 2 - 17 ** 2)))
+    r, f = only(cad.cut(body, waist(-37, 8, 14)), True)
+    wide, arc = [x for x in f if x["type"] == "od_groove"]
+    assert (wide["dia"], wide["width"], arc["width"], arc["parent"]) == (28, 34, 16, wide["id"])
+
+
+def test_v_groove_beside_chamfers_is_measured_at_the_groove():
+    """The chamfers run the length of the part; how far they reach says nothing about the height of the groove's walls."""
+    vee = cad.prism([(-8, 0), (0, -8), (8, 0)], (0, 31, 0), (1, 0, 0), (0, -1, 0), 62)
+    body = edges(block(), 3, lambda x, y, z: z > -1e-6 and abs(x) > 49.9, BRepFilletAPI_MakeChamfer)
+    long = edges(body, 3, lambda x, y, z: z > -1e-6 and y < -29.9, BRepFilletAPI_MakeChamfer)
+    r, _ = look(cad.cut(long, vee))
+    v = next(x for x in r["features"] if x["type"] == "step")
+    assert close(v["depth"], 8 * math.sqrt(2)) and close(v["at"], [[4, 0, 4]]) or close(v["at"], [[-4, 0, 4]])
+
+
+def test_chamber_behind_a_hole_is_not_drilled_from_nowhere():
+    """A wider space at the end of a hole that nothing opens to the outside: no straight tool gets there."""
+    chamber = cad.cut(cad.box(-20, 20, -20, 20, -40, 0), cad.drill(8, (0, 0, 0), DOWN, 20), cad.drill(14, (0, 0, -20), DOWN, 0.5), cad.turned([(0, -20), (7, -20), (7, -27), (0, -27)]))
+    r, f = look(chamber)
+    assert [x["dia"] for x in f if x["type"] == "hole"] == [8] and r["unrecognised"] and "undercut" in r["warnings"][-1]
 
 
 def test_drilled_hole_laid_open_by_a_slot():
