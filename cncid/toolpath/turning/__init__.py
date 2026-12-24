@@ -1,1 +1,62 @@
 """Turning stage. Entry point: make(op, assignment, tool, job) -> move records"""
+import json
+import math
+from functools import lru_cache
+
+import shapely
+from shapely import affinity
+
+from .cutting import Cut, raw_stock, z_map
+
+WORK = {"face_turn": Cut.face_turn, "od_rough": Cut.rough, "id_rough": Cut.rough, "od_finish": Cut.finish,
+        "id_finish": Cut.finish, "od_groove": Cut.groove, "id_groove": Cut.groove}
+
+
+def make(op, assignment, tool, job):
+    """The moves of one operation, in the setup frame; raises NotImplementedError or ValueError with the reason."""
+    if op["type"] not in WORK:
+        raise NotImplementedError(f"operation {op['id']}: turning does not make {op['type']} yet")
+    known = json.dumps({k: job[k] for k in ("features", "plan", "tools")}, sort_keys=True)
+    order = [o["id"] for o in job["plan"]["operations"]]
+    return _run(op, assignment, tool, job, _stock_before(known, order.index(op["id"]))).moves
+
+
+def _run(op, assignment, tool, job, stock):
+    work = Cut(op, assignment, tool, job, stock)
+    WORK[op["type"]](work)
+    work.go(work.home)
+    return work
+
+
+@lru_cache(maxsize=64)
+def _stock_before(known, index):
+    """Half-section (radius, z in the part) of what is left before the operation with this index.
+
+    Whatever is not known to be removed counts as still there, which is the safe side for the rapids."""
+    job = json.loads(known)
+    if index == 0:
+        return raw_stock(job["plan"]["stock"])
+    op, stock = job["plan"]["operations"][index - 1], _stock_before(known, index - 1)
+    a = next((a for a in job["tools"]["assignments"] if a["op"] == op["id"]), None)
+    if a is None:
+        return stock
+    tool = next(t for t in job["tools"]["tools"] if t["t"] == a["t"])
+    if op["type"] in WORK:
+        try:
+            work = _run(op, a, tool, job, stock)
+        except ValueError:                                  # reported when that operation itself is made
+            return stock
+        return affinity.affine_transform(work.stock, [work.sign, 0, 0, work.k, 0, -work.z0 * work.k])
+    if op["type"] in ("drill", "ream", "bore_mill") and op["plane"]["B"] == 0 and "bottom" in op and _on_axis(op, job):
+        k, z0 = z_map(next(s for s in job["plan"]["setups"] if s["id"] == op["setup"]))
+        r = op.get("dia", tool.get("dia", 0)) / 2
+        tip = r / math.tan(math.radians(tool["point_angle"] / 2)) if "point_angle" in tool else 0
+        ends = [k * (z - z0) for z in (op["bottom"] + tip, 1e4)]
+        return stock.difference(shapely.box(0, min(ends), r, max(ends)))
+    return stock
+
+
+def _on_axis(op, job):
+    features = [f for f in job["features"]["features"] if f["id"] in op["features"]]
+    return all(f.get("on_axis") or f["type"] == "bore" or all(math.hypot(*p[:2]) < 1e-6 for p in f.get("at", [[1, 0]]))
+               for f in features)
