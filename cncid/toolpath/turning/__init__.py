@@ -6,7 +6,7 @@ from functools import lru_cache
 import shapely
 from shapely import affinity
 
-from .cutting import Cut, raw_stock, z_map
+from .cutting import Cut, gouge, raw_stock, z_map
 
 WORK = {"face_turn": Cut.face_turn, "od_rough": Cut.rough, "id_rough": Cut.rough, "od_finish": Cut.finish,
         "id_finish": Cut.finish, "od_groove": Cut.groove, "id_groove": Cut.groove}
@@ -31,8 +31,13 @@ def make(op, assignment, tool, job):
 
 def _run(op, assignment, tool, job, stock):
     work = Cut(op, assignment, tool, job, stock)
+    before = work.stock
     WORK[op["type"]](work)
     work.go(work.home)
+    if job["features"].get("turned_profile", {}).get("inner" if work.inside else "outer"):
+        at = gouge(before, work.stock, work.profile())
+        if at:
+            raise ValueError(f"operation {op['id']}: the path would cut into the finished part at x {abs(at.x):.2f} z {at.y:.2f}")
     if work.left:
         raise Incomplete(f"operation {op['id']}: {'; '.join(work.left)}", work)
     return work

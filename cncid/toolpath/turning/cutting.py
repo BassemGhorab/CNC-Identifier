@@ -7,8 +7,8 @@ import math
 import shapely
 from shapely import affinity
 
-from .geometry import (Seg, above, at, below, cut, envelope, heading, height, length, material, meet, merge, offset, points, reachable,
-                       shift, split_valleys, straight_after_peak, sweep, where)
+from .geometry import (Seg, above, at, below, chords, cut, envelope, heading, height, length, material, meet, merge, offset,
+                       points, reachable, shift, split_valleys, straight_after_peak, where)
 
 SAFE = 3.0              # home position beyond the raw stock, in x and z
 FRONT = 1.5             # approach in front of the current stock
@@ -34,9 +34,10 @@ class Cut:
         hold = max(self.z(z) for z in setup["holding"]["z"])
         self.floor = max(hold, min(hold + 1, math.inf if self.end is None else self.end))
         self.back_off = 0.4 if self.inside else 1.0
-        self.body, self.behind, self.bar = self._shapes()
+        self.body, self.behind, self.bars = self._shapes()
         self.hole = 0
         if self.inside:
+            self._milled_above()
             self._find_hole()
         self.moves, self.pos, self.left = [], None, []      # left: what the operation should cut and cannot
         self.go(self.home)
@@ -45,13 +46,10 @@ class Cut:
         return self.k * part_z + self.z0
 
     def _shapes(self):
-        """Around the programmed point (0, 0): the insert, what else stands behind it, and a boring bar or None."""
+        """Around the programmed point (0, 0): the insert, what else stands behind it, and the parts of a boring bar."""
         n, centre, tool = self.nose, self.nose * OUT, self.tool
-        least, shank = tool.get("min_bore", 0), tool.get("shank_dia", 0)
-        near = max(1.0, (least - shank) / 2)
         if tool["kind"].startswith("groove"):
             w, far = tool["width"], tool.get("max_depth") or 2 * tool["width"]
-            near = max(near, tool.get("max_depth", 0))
             pts = [centre, centre + 1j * (w - 2 * n), far + 1j * (w - n), far + 1j * n]
             behind = shapely.box(far, -0.05, far + 20, w + 0.05)
         else:
@@ -60,10 +58,27 @@ class Cut:
             e1, e2 = (edge * complex(math.sin(w), -math.cos(w)) for w in (lead, back))
             pts = [centre, centre + e1, centre + e1 + e2, centre + e2]
             behind = _hull([centre, centre + 2.5 * e1, centre + 2.5 * e2]).buffer(n)
-        bar = None
-        if self.inside and least:                           # it stands in the middle when the tip is at least / 2
-            bar = shapely.box(near, 1, max(near + 0.1, min(least - 0.5, (least + shank) / 2)), tool.get("info", {}).get("reach", 40))
-        return _hull(pts).buffer(n), behind, bar
+        bars = []
+        if self.inside and "min_bore" in tool:              # the middle of the bar is min_bore / 2 away from the tip
+            off, r, reach = tool["min_bore"] / 2, tool.get("shank_dia", 0) / 2, tool.get("info", {}).get("reach", 40)
+            stick = tool.get("stickout", reach)
+            head = tool["kind"] != "turn_id" or r >= off    # a head that fits into min_bore, on a thicker shank
+            near, far = (tool.get("max_depth", 1), 2 * off - 0.1) if head else (max(off - r, 0.1), off + r)
+            bars = [shapely.box(near, 1, far, min(reach, stick) if head else stick), shapely.box(off - r - 8, stick, off + r + 8, stick + 40)]
+            if head and stick > reach:
+                bars.append(shapely.box(off - r, reach, off + r, stick))
+        return _hull(pts).buffer(n), behind, bars
+
+    def _milled_above(self):
+        """A bore that begins below the end face opens into something that was milled before, as deep as its mouth.
+
+        What stands farther out than 3 mm from the mouth is not known, and counts as still there."""
+        mouth = self.profile()[0].b
+        plan, own = self.job["plan"]["operations"], self.op
+        before = [o for o in plan[:next((i for i, o in enumerate(plan) if o["id"] == own["id"]), 0)] if o["setup"] == own["setup"]]
+        if mouth.imag < -0.01 and any(o["mode"] == "mill" and o["plane"]["B"] == 0 and o.get("bottom", 0) < mouth.imag + 0.01
+                                      and o["type"].split("_")[0] in ("area", "pocket") for o in before):
+            self.stock = self.stock.difference(shapely.box(mouth.real - 3, mouth.imag, 1, 1e4))
 
     def _find_hole(self):
         """How far the bar can go: the tip stays above material that is in the way of the bar and not of the insert."""
@@ -77,6 +92,8 @@ class Cut:
             self.floor = max(self.floor, block)             # else the first pass clears the bottom right across
         else:
             self.floor = max(self.floor, min(block, self.end))
+        if "stickout" in self.tool:                         # its holder stays in front of the part, if the range allows it
+            self.floor = max(self.floor, min(self.end, self.stock.bounds[3] - self.tool["stickout"] + 0.2))
 
     # ---- moves
 
@@ -94,10 +111,13 @@ class Cut:
     def clear(self, *pts):
         if any(self._swept(s, pts).intersection(self.stock).area > 1e-3 for s in (self.body, self.behind)):
             return False
-        if self.bar is None:
-            return True
+        return not self._bar_hits(pts)
+
+    def _bar_hits(self, pts):
+        if not self.bars:
+            return False
         both = shapely.union(self.stock, affinity.scale(self.stock, -1, 1, origin=(0, 0)))
-        return self._swept(self.bar, pts).intersection(both).area < 1e-3
+        return any(self._swept(bar, pts).intersection(both).area > 1e-3 for bar in self.bars)
 
     def go(self, p):
         """Rapid to p, parallel to the axes and through air only; if the last bit is in material it is fed."""
@@ -122,8 +142,8 @@ class Cut:
     def _stuck(self, q):
         """Say what has no room at q."""
         where_ = f"operation {self.op['id']}: at x {abs(q.real):.2f} z {q.imag:.2f} "
-        bar, self.bar = self.bar, None
-        if bar is not None and self.clear(q):
+        bars, self.bars = self.bars, []
+        if bars and self.clear(q):
             raise ValueError(where_ + f"the boring bar does not fit between the walls of the bore: it needs {self.tool['min_bore']:g} mm, "
                              "and more where its tip is away from the wall")
         raise ValueError(where_ + "the insert or its holder has no free way out through the stock that is left")
@@ -137,7 +157,7 @@ class Cut:
             return
         n = 1
         if s.turn and abs(s.a - s.c) > 1e-3:
-            n = max(1, math.ceil(sweep(s) / math.radians(3)))
+            n = chords(s)
             centre = [round(self.sign * s.c.real, 4) + 0.0, 0, round(s.c.imag, 4) + 0.0]
             # seen from +Y the (radius, z) drawing is mirrored, hence ccw there is clockwise in the drawing
             self._write("arc", s.b, f=f, centre=centre, axis="y", ccw=s.turn * self.sign < 0)
@@ -148,6 +168,9 @@ class Cut:
         if not self._swept(self.behind, way).intersection(self.stock).buffer(-0.01).is_empty:
             raise ValueError(f"operation {self.op['id']}: at x {abs(s.b.real):.2f} z {s.b.imag:.2f} the stock is higher than the insert "
                              "reaches, and its holder would run into it; it has to be roughed first")
+        if self._bar_hits(way):
+            raise ValueError(f"operation {self.op['id']}: at x {abs(s.b.real):.2f} z {s.b.imag:.2f} the boring bar or its holder "
+                             f"would run into the part; it sticks out {self.tool.get('stickout', 0):g} mm")
         self.pos = s.b
 
     def stock_box(self, z0, z1, x0=-1e4):
@@ -194,8 +217,11 @@ class Cut:
                     out.append((f, own[0], own[-1]))
         return sorted(out, key=lambda g: g[1])
 
-    def without_grooves(self, chain, keep=()):
-        """The grooves bridged, a groove inside another one first; those to keep stay, and so does what is around them."""
+    def without_grooves(self, chain, keep=(), fall="gap"):
+        """The grooves bridged, a groove inside another one first; those to keep stay, and so does what is around them.
+
+        A bridge is level from the lower rim to the opposite wall and follows that wall up. If the groove ends lower
+        than it begins, all of it gets the tag `fall` (None: that of the parent); a gap is left to without_recesses."""
         keep, done = set(keep), set()
         while True:
             found = [g for g in self.grooves(chain) if g[0]["id"] not in done]
@@ -205,12 +231,18 @@ class Cut:
                 return chain
             f, i, j = min(found, key=lambda g: g[2] - g[1])
             done.add(f["id"])
-            p, q = chain[i].a, chain[j].b
-            x = min(p.real, q.real)
-            pts = [p, complex(x, p.imag), complex(x, q.imag), q]
-            # a fall is left to without_recesses; else it is part of what it was cut into
-            tag = "gap" if p.real > q.real + 1e-6 else f.get("parent")
-            chain[i:j + 1] = [Seg(a, b, tag=tag) for a, b in zip(pts, pts[1:]) if abs(b - a) > 1e-6]
+            p, q, own, parent = chain[i].a, chain[j].b, chain[i:j + 1], f.get("parent")
+            falls = p.real > q.real + 1e-6
+            low, way = (q, 1j) if falls else (p, -1j)
+            hits = [(abs(h - low), k, h) for k, s in enumerate(own) for h in meet(Seg(low, low + 1000 * way), s) if abs(h - low) > 1e-5]
+            if hits:
+                _, k, h = min(hits, key=lambda x: x[:2])
+                wall = [*own[:k], own[k]._replace(b=h)] if falls else [own[k]._replace(a=h), *own[k + 1:]]
+            else:
+                h = complex(low.real, (p if falls else q).imag)
+                wall = [Seg(p, h) if falls else Seg(h, q)]
+            tag, level = (fall or parent) if falls else parent, Seg(h, q) if falls else Seg(p, h)
+            chain[i:j + 1] = [s._replace(tag=tag) for s in ([*wall, level] if falls else [level, *wall]) if abs(s.b - s.a) > 1e-6]
 
     def without_recesses(self, chain):
         """Level lines over every fall of the profile that belongs to a feature of another operation."""
@@ -234,14 +266,17 @@ class Cut:
         return out
 
     def over_the_hole(self, chain):
-        """A bore's floor ends at a hole that is there already, and the path goes on along its wall; without one, at the axis."""
-        s = chain[-1]
-        if self.inside and not s.turn and abs(s.b.real) + abs(s.a.imag - s.b.imag) < 1e-6:
-            below_floor = self.stock.intersection(shapely.box(-1e4, s.a.imag - 0.1, 1, s.a.imag - 0.05))
-            x = max(s.a.real, below_floor.bounds[2]) if below_floor.area else s.a.real
-            if x < -0.5:
-                edge = complex(x, s.a.imag)
-                chain[-1:] = [s._replace(b=edge)] * (abs(edge - s.a) > 1e-3) + [Seg(edge, edge - 1000j)]
+        """A bore's floor ends at a hole that is there already, and the path goes on along its wall; without one, at the axis.
+        What comes after the axis is a bore from the other end."""
+        i = next((i for i, s in enumerate(chain) if abs(s.b.real) + abs(s.a.imag - s.b.imag) < 1e-6), None)
+        if not self.inside or i is None:
+            return chain
+        s, chain = chain[i], chain[:i + 1]
+        under = self.stock.intersection(shapely.box(-1e4, s.a.imag - 0.1, 1, s.a.imag - 0.05))
+        x = max(s.a.real, under.bounds[2]) if under.area else s.a.real
+        if x < -0.5:
+            edge = complex(x, s.a.imag)
+            chain[-1:] = [s._replace(b=edge)] * (abs(edge - s.a) > 1e-3) + [Seg(edge, edge - 1000j)]
         return chain
 
     def contour(self, leave, beyond):
@@ -274,7 +309,8 @@ class Cut:
         """Along the path, with a tangential lead-in at the free end or a 45 degree one elsewhere."""
         p, t = path[0].a, heading(path[0], 0)
         if self.open:
-            top = max(self.stock.bounds[3], p.imag) + FRONT
+            near = self.stock_box(-1e4, 1e4, p.real - 3 if self.inside else -1e4)
+            top = max(near[3] if near else p.imag, p.imag) + FRONT
             q = p - t * (min(3, (top - p.imag) / -t.imag) if t.imag < -0.3 else 2)
             self.go(complex(q.real, max(top, q.imag)))
             self.line(q)
@@ -378,7 +414,7 @@ class Cut:
     def groove(self):
         """Every groove or recess of the operation: neighbouring features, such as a groove and its rims, are cut as one."""
         mine = self.op["features"]
-        chain = self.without_grooves(self.profile(), keep=mine)
+        chain = self.without_grooves(self.profile(), keep=mine, fall=None)
         own = {k for f, i, j in self.grooves(chain) if f["id"] in mine for k in range(i, j + 1)}
         own |= {k for k, s in enumerate(chain) if s.tag in mine}
         runs = [(k, next(j for j in range(k, len(chain)) if j + 1 not in own)) for k in sorted(own) if k - 1 not in own]
@@ -454,6 +490,12 @@ class Cut:
             far = max(solid.distance(shapely.Point(q)) for q in shapely.get_coordinates(rest.segmentize(0.2)))
             self.left.append(f"up to {far:.2f} mm stays in groove {name}, where an insert {width:g} mm wide with nose radius "
                              f"{self.nose:g} mm cannot reach")
+
+
+def gouge(before, after, profile):
+    """Where the finished part was cut deeper than 0.004 mm: a point (x, z), or None."""
+    bad = before.difference(after).intersection(material(profile).buffer(-0.004))
+    return bad.representative_point() if bad.area > 1e-4 else None
 
 
 def _hull(pts):

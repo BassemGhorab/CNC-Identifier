@@ -94,7 +94,7 @@ def drawn(start, r, step=0.5):
     size, other = (math.hypot(p[0] - cx, p[1] - cz) for p in (start, r["to"]))
     assert abs(size - other) < 1e-3
     turn = (b - a) % math.tau if r["ccw"] else -((a - b) % math.tau)
-    n = max(2, math.ceil(abs(math.degrees(turn)) / step))
+    n = max(2, math.ceil(abs(math.degrees(turn)) / min(step, math.degrees(2 * math.acos(1 - 3e-4 / max(size, 0.01))))))
     return [start] + [(cx + size * math.sin(a + turn * i / n), cz + size * math.cos(a + turn * i / n)) for i in range(1, n)] + [r["to"]]
 
 
@@ -475,6 +475,43 @@ def test_groove_inside_a_wider_groove(over):
     assert ops[7].intersection(shapely.box(14.3, -40, 15, -10)).area > 0.7 * 30 - 0.05                  # nothing of the narrow one yet
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_sloped_hollow_in_the_floor_of_a_groove_with_uneven_rims(over):
+    """The wide groove is bridged over the hollow without cutting into the slope that leads down to it."""
+    shape = [("F1", (0, 0), (20, 0)), ("F1", (20, 0), (20, -15)), ("F2", (20, -15), (11, -15)), ("F2", (11, -15), (11, -27)),
+             ("F3", (11, -27), (10.2, -28.386)), ("F3", (10.2, -28.386), (10.2, -30.9)), ("F3", (10.2, -30.9), (10.8, -30.9)),
+             ("F2", (10.8, -30.9), (15, -30.9)), ("F2", (15, -30.9), (15, -45)), ("F2", (15, -45), (20, -45)), ("F1", (20, -45), (20, -80)), ("F1", (20, -80), (0, -80))]
+    outer = [{**line(a, b)[0], "feature": t} for t, a, b in shape]
+    feats = [{"id": i, "type": "od_groove", "faces": ["f2"], "z": z, "parent": p} for i, z, p in (("F2", [-15, -45], "F1"), ("F3", [-27, -30.9], "F2"))]
+    small = {**GROOVE, "catalogue": "N", "nose_r": 0.3, "width": 2}
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-15, -45), small), (1, "od_groove", (-27, -30.9), small)], features=feats)
+    job["features"]["features"][0]["z"], job["plan"]["operations"][-1]["features"] = [0, -80], ["F3"]
+    corners = [(r, z, 0.3) for r, z in ((11, -15), (10.2, -28.386), (10.2, -30.9), (15, -45))]
+    job, corners = (swapped(job, 80.0), [(r, -80 - z, n) for r, z, n in corners]) if over else (job, corners)
+    _, left, ops = run(job)
+    assert len(ops) == 8
+    assert_clean(left, job, corners)
+
+
+def test_a_path_that_would_cut_into_the_part_is_refused(monkeypatch):
+    job = t01()
+    good = turning.Cut.contour
+    monkeypatch.setattr(turning.Cut, "contour", lambda self, leave, beyond: [s._replace(a=s.a - 0.05, b=s.b - 0.05, c=s.c - 0.05 if s.turn else None)
+                                                                            for s in good(self, leave, beyond)])
+    with pytest.raises(ValueError, match="would cut into the finished part"):
+        turning.make(job["plan"]["operations"][2], job["tools"]["assignments"][2], job["tools"]["tools"][1], job)
+
+
+def test_long_flat_arc():
+    """R300: chords that are too long would look like a cut into the part."""
+    rise = 300 - math.sqrt(300 ** 2 - 40 ** 2)
+    outer = line((0, 0), (12, 0)) + arc((12, 0), (12 + rise, -40), (312, 0), False) + line((12 + rise, -40), (18, -40), (18, -80), (0, -80))
+    job = make_job(outer, 45, 80, SHAFT)
+    _, left, ops = run(job)
+    assert len(ops) == 6
+    assert_clean(left, job, [(12 + rise, -40, 0.5)])
+
+
 # ---- whole parts with bores, planned here so that these tests need no Planner
 
 BAR = {"catalogue": "B", "name": "B", "kind": "turn_id", "tip": [1, -1], "nose_r": 0.4, "insert_angle": 80, "lead_angle": 95,
@@ -670,6 +707,65 @@ def test_rounding_at_the_mouth_of_a_hole_in_the_floor_of_a_bore(over):
     assert min(r["p"][0] for r in moves) == 6.6 and min(r["p"][2] for r in moves) == -21.8
     del job["plan"]["operations"][0]                                        # without the hole there is no room for the bar
     with pytest.raises(ValueError, match="boring needs a hole of 14.0 mm"):
+        turning.make(*entries, job)
+
+
+@pytest.mark.parametrize("setup", [1, 2])
+def test_two_bores_with_a_web_between(setup):
+    """The profile goes from one bore to the other along the axis; each is bored from its own end."""
+    bar = {**CNMG, "tip": [1, -1], "kind": "turn_id", "edge_len": 6, "min_bore": 14, "shank_dia": 12, "info": {"reach": 48}}
+    ends = [15, 12]
+    outer = line((ends[0], 0), (30, 0), (30, -60), (ends[1], -60))
+    inner = line((15, 0), (15, -10), (9, -10), (9, -20), (0, -20)) + line((0, -40), (8, -40), (8, -48), (12, -48), (12, -60))
+    z, dia, floor = ((0, -10), 18, -20) if setup == 1 else ((-60, -48), 16, -20)
+    job = make_job(outer, 60, 60, [(setup, "bore_mill", (0, -20), {**CNMG, "kind": "end_mill", "dia": 10}), (setup, "id_rough", z, bar), (setup, "id_finish", z, bar)], inner)
+    mill = job["plan"]["operations"][0]
+    del mill["z_range"]
+    mill.update(mode="mill", dia=dia, top=0, bottom=floor)
+    job["features"]["features"][0]["type"] = "bore"
+    for k in (1, 2):
+        moves = turning.make(job["plan"]["operations"][k], job["tools"]["assignments"][k], job["tools"]["tools"][1], job)
+        lines = [r["p"] for r in moves if r["rec"] != "rapid"]
+        deep = 10 if setup == 1 else 12
+        assert max(p[0] for p in lines if p[2] < -1) == (ends[setup - 1] - (0.4 if k == 1 else 0))
+        assert min(p[2] for p in lines) >= -deep - 2 and min(p[0] for p in lines) > dia / 2 - 1
+
+
+def bored_through(stick, z_end=-38.5):
+    """A 14 mm bore through 38 mm, opened from a 12 mm hole with a bar that sticks out `stick`."""
+    bar = {**CNMG, "tip": [1, -1], "kind": "turn_id", "edge_len": 6, "min_bore": 12, "shank_dia": 10, "stickout": stick, "info": {"reach": stick}}
+    outer, inner = line((7, 0), (17, 0), (17, -38), (7, -38)), line((7, 0), (7, -38))
+    job = make_job(outer, 38, 38, [(1, "drill", (0, -40), {**CNMG, "kind": "drill", "dia": 12, "point_angle": 118}), (1, "id_rough", (0, z_end), bar)],
+                   inner, stock={"form": "round_bar", "dia": 38, "z": [0, -60]})
+    del job["plan"]["operations"][0]["z_range"]
+    job["plan"]["operations"][0].update(mode="mill", dia=12, top=0, bottom=-45)
+    job["features"]["features"][0]["type"] = "bore"
+    return turning.make(job["plan"]["operations"][1], job["tools"]["assignments"][1], job["tools"]["tools"][1], job)
+
+
+def test_the_holder_of_a_boring_bar_stays_in_front_of_the_part():
+    assert min(r["p"][2] for r in bored_through(60)) == -40.5
+    assert min(r["p"][2] for r in bored_through(40)) == -39.8                   # less run-out, so that the holder stops 0.2 mm in front
+    with pytest.raises(ValueError, match="its holder would run into the part; it sticks out 30 mm"):
+        bored_through(30)
+
+
+def test_a_mouth_below_the_end_face_was_milled_free_before():
+    """A rounding at a hole in a pocket: known as free only when a milling operation has been there."""
+    bar = {**CNMG, "tip": [1, -1], "kind": "turn_id", "edge_len": 4, "nose_r": 0.2, "min_bore": 8, "shank_dia": 7, "info": {"reach": 28}}
+    outer = line((0, 0), (20, 0), (20, -40), (0, -40))
+    inner = arc((5.25, -6), (4.25, -7), (5.25, -7), False) + line((4.25, -7), (4.25, -40))
+    job = make_job(outer, 45, 40, [(1, "area_finish", (0, -6), {**CNMG, "kind": "end_mill", "dia": 20}), (1, "drill", (0, -45), {**CNMG, "kind": "drill", "dia": 8.5, "point_angle": 118}),
+                                   (1, "id_finish", (-6, -7), bar)], inner)
+    for op, more in zip(job["plan"]["operations"], ({"bottom": -6}, {"dia": 8.5, "bottom": -45})):
+        del op["z_range"]
+        op.update(mode="mill", top=0, **more)
+    job["features"]["features"][0]["type"] = "bore"
+    entries = job["plan"]["operations"][2], job["tools"]["assignments"][2], job["tools"]["tools"][2]
+    moves = turning.make(*entries, job)
+    assert [r["p"] for r in moves if r["rec"] == "arc"] == [[4.25, 0, -7.2]]
+    del job["plan"]["operations"][0]
+    with pytest.raises(ValueError):
         turning.make(*entries, job)
 
 

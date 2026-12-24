@@ -97,10 +97,16 @@ def mirror(chain):
     return [s._replace(a=s.b.conjugate(), b=s.a.conjugate(), c=s.c.conjugate() if s.turn else None) for s in reversed(chain)]
 
 
-def points(chain, step=math.radians(1)):
+def chords(s):
+    """Into how many straight pieces an arc is cut, so that they stay within 0.0005 mm of it."""
+    r = abs(s.a - s.c) if s.turn else 0
+    return max(1, math.ceil(sweep(s) / (2 * math.acos(1 - 5e-4 / r)))) if r > 1e-3 else 1
+
+
+def points(chain):
     out = [chain[0].a]
     for s in chain:
-        n = max(1, math.ceil(sweep(s) / step)) if s.turn else 1
+        n = chords(s)
         out += [at(s, (i + 1) / n) for i in range(n)]
     return out
 
