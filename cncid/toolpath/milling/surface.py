@@ -183,12 +183,17 @@ def raster(s, path):
     foot = max([o["top"] for o in s.plan["operations"] if o["type"] == "waterline_finish" and o["setup"] == s.op["setup"]
                 and o["plane"] == s.op["plane"] and set(o["features"]) & set(s.op["features"])], default=-math.inf)
     open_ = tris[:, :, 2].max(1) > foot                             # an end mill goes round what lies below
+    if not open_.any():
+        raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']:g} mm ball mill finds nothing it can remove: all of the surface of "
+                         f"{', '.join(s.op['features'])} lies below {foot:g}, where the waterline operation is to cut it")
     lean = np.hypot(normal[:, 0], normal[:, 1])[open_].max(initial=0.5)
     zone = joined(tris, -math.inf).buffer(r * lean + 0.05)          # as far out as the ball stands when it touches the edge
     stands = tris[:, :, :2] + r * normal[:, None, :2]               # and nowhere else: a hollow surface needs less room
     zone = zone.intersection(box(*stands.min((0, 1)) - 0.1, *stands.max((0, 1)) + 0.1))
     if s.limit:
         zone = zone.intersection(box(*s.limit))
+    if zone.is_empty:
+        raise ValueError(f"operation {s.op['id']}: the {s.tool['dia']:g} mm ball mill cannot stand on the surface of {', '.join(s.op['features'])}")
     x0, y0, x1, y1 = zone.bounds
     turn = 1 if x1 - x0 >= y1 - y0 else 1j                          # passes along the longer side: work in a turned frame
     lo, hi = (y0, y1) if turn == 1 else (-x1, -x0)
@@ -373,6 +378,9 @@ def waterline(s, path):
                     way[2].append((z, walls, run))
                 else:
                     ways.append([closed, here, [(z, walls, run)]])
+    if not ways:
+        raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']:g} mm cutter does not fit where the surface of "
+                         f"{', '.join(s.op['features'])} is; it stays uncut")
     for closed, _, levels in ways:                                  # each stretch down to its foot before the next one
         path.z, back = math.inf, False                              # so that it starts from above
         for z, walls, run in levels:

@@ -75,10 +75,8 @@ class Region:
         self.rest = beyond.area > 1e-3                      # more is left than one pass along the wall can take
 
     def above(self, shape, last):
-        """Height of the material under the cutter when its centre is anywhere on `shape`; `last` is the level before."""
-        if self.floor is not None and self.floor < last and shape.buffer(self.s.r - 0.01).within(self.cleared):
-            return self.floor
-        return last
+        """Top of the material under the cutter when its centre is anywhere on `shape`; at most `last`, the level before."""
+        return min(last, self.s.stock.height(shape.buffer(self.s.r - 0.02), self.bottom))
 
 
 def pocket(s, path):
@@ -101,7 +99,7 @@ def _machine(s, path, region, clear, wall):
         if not rough:
             for loop in region.rings[0]:
                 wall(path, region, loop, z, last, linked=full)
-        s.removed(z, region.swept)
+        s.cut(z, region.swept)
         last = z
 
 

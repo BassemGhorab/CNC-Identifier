@@ -1,4 +1,6 @@
 """What one operation sees in its PLANE frame: stock, holding zone, the work done before it, and the features to cut."""
+import hashlib
+import json
 import math
 from functools import cached_property
 
@@ -19,14 +21,31 @@ AIR = 2.0       # gap to solid material at rapid
 _last = {}
 
 
-def _remember(job):
+def remember(job):
     """What the operations of one part have in common: the mesh of the solid, and what each of them has removed. Only the
-    last part is kept; it is known by its tools and solid, which are the same objects in every call."""
-    same = (job["tools"], job.get("solid"))
+    last part is kept; it is known by its solid and data, which are the same objects in every call. A new plan for the same
+    part brings new tools: then the mesh and the finished paths (see `key`) stay."""
+    same, tools = (job.get("solid"), job["part"]), job["tools"]
     if not _last or any(a is not b for a, b in zip(_last["same"], same)):
         _last.clear()
-        _last.update(same=same, gone={}, mesh=None, views={})
+        _last.update(same=same, mesh=None, views={}, paths={})
+    if _last.get("tools") is not tools:
+        _last.update(tools=tools, gone={}, keys={})
     return _last
+
+
+def key(op, assignment, tool, job):
+    """Everything that the path of an operation depends on, as one short text: when a new plan has the same, so is the path.
+    The stock comes from the earlier operations, each with its own key. Of a later one only its place counts, not its info."""
+    keys, operations = remember(job)["keys"], job["plan"]["operations"]
+    at = [o["id"] for o in operations].index(op["id"])
+    by, tools = {a["op"]: a for a in job["tools"]["assignments"]}, {t["t"]: t for t in job["tools"]["tools"]}
+    early = [(o, by.get(o["id"]), tools.get(by.get(o["id"], {}).get("t")), keys.get(o["id"])) for o in operations[:at]]
+    late = [({k: v for k, v in o.items() if k != "info"}, o["id"] in by) for o in operations[at + 1:]]
+    rest = {k: v for k, v in job["plan"].items() if k in ("stock", "setups")}
+    text = json.dumps([op, assignment, tool, early, late, rest, job["features"]], sort_keys=True, default=lambda x: x.tolist())
+    keys[op["id"]] = hashlib.sha256(text.encode()).hexdigest()
+    return keys[op["id"]]
 
 
 class Scene:
@@ -42,7 +61,7 @@ class Scene:
         done = [o["id"] for o in self.plan["operations"]].index(op["id"])
         cut = {a["op"] for a in job["tools"]["assignments"]}
         self.before = [o for o in self.plan["operations"][:done] if o["id"] in cut]     # refused operations cut nothing
-        self.memory = _remember(job)
+        self.memory = remember(job)
         self.gone = self.memory["gone"]                     # op id -> (op, its plane, what it has removed)
         self.gone[op["id"]] = (op, self.m, stock.Levels())
         self.solid_top = self._solid_top()
@@ -98,6 +117,21 @@ class Scene:
     def warn(self, text):
         """Something that the operation leaves; it goes into job["warnings"] for the report."""
         self.job.setdefault("warnings", []).append(f"operation {self.op['id']}: {text}")
+
+    @property
+    def edge(self):
+        """How far up from its tip the cutter can cut."""
+        return self.tool.get("flute_len", math.inf)
+
+    def cut(self, z, polygon):
+        """A level is done: remember it, but only if the flutes reached the top of everything that stood there."""
+        over = solid.thick(self.stock.above(z + self.edge + 0.05).intersection(polygon), 0.05) if self.edge < math.inf else polygon
+        if self.edge < math.inf and over.area > 0.5:
+            x, y = over.representative_point().coords[0]
+            high = self.stock.height(over)
+            raise ValueError(f"operation {self.op['id']}: near X{x:.1f} Y{y:.1f} of its plane material stands {high - z:.1f} mm above the tip, and the "
+                             f"cutter has only {self.edge:g} mm of flutes; the operation starts too low or needs smaller steps")
+        self.removed(z, polygon)
 
     def removed(self, z, polygon):
         """Remember that the material inside the polygon is gone down to z."""
@@ -222,47 +256,73 @@ class Scene:
                                  f"Z{lo:g}..{hi:g} (part frame) by {top - low:.3f} mm")
 
 
-def body_in_material(s, moves):
-    """What of the tool above its edges would run into the part or the stock beside the cut: a sentence, or None."""
-    t = s.tool
+def _bodies(t, r):
+    """(name, height above the tip, radius, how close to a wall is too close) of what stands above the edges of a tool."""
     edge = t.get("width") if t["kind"] == "t_slot_cutter" else t.get("flute_len", math.inf)
     reach, stick = max(edge, t.get("info", {}).get("reach", 0)), t.get("stickout", math.inf)
     bodies = [("shank", edge, reach, t.get("neck_dia", 0) / 2, 0.0), ("shank", reach, stick, t.get("shank_dia", 0) / 2, RUB),
               ("holder", stick, math.inf, t.get("holder_dia", 0) / 2, 0.0)]
-    bodies = [(name, h, wide, rub) for name, h, end, wide, rub in bodies if h < end and (name == "holder" and wide or wide + rub > s.r + 1e-6)]
-    ways, last = {}, None                                           # height of the tool's point -> where it goes at that height
-    for m in moves:
-        for p in [m["p"]] if "p" in m else [[*xy, m["bottom"]] for xy in m["at"]]:
-            z = p[2] if last is None or m["rec"] == "cycle" else min(p[2], last[2])
-            a = p if last is None or m["rec"] == "cycle" else last
-            way = [a[:2], p[:2]]
-            if m["rec"] == "arc":
-                g = Seg(complex(*a[:2]), complex(*p[:2]), complex(*m["centre"][:2]), m["ccw"]).samples(1.0)
-                way = list(zip(g.real, g.imag))
-            ways.setdefault(math.floor(z * 20) / 20, []).append(LineString(way) if tuple(way[0]) != tuple(way[-1]) else Point(way[0]))
-            last = p
+    return [(name, h, wide, rub) for name, h, end, wide, rub in bodies if h < end and (name == "holder" and wide or wide + rub > r + 1e-6)]
 
-    def hit(z, lines, h, wide, rub):
-        """A point of the material that this part of the tool would go into, or None."""
-        there = s.stock.above(z + h + 0.1)
-        if s.view is not None:
-            there = there.union(s.view.shadow(z + h + 0.1))
-        near = 0.02 if rub else 0.2                                 # how deep it has to be to count; a shank must not even rub
-        there = solid.thick(there, near / 2)
-        if there.is_empty:
-            return None
-        gap = shapely.distance(there, lines)
-        k = int(gap.argmin())
-        return shapely.shortest_line(there, lines[k]).coords[0] if gap[k] < wide + rub - near else None
-    for name, h, wide, rub in bodies:
+
+def _hit(s, z, lines, h, wide, rub):
+    """A point of the material that a part of the tool h above the tip would go into along the lines, or None."""
+    if z + h >= s.stock.top - 0.1:
+        return None
+    there = s.stock.above(z + h + 0.1)
+    if s.view is not None:
+        there = there.union(s.view.shadow(z + h + 0.1))
+    near = 0.02 if rub else 0.2                                     # how deep it has to be to count; a shank must not even rub
+    there = solid.thick(there, near / 2)
+    if there.is_empty:
+        return None
+    gap = shapely.distance(there, lines)
+    k = int(gap.argmin())
+    return shapely.shortest_line(there, lines[k]).coords[0] if gap[k] < wide + rub - near else None
+
+
+def between(p, q):
+    """The ways a rapid may take from p to q: straight, or both axes at one rate and then the longer one alone."""
+    (x, y), (u, v) = p[:2], q[:2]
+    d = min(abs(u - x), abs(v - y))
+    return [LineString([(x, y), (u, v)]), LineString([(x, y), (x + math.copysign(d, u - x), y + math.copysign(d, v - y)), (u, v)])]
+
+
+def way_is_free(s, p, q, z):
+    """May the tool, with its shank and holder, go across from p to q with its tip at z?"""
+    return all(_hit(s, z, between(p, q), h, wide, rub) is None for _, h, wide, rub in _bodies(s.tool, s.r))
+
+
+def body_in_material(s, moves):
+    """What of the tool above its edges would run into the part or the stock beside the cut: a sentence, or None."""
+    ways, last = {}, None                                           # height of the tool's point -> where it goes at that height
+
+    def add(z, *lines):
+        ways.setdefault(math.floor(z * 20) / 20, []).extend(lines)
+    for m in moves:
+        if m["rec"] == "cycle":                                     # down at every hole, and across between them
+            add(m["bottom"], *(Point(p) for p in m["at"]))
+            for p, q in zip(m["at"], m["at"][1:]):
+                add(m["clear"], *between(p, q))
+            last = [*m["at"][-1], m["clear"]]
+            continue
+        p = m["p"]
+        a = p if last is None else last
+        way = [a[:2], p[:2]]
+        if m["rec"] == "arc":
+            g = Seg(complex(*a[:2]), complex(*p[:2]), complex(*m["centre"][:2]), m["ccw"]).samples(1.0)
+            way = list(zip(g.real, g.imag))
+        add(min(a[2], p[2]), LineString(way) if tuple(way[0]) != tuple(way[-1]) else Point(way[0]))
+        last = p
+    for name, h, wide, rub in _bodies(s.tool, s.r):
         bands = {}
         for z in sorted(z for z in ways if z + h < s.stock.top - 0.1):
             bands.setdefault(math.floor(z), []).append(z)
         for band in bands.values():                                 # all at the lowest height first: that hits at least as much
-            if hit(band[0], [w for z in band for w in ways[z]], h, wide, rub) is None:
+            if _hit(s, band[0], [w for z in band for w in ways[z]], h, wide, rub) is None:
                 continue
             for z in band:
-                at = hit(z, ways[z], h, wide, rub)
+                at = _hit(s, z, ways[z], h, wide, rub)
                 if at:
                     return (f"the {name} ({2 * wide:g} mm wide, {h:g} mm above the tip) would run into material near X{at[0]:.1f} Y{at[1]:.1f} "
                             f"of its plane at height {z:.2f}")

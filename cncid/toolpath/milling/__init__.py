@@ -10,6 +10,7 @@ holes.py   drilling cycles and helical boring; facing is here
 edges.py   T-slots, chamfers, countersinks
 surface.py free-form surfaces
 """
+import copy
 import math
 
 import numpy as np
@@ -22,15 +23,37 @@ from .area import clear_area
 from .edges import chamfer, t_slot
 from .holes import bore_mill, drill
 from .regions import contour, pocket
-from .scene import AIR, Path, Scene, body_in_material
+from .scene import AIR, Path, Scene, body_in_material, key, remember
 from .solid import bites
 from .surface import raster, waterline
 
 
 def make(op, assignment, tool, job):
-    """The moves of one milling operation, in its PLANE frame. Raises when it cannot be cut safely."""
+    """The moves of one milling operation, in its PLANE frame. Raises when it cannot be cut safely.
+
+    The Planner may plan a part several times, and most operations stay the same: their paths are kept."""
     if op["type"] not in MAKERS:
         raise NotImplementedError(f"operation {op['id']}: {op['type']} is not supported by the milling stage yet")
+    name, memory = key(op, assignment, tool, job), remember(job)
+    if name not in memory["paths"]:
+        told, job = job, {**job, "warnings": []}
+        try:
+            moves, trouble = _make(op, assignment, tool, job), None
+        except (ValueError, NotImplementedError) as e:
+            moves, trouble = None, e
+        memory["paths"][name] = moves, trouble, memory["gone"].get(op["id"]), job["warnings"]
+        job = told
+    moves, trouble, gone, warnings = memory["paths"][name]
+    if gone:
+        memory["gone"][op["id"]] = gone
+    if warnings:
+        job.setdefault("warnings", []).extend(warnings)
+    if trouble:
+        raise trouble
+    return copy.deepcopy(moves)
+
+
+def _make(op, assignment, tool, job):
     scene = Scene(op, assignment, tool, job)
     path = Path(scene)
     maker = MAKERS[op["type"]]
@@ -107,6 +130,7 @@ def face_mill(s, path):
             x0, _, x1, _ = area.intersection(_strip(area, y - s.r, y + s.r)).bounds
             path.down(complex(x0 - s.r - AIR, y), z, z)
             path.line(complex(x1 + s.r + AIR, y))
+        s.cut(z, stock.everywhere())
     s.removed(bottom, stock.everywhere())
 
 

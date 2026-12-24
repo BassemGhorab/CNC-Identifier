@@ -14,7 +14,7 @@ from . import curves
 from .curves import Seg
 from .regions import enter, leads, ramp
 from .scene import AIR
-from .solid import FIT, SKIN, outlines, polygons, profile, thick, wall
+from .solid import FIT, SKIN, outlines, polygons, profile, thick, union, wall
 
 STAIR = 1.2         # height of the stairs, square to the surface, that roughing leaves on a free-form surface
 PAST_END = 0.5      # how far a tilted tool cuts into the stock that holds the part, when the plan sets no limit
@@ -34,7 +34,7 @@ class Level:
         shadow = s.view.shadow(z + SKIN / 4)
         limit = room if s.limit is None else box(*s.limit) if isinstance(s.limit, (list, tuple)) else s.limit
         beside = thick(there.difference(limit).difference(shadow.buffer(0.01)))
-        self.blocked = shapely.union_all([wall(s, z), beside, _holding(s, z, room)], grid_size=1e-6)
+        self.blocked = union([wall(s, z), beside, _holding(s, z, room)])
         self.blocked = shapely.union_all([p for p in polygons(self.blocked) if p.area > 1e-3] or [Polygon()])
         centres = room.difference(self.blocked.buffer(d0 - 1e-3, 32))
         # round holes have their own operations, and in some places there is no room for a helix
@@ -169,6 +169,7 @@ def clear_area(s, path):
     finish = not s.op["type"].endswith("rough")
     done, tight = False, []
     slope = 0 if finish else _slope(s)
+    _start_above_the_stock(s, _heights(s, leave.get("floor", 0), slope)[0])
     for z in _heights(s, leave.get("floor", 0), slope):
         level = Level(s, z, s.r + leave.get("wall", 0), step, flat)
         tight += [(q, z) for q in level.tight]
@@ -176,16 +177,61 @@ def clear_area(s, path):
             continue
         _clear(path, level, finish)
         for height, gone in reversed(level.cleared):
-            s.removed(height, gone.buffer(-0.005))
+            s.cut(height, gone.buffer(-0.005))
         done = True
+    named = [q for q, _ in tight]
     while tight:                                                    # what stays there is never left in silence
         q, z = tight.pop()
         tight = [t for t in tight if not t[0].intersects(q)]
         x, y = q.representative_point().coords[0]
         s.warn(f"{q.area:.0f} mm2 near X{x:.1f} Y{y:.1f} of its plane stay uncut above height {z:.2f}: too little room there for a "
                f"{s.tool['dia']:g} mm cutter to go down")
+    rest = _too_narrow(s, s.bottom + leave.get("floor", 0) + 0.05, named)
+    if rest.area > 1:
+        x, y = rest.representative_point().coords[0]
+        text = f"a {s.tool['dia']:g} mm cutter does not fit where the material is, {rest.area:.0f} mm2 near X{x:.1f} Y{y:.1f} of its plane"
+        if not done:
+            raise ValueError(f"operation {s.op['id']}: {text}")
+        s.warn(text)
     if not done:
         raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']} mm cutter finds nothing it can remove")
+
+
+def _too_narrow(s, z, named):
+    """What this operation leaves above its floor because the cutter is too large: not the corners that every cutter leaves,
+    and not what belongs to a hole or to a later or earlier operation on another feature."""
+    there = s.stock.above(z).difference(s.view.shadow(s.bottom + 0.01))
+    if s.limit is not None:
+        there = there.intersection(box(*s.limit) if isinstance(s.limit, (list, tuple)) else s.limit)
+    others = [_holding(s, z, there.envelope), *(q.buffer(0.5) for q in named)] if not there.is_empty else []
+    later = [o for o in s.plan["operations"] if o["id"] != s.op["id"]]
+    if any(set(o["features"]) & set(s.op["features"]) and o["setup"] == s.op["setup"] and o["plane"] == s.op["plane"]
+           and o not in s.before and o["type"] != "drill" for o in later):
+        return Polygon()                                            # a further cut there is planned anyway
+    for f in s.features.values():
+        way = frames.vector(s.m, f.get("dir", [0, 0, 1]))[2]
+        if abs(way) < 0.9999:
+            continue                                                # it is not cut from this side
+        if f["type"] in ("hole", "bore"):
+            size = max(f.get(k, 0) for k in ("dia", "cbore_dia", "csink_dia")) / 2 + 0.1
+            others += [Point(*frames.point(s.m, at)[:2]).buffer(size) for at in f.get("at", [[0, 0, 0]])]
+        elif f["id"] not in s.op["features"] and f.get("contour", {}).get("closed") and any(f["id"] in o["features"] for o in later):
+            loop = curves.polygon(s.loop(f["contour"]["segments"], way > 0)).buffer(0.1)
+            if loop.is_valid and f["type"] != "outer_profile":
+                others.append(loop)
+    return thick(there.difference(shapely.union_all(others)), s.r / 4) if not there.is_empty else there
+
+
+def _start_above_the_stock(s, first):
+    """When more material stands in the way than the flutes reach on the first level, begin at its top, whatever the plan says."""
+    if s.edge == math.inf:
+        return
+    there = s.stock.above(first + s.edge)
+    if s.limit is not None:
+        there = there.intersection(box(*s.limit) if isinstance(s.limit, (list, tuple)) else s.limit)
+    there = thick(there.difference(s.view.shadow(first).buffer(s.r)), 0.1)
+    if not there.is_empty:
+        s.top = max(s.top, s.stock.height(there))
 
 
 def _slope(s):
@@ -201,7 +247,7 @@ def _heights(s, floor, fine):
     free-form surface are cut into smaller ones, from below."""
     limit = getattr(s.limit, "bounds", s.limit)
     stops = [z + floor for z in s.view.floors(limit) if s.bottom + 1e-4 < z] + [s.bottom + floor]
-    stops += [z for z in s.view.slope_tops(limit) if z > s.bottom + floor + 1e-4 and all(abs(z - v) > 0.05 for v in stops)]
+    stops += [z for z in s.view.slope_tops(limit, s.bottom + floor + 1e-4, s.top) if all(abs(z - v) > 0.05 for v in stops)]
     stops = sorted((z for z in stops if z < s.top - 1e-4 or z == s.bottom + floor), reverse=True)
     out, last = [], s.top
     for z in stops:

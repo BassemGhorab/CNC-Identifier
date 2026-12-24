@@ -1,4 +1,5 @@
 """Milling guided by the finished solid: areas, stock that is already cut, T-slots, chamfers and free-form surfaces."""
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -398,8 +399,11 @@ def test_an_edge_that_cannot_be_followed_and_an_empty_operation_are_refused():
 
 
 def test_countersink_wider_than_the_pocket_around_it_is_refused():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
     part = cad.cut(cad.box(-30, 30, -30, 30, -30, 0), cad.box(-6, 6, -6, 6, -10, 1, r=2), cad.drill(5, (0, 0, -10), (0, 0, -1), 21),
-                   cad.box(12, 28, -8, 8, -10, 1, r=2), cad.drill(5, (20, 0, -10), (0, 0, -1), 21))
+                   cad.box(12, 28, -8, 8, -10, 1, r=2), cad.drill(5, (20, 0, -10), (0, 0, -1), 21),
+                   *[BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(x, 0, -11), gp_Dir(0, 0, 1)), 2.5, 3.5, 1).Shape() for x in (0, 20)])
     big = {**V90, "dia": 14}
     for x, fits in ((20, True), (0, False)):
         job = job_for(["chamfer_mill"], {"type": "hole", "at": [[x, 0, -10]]}, ([-30, -30, -30], [30, 30, 0]), tools=[big], top=-10, bottom=-11)
@@ -520,3 +524,169 @@ def test_mesh_lies_on_long_thin_roundings(radius, foot):
     assert np.abs(off).max() < 0.006
     size = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
     assert size.sum() / 2 == pytest.approx(math.pi ** 2 * foot * (radius - foot) + 2 * math.pi * foot ** 2, rel=1e-3)      # no gap, no overlap
+
+
+def test_flutes_reach_the_top_of_what_they_cut():
+    """The plan says 0 for the top, but 8 mm of raw stock stand above it. Areas begin at the real top; a closed pocket is refused."""
+    part = cad.cut(cad.box(-30, 30, -20, 20, -30, 0), cad.box(-15, 15, -10, 10, -6, 1, r=6))
+    short = {**EM10, "flute_len": 4, "neck_dia": 9.6, "shank_dia": 10, "stickout": 40, "info": {"reach": 30}}
+
+    def job(kinds, f):
+        j = with_solid(part, job_for(kinds, f, ([-30, -20, -30], [30, 20, 8]), tools=[{**EM10, "dia": 12, "flute_len": 30}, short], bottom=-6))
+        j["plan"]["operations"][0].update(bottom=7, top=8)
+        return j
+    j = job(["face_mill", "area_finish"], {"type": "step"})
+    j["plan"]["operations"][0]["info"] = {"limit": [20, -20, 30, 20]}           # so that the later operation is not the first
+    records = records_of(j)
+    levels = sorted({r["p"][2] for r in moves(records, 2) if r["rec"] in ("line", "arc")}, reverse=True)
+    assert levels[0] >= 4 and all(a - b <= 4 for a, b in zip(levels, levels[1:])) and levels[-1] == -6
+    j = job(["face_mill", "pocket_finish"], milled(rect(30, 20, 6)))
+    j["plan"]["operations"][0]["info"] = {"limit": [20, -20, 30, 20]}
+    with pytest.raises(ValueError, match="mm of flutes"):
+        records_of(j)
+
+
+def test_a_cutter_that_does_not_fit_says_so():
+    part = cad.cut(cad.box(-30, 30, -20, 20, -20, 0), cad.box(-31, 31, -4.5, 4.5, -8, 1))
+    job = with_solid(part, job_for(["area_finish"], {"type": "slot"}, ([-30, -20, -20], [30, 20, 0]), bottom=-8))
+    make = (job["plan"]["operations"][0], job["tools"]["assignments"][0], EM10, job)
+    milling.make(*make)                                                         # it cuts a little at both mouths of the slot
+    assert len(job["warnings"]) == 1 and "does not fit where the material is" in job["warnings"][0]
+    make[0]["info"] = {"limit": [-20, -20, 20, 20]}
+    with pytest.raises(ValueError, match="does not fit where the material is"):
+        milling.make(*make)
+
+
+def test_the_foot_pass_does_not_go_down_into_what_the_square_cutter_left():
+    ring = [(9, -10), (13, -10), (13, -6), (9, -6)]
+    foot = cad.cut(cad.turned(ring), cad.cut(cad.turned([(10, -10), (13, -10), (13, -6), (10, -6)]),
+                                             cad.turned([(10, -10), (13, -10), (10.878, -9.1213), (10, -7)])))
+    part = cad.fuse(cad.cut(cad.box(-40, 40, -40, 40, -30, 0), cad.drill(60, (0, 0, 0), (0, 0, -1), 10)), cad.drill(20, (0, 0, -0.5), (0, 0, -1), 20), foot)
+    f = milled(round_contour(60, (0, 0)), [round_contour(20, (0, 0))])
+    job = with_solid(part, job_for(["pocket_finish", "pocket_finish"], f, ([-40, -40, -30], [40, 40, 0]),
+                                   tools=[EM10, {**EM10, "t": 2, "corner_r": 3.0}], bottom=-10))
+    sim = Sim(cloud((-40, -40, 40, 40)), 0)
+    sim.run(records_of(job))                                                    # checks every rapid against what is really there
+
+
+@pytest.mark.parametrize("hub, fits", [(0, True), (20, True), (36, False)])
+def test_large_countersink_in_a_shallow_recess(hub, fits):
+    """The edge of a recess 40 wide and only 2 deep: the cone has to run high up, and stay near the wall if a hub is there."""
+    part = cad.cut(cad.box(-30, 30, -30, 30, -20, 0), cad.drill(40, (0, 0, 0), (0, 0, -1), 2), cad.turned([(0, 0), (20.5, 0), (20, -0.5), (0, -0.5)]))
+    if hub:
+        part = cad.fuse(part, cad.drill(hub, (0, 0, 0.5 - 0.5 - 0.5), (0, 0, -1), 5))
+    job = with_solid(part, job_for(["chamfer_mill"], {"type": "hole"}, ([-30, -30, -20], [30, 30, 0]), tools=[{**V90, "dia": 6, "tip_dia": 0.5}], bottom=-0.5))
+    job["plan"]["operations"][0].update(dia=41, info={"angle": 90, "hole_dia": 40})
+    if not fits:
+        with pytest.raises(ValueError, match="does not fit"):
+            records_of(job)
+        return
+    cuts = [r["p"] for r in moves(records_of(job)) if r["rec"] == "arc"]
+    low = min(p[2] for p in cuts)
+    assert low > -2 and max(math.hypot(*p[:2]) for p in cuts) + 0.25 - low == pytest.approx(20.5, abs=1e-3)
+
+
+@pytest.mark.parametrize("bore", [14, 13.2])
+def test_countersink_at_the_step_inside_a_bore(bore):
+    """Low on the cone there is room at the step, but further up the full width of the cutter must clear the bore above."""
+    part = cad.cut(cad.box(-20, 20, -20, 20, -20, 0), cad.drill(bore, (0, 0, 0), (0, 0, -1), 4), cad.drill(12, (0, 0, 0), (0, 0, -1), 21),
+                   cad.turned([(0, -4), (6.5, -4), (6, -4.5), (0, -4.5)]))
+    job = with_solid(part, job_for(["chamfer_mill"], {"type": "hole", "at": [[0, 0, -4]]}, ([-20, -20, -20], [20, 20, 0]),
+                                   tools=[{**V90, "dia": 12, "tip_dia": 0.1}], top=-4, bottom=-4.5))
+    job["plan"]["operations"][0].update(dia=13, info={"angle": 90, "hole_dia": 12})
+    cuts = [r["p"] for r in moves(records_of(job)) if r["rec"] != "rapid"]
+    assert max(math.hypot(*p[:2]) for p in cuts) + 6 < bore / 2
+
+
+def test_union_survives_shapes_that_a_grid_breaks(monkeypatch):
+    real, calls = shapely.union_all, []
+
+    def picky(g, grid_size=None, **more):
+        calls.append(grid_size)
+        if len(calls) < 3:
+            raise shapely.GEOSException("TopologyException: unable to assign free hole to a shell")
+        return real(g, **more)
+    monkeypatch.setattr(solid.shapely, "union_all", picky)
+    assert solid.union([box(0, 0, 2, 1), box(1, 0, 3, 1)]).area == pytest.approx(3, abs=1e-3) and len(calls) == 3
+
+
+@pytest.mark.parametrize("stickout, together", [(14, False), (40, True)])
+def test_holder_stays_clear_of_a_hub_between_two_holes(stickout, together):
+    """At every hole the holder has room, but the straight way to the next hole, low over the floor, leads it into the hub."""
+    part = cad.fuse(cad.cut(cad.box(-60, 60, -60, 60, -50, 0), cad.drill(110, (0, 0, 0), (0, 0, -1), 33)), cad.drill(45, (0, 0, -0.5), (0, 0, -1), 40))
+    at = [[38.5 * math.cos(k * math.pi / 2), 38.5 * math.sin(k * math.pi / 2), -33] for k in range(4)]
+    part = cad.cut(part, *[cad.drill(2.5, p, (0, 0, -1), 8, tip=118) for p in at])
+    drill = {**DRILL, "dia": 2.5, "flute_len": 14, "shank_dia": 2.5, "holder_dia": 28, "stickout": stickout}
+    clear = {**EM10, "t": 1, "flute_len": 60}
+    f = {"type": "hole", "at": at, **{k: v for k, v in milled(round_contour(110, (0, 0)), [round_contour(45, (0, 0))]).items() if k == "contour"}}
+    job = with_solid(part, job_for(["pocket_finish", "drill"], f, ([-60, -60, -50], [60, 60, 0]), tools=[clear, drill], bottom=-33))
+    job["plan"]["operations"][1].update(top=-33, bottom=-41)
+    cycles = [r for r in moves(records_of(job), 2) if r["rec"] == "cycle"]
+    assert sum(len(r["at"]) for r in cycles) == 4 and len(cycles) == (1 if together else 4)
+    assert all(r["clear"] < -30 for r in cycles)
+
+
+def test_paths_are_kept_for_a_new_plan_but_only_when_nothing_they_depend_on_has_changed(monkeypatch):
+    part = cad.cut(cad.box(-30, 30, -20, 20, -30, 0), cad.box(-31, 31, -10, 10, -9, 1))
+    job = with_solid(part, job_for(["area_rough", "area_finish"], {"type": "slot"}, ([-30, -20, -30], [30, 20, 0]), bottom=-9))
+    job["plan"]["operations"][0]["leave"] = {"wall": 0.3, "floor": 0.2}
+    made, real = [], milling._make
+    monkeypatch.setattr(milling, "_make", lambda op, *more: made.append(op["id"]) or real(op, *more))
+
+    def again(change=lambda first, second, tools: None):
+        """A new plan and new tools, as in a new round of the pipeline."""
+        made.clear()
+        new = {**job, "plan": json.loads(json.dumps(job["plan"])), "tools": json.loads(json.dumps(job["tools"]))}
+        change(*new["plan"]["operations"], new["tools"])
+        by = {t["t"]: t for t in new["tools"]["tools"]}
+        return [milling.make(o, a, by[a["t"]], new) for o, a in zip(new["plan"]["operations"], new["tools"]["assignments"])], list(made)
+    first, ids = again()
+    assert ids == [1, 2]
+    first[1][0]["p"][0] += 5                                                    # what is handed out is the caller's own
+    second, ids = again()
+    assert ids == [] and second[0] == first[0] and second[1] != first[1]
+    assert again(lambda a, b, t: b.update(info={"long": True}))[1] == [2]       # the first does not depend on this
+    assert again(lambda a, b, t: a["leave"].update(wall=0.5))[1] == [1, 2]      # the second finds other stock
+    assert again(lambda a, b, t: b.update(bottom=-8))[1] == [1, 2]
+    assert again(lambda a, b, t: [x.update(flute_len=12) for x in t["tools"]])[1] == [1, 2]
+
+
+def test_shadow_does_not_depend_on_what_was_asked_before():
+    """Every shadow is built on the next higher one: a flat face exactly at that height belongs to the lower one."""
+    part = cad.fuse(cad.box(-30, 30, -20, 20, -30, -8), cad.drill(10, (15, 0, -0.5), (0, 0, -1), 10), cad.box(-25, -5, -10, 10, -12, -3))
+    mesh = solid.triangles(part)
+
+    def view():
+        return solid.View(mesh, np.array(c.frames.IDENTITY)[:3])
+    heights = [0.0, -1.0, -3.0, -5.0, -8.0, -9.0]
+    alone = {z: view().shadow(z) for z in heights}
+    assert [round(alone[z].area) for z in heights[1:]] == [79, 79, 479, 479, 2400]
+    for order in (heights, heights[::-1], [-3.0, -8.0, 0.0, -9.0, -1.0, -5.0]):
+        v = view()
+        for z in order:
+            assert v.shadow(z).symmetric_difference(alone[z]).area < 0.01, (order, z)
+
+
+def test_a_boss_as_high_as_the_first_level_is_left_standing():
+    part = cad.fuse(cad.box(-30, 30, -20, 20, -30, -8), cad.drill(10, (15, 0, -0.5), (0, 0, -1), 10))
+    job = with_solid(part, job_for(["area_finish"], {"type": "step"}, ([-30, -20, -30], [30, 20, 2]), tools=[{**EM10, "dia": 6, "flute_len": 60}], bottom=-8))
+    job["plan"]["operations"][0]["top"] = 2
+    sim = Sim(cloud((11, -3, 19, 3)), 2)
+    sim.run(records_of(job))
+    boss = np.hypot(sim.pts[:, 0] - 15, sim.pts[:, 1]) < 4.9
+    assert boss.any() and sim.h[boss].min() == pytest.approx(0, abs=1e-6)
+
+
+def test_surface_that_neither_ball_nor_end_mill_reaches():
+    """The end of a 3 mm hole that lies on its side in the floor of a slot. The ball leaves it to the waterline below its top;
+    that one has to say that it does not fit, not that nothing was left to do."""
+    part = cad.cut(cad.box(-20, 20, -20, 20, -20, 0), cad.box(-9, 9, -21, 21, -10, 1), cad.drill(3, (0, 0, -10), (1, 0, 0), 9, tip=118))
+    tris, face = solid.triangles(part)
+    n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    cone = [int(f) for f in np.unique(face) if 0.8 < abs(n[face == f][0, 0]) / np.linalg.norm(n[face == f][0]) < 0.9]
+    assert len(cone) == 1
+    ball = {**EM10, "kind": "ball_mill", "dia": 12, "corner_r": 6}
+    job = with_solid(part, job_for(["surface_finish", "waterline_finish"], {"type": "freeform_surface", "faces": [f"f{cone[0]}"]},
+                                   ([-20, -20, -20], [20, 20, 0]), tools=[ball, {**EM10, "t": 2, "dia": 12}], top=-8.5, bottom=-11.5))
+    reasons = [s["reason"] for s in pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"], job["solid"])[0]["info"]["skipped"]]
+    assert len(reasons) == 2 and "finds nothing it can remove" in reasons[0] and "12 mm cutter does not fit" in reasons[1]

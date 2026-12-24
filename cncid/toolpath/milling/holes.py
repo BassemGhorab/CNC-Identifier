@@ -1,10 +1,11 @@
 """Drilling, spot drilling, reaming and tapping cycles, and helical bore milling."""
 import math
 
-from shapely.geometry import LineString, Point
+from shapely.geometry import Point
+from shapely.ops import unary_union
 
 from .curves import Seg
-from .scene import AIR
+from .scene import AIR, between, way_is_free
 from .solid import bites
 
 
@@ -39,28 +40,26 @@ def _check_floor(s, tip):
         z = tip + (s.bottom - tip) * k / 8 + 0.01
         r = s.r * k / 8 - 0.06
         for h in s.holes() if r > 0 else []:
-            if s.view.covered(z, Point(h.real, h.imag).buffer(r)) > 0.01:
+            if s.view.covers(z, Point(h.real, h.imag).buffer(r)):
                 raise ValueError(f"operation {s.op['id']}: the point of the drill would cut into the part, at height {z:.2f} of a hole that "
                                  f"is {2 * s.r:g} mm wide down to {s.bottom:g}; a flat floor needs an end mill")
 
 
 def _groups(s, holes):
-    """[(clear height, holes)]: as low as the material around the holes allows, and together only if the way between is free."""
-    def height(*points):
-        """Clear height for the tool at a hole, or on its way: straight, or both axes at one rate and then the longer one."""
-        (x, y), (u, v) = [(p.real, p.imag) for p in (points[0], points[-1])]
-        d = min(abs(u - x), abs(v - y))
-        bend = (x + math.copysign(d, u - x), y + math.copysign(d, v - y))
-        way = LineString([(x, y), bend, (u, v), (x, y)]).convex_hull if d else LineString([(x, y), (u, v)])
-        shape = (Point(x, y) if len(points) == 1 else way).buffer(s.r + 0.5)
-        return round(s.stock.height(shape, s.bottom) + AIR, 4)
+    """[(clear height, holes)]: as low as the material around the holes allows, and together only if the way between is free,
+    for the drill and for its shank and holder."""
+    def height(*lines):
+        return round(s.stock.height(unary_union(lines).buffer(s.r + 0.5), s.bottom) + AIR, 4)
     out = []
     for h in holes:
-        clear = height(h)
-        if out and height(out[-1][1][-1], h) <= max(out[-1][0], clear) + 0.01:
-            out[-1] = (max(out[-1][0], clear), [*out[-1][1], h])
-        else:
-            out.append((clear, [h]))
+        clear = height(Point(h.real, h.imag))
+        if out:
+            low, group = out[-1]
+            p, q, both = (group[-1].real, group[-1].imag), (h.real, h.imag), max(low, clear)
+            if height(*between(p, q)) <= both + 0.01 and way_is_free(s, p, q, both):
+                out[-1] = (both, [*group, h])
+                continue
+        out.append((clear, [h]))
     return out
 
 

@@ -354,3 +354,40 @@ def test_a_ring_between_a_boss_and_a_wall_gets_a_cutter_that_fits(tmp_path):
     ring = cad.cut(cad.turned([(0, 0), (12, 0), (12, -14), (16, -14), (16, -18), (22, -18), (22, -14), (30, -14), (30, -40), (0, -40)]), cad.box(20, 40, -40, 40, -41, -10))
     gaps = [o["info"]["gap"] for o in planned(ring, tmp_path) if "REST" in o["name"]]
     assert gaps and max(gaps) <= 6
+
+
+def test_corners_that_a_long_cutter_leaves_get_one_of_their_own(tmp_path):
+    """Inner corners R4 all the way down a tall block, and the roof of a notch with R2 that only a tool from the side can round."""
+    tall = cad.cut(cad.box(-20, 20, -20, 20, -60, 0), cad.box(5, 21, 5, 21, -61, 1, r=4), cad.box(12, 21, 5, 21, -61, 1), cad.box(5, 21, 12, 21, -61, 1))
+    ops = planned(tall, tmp_path)
+    assert {o["info"]["gap"] for o in ops if o["name"].startswith("AREA_REST")} == {8.1}
+    notch = cad.cut(cad.box(-32, 32, -22, 22, -30, 0), cad.prism([(-6, -31), (-6, -9, "r", 2), (6, -9, "r", 2), (6, -31)], (0, 23, 0), (1, 0, 0), (0, -1, 0), 14), cad.box(-33, -12, -23, 23, -12, 1))
+    rest = [o for o in planned(notch, tmp_path) if o["name"].startswith("AREA_REST_SIDE")]
+    assert {o["type"] for o in rest} == {"area_rough", "area_finish"} and all(o["info"]["gap"] == 4 and o["plane"]["B"] == 90 for o in rest)
+
+
+def test_a_flat_that_runs_down_into_a_recess_is_finished_from_the_end(tmp_path):
+    hub = cad.turned([(0, 0), (19, 0), (19, -30), (34, -30), (34, -24), (50, -24), (50, -44), (0, -44)])
+    ops = planned(cad.cut(hub, cad.box(15, 19.5, -20, 20, -28, 1)), tmp_path)
+    wall = next(o for o in ops if o["name"] == "WALL_FINISH")
+    assert wall["plane"]["B"] == 0 and (wall["top"], wall["bottom"]) == (-24, -28) and any(o["type"] == "area_finish" and o["plane"]["B"] == 90 for o in ops)
+
+
+def test_a_chamfer_without_room_for_a_cone_is_milled_flat(tmp_path):
+    solid, features = load("bevel", tmp_path, edges(cad.box(-30, 30, -20, 20, -30, 0), 3, lambda x, y, z: z > -0.01 and x > 29.9))
+    slope = next(f for f in features["features"] if f["type"] in ("chamfer", "angled_face"))
+    plan = make_plan(solid.data, features)
+    if slope["type"] == "chamfer":
+        bad = [{"type": "chamfer_mill", "features": [slope["id"]], "front": True, "info": {}, "reason": "too wide"}]
+        plan = make_plan(solid.data, features, avoid=bad)
+    assert [o["plane"]["B"] for o in plan["operations"] if slope["id"] in o["features"]] == [45, 45]
+
+
+def test_contours_are_walked_in_order():
+    """Polygons are made of them: a full circle has its area."""
+    import shapely
+
+    from cncid.planning import live
+    circle = {"segments": [{"kind": "arc", "from": [0, s, 0], "to": [0, -s, 0], "centre": [0, 0, 0], "ccw": True} for s in (-10, 10)]}
+    for d in (UP, DOWN):
+        assert abs(shapely.Polygon(live._trace(circle, d)[:, :2]).area - 100 * math.pi) < 3

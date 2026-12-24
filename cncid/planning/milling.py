@@ -10,7 +10,7 @@ import numpy as np
 
 from ..contracts import schemas
 from .common import EPS, Failures, SIZES, Operations, Side, at_least, end_of, num, standard, tip
-from .live import BODY, FACE, Cut, Live, Refuse, as_wall, axial, channel, is_closed, remains, upright
+from .live import BODY, FACE, Cut, Live, Refuse, as_wall, axial, channel, hollow, is_closed, remains, upright
 
 RULE = SIZES["milling"]
 UP = {"B": 0, "C": 0}
@@ -149,7 +149,7 @@ class Milling:
             made = pair(n, "area", fs, top, low, floor=floor)
             deep, more = min(-low, self.length), []
             round_feet = [f for f in fs if f.get("floor_r") and "depth" in f]
-            if round_feet and (deep > rule["slender"] * min(f["floor_r"] for f in round_feet) or any(
+            if round_feet and (max(f["floor_r"] for f in round_feet) > rule["large_foot"] or deep > rule["slender"] * min(f["floor_r"] for f in round_feet) or any(
                     f["type"] in ("pocket", "slot", "step") and (not f.get("floor_r") or f.get("info", {}).get("sharp_foot")) for f in fs)):
                 for _, c in made:
                     c.more["info"] = {"floor_r": 0}
@@ -172,7 +172,11 @@ class Milling:
                 if not again and level > low + 1 and deep > rule["long_cutter"]:
                     again = [(m, replace(c, name=c.name.replace("AREA", "AREA_REST"), rank=BODY + 0.1)) for m, c in rest]
                 more += again
-            return [*made, *corners(n, fs, low), *more]
+            more = [*corners(n, fs, low), *more]
+            for _, c in more if "floor_r" in made[0][1].more.get("info", {}) else []:       # the feet are cut on their own
+                if c.name.startswith("AREA_REST"):
+                    c.more["info"] = {"floor_r": 0, **c.more.get("info", {})}
+            return [*made, *more]
 
         def deepest(n, fs):
             view = self.live.view(n, [0, 0, -1.0 if (n == 1) == side.front_first else 1.0])[1]
@@ -218,6 +222,12 @@ class Milling:
         for f in self.fs:
             if f["type"] == "outer_profile" and axial(f):
                 out += self.live.notches(f, self.cut_to)
+                r = hollow(f)
+                if r and rule["least_hollow"] <= r < self.length / rule["slender"]:        # its inner corners with a cutter of their own
+                    a, b = sorted(-side.z(f["at"][0][2] + k * f["depth"] * f["dir"][2]) for k in (0, 1))
+                    deep = min(b, self.cut_to)
+                    out += [(1, replace(c, name=f"AREA_REST_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": num(2 * r + 0.1), "floor_r": 0}}))
+                            for _, c in pair(1, "area", [f], level[1] if a < EPS else -a, num(-deep - (rule["overcut"] if deep > self.length - EPS else 0)))]
         for n in (1, 2):
             if surfaces[n]:
                 out += self.surface(n, surfaces[n], areas[n], level[n], deepest, n == 1 and not outlines)

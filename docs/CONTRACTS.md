@@ -79,6 +79,8 @@ heights along the tool axis in the **PLANE** frame.
 - `leave` is material left for finishing: `x` per side for turning (a radius value), `wall` / `floor` for milling.
 - Every feature is in an operation or in `not_planned` with a reason. One operation uses one tool.
 - `info.reach`: how far a grooving insert must reach so that its holder clears a shoulder beside the groove.
+- `info.long`, `info.narrow`: this way was tried and the holder, or the width of the tool, was in the way: take a longer or
+  slimmer one. `info.faces`: only these faces. `info.half`: one of two halves that meet in the middle of the part.
 - `info.gap`: narrowest gap between bosses that the cutter must pass; `info.floor_r`: radius at the foot of a wall that the
   cutter must have. The header of `cncid/planning/__init__.py` lists every other `info` field.
 - `holding.z` is the gripped zone, PART frame. No part of a tool may enter it, a drill's tip

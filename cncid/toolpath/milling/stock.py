@@ -11,7 +11,7 @@ from shapely import affinity
 from shapely.geometry import LineString, MultiPoint, Polygon, box
 
 from ...contracts import frames
-from .solid import thick
+from .solid import thick, union
 
 BIG = 2000.0
 STEP = 1.0          # spacing of the sections where the outline changes gradually
@@ -86,7 +86,7 @@ class Levels(list):
         gone, seen = self.known.get(key, (Polygon(), 0))
         new = [p for h, p in self.log[seen:] if h < z]
         if new:
-            gone = shapely.union_all([gone, *new], grid_size=1e-6)
+            gone = union([gone, *new])
         self.known[key] = gone, len(self.log)
         return gone
 
@@ -95,6 +95,7 @@ class Material:
     def __init__(self, m, stock, outline, removed):
         """`removed`: [(plane_from_part, [(height, polygon)])] of the earlier operations; `outline` of a turned bar."""
         self.m, self.own, self.cache = np.asarray(m, float), Levels(), {}
+        self.state, self.now, self.stacks = 0, {}, {}                   # what is known until the operation cuts again
         if "min" in stock:
             lo, hi = stock["min"], stock["max"]
             pts = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
@@ -141,7 +142,15 @@ class Material:
 
     def section(self, z):
         g = self._before(z)
-        return g.difference(self.own.below(z)) if self.own else g
+        if not self.own:
+            return g
+        if self.state != len(self.own.log):
+            self.state, self.now, self.stacks = len(self.own.log), {}, {}
+        gone = self.own.below(z)
+        key = id(g), id(gone)                                           # both live as long as this state
+        if key not in self.now:
+            self.now[key] = g.difference(gone)
+        return self.now[key]
 
     def _before(self, z):
         """The section when the operation starts. Between two stops it does not change, unless the shape is graded there."""
@@ -156,7 +165,7 @@ class Material:
                     a, b = a[hit], b[hit]
                     q = a[:, :2] + (b - a)[:, :2] * ((z - a[:, 2]) / (b[:, 2] - a[:, 2]))[:, None]
                     parts.append(MultiPoint(q).convex_hull)
-            g = shapely.union_all([p for p in parts if p.geom_type == "Polygon"], grid_size=1e-6) if parts else Polygon()
+            g = union([p for p in parts if p.geom_type == "Polygon"])
             for a, levels in self.cuts:
                 if g.is_empty:
                     break
@@ -168,7 +177,14 @@ class Material:
         """Outline of all material above z. Of heights with the same section before the operation the lowest is enough: higher
         up the operation has taken at least as much."""
         lowest = {id(self._before(h)): h for h in self.heights(z, self.top)}
-        return thick(shapely.union_all([self.section(h) for h in lowest.values()] or [Polygon()]))
+        g = Polygon()
+        for h in lowest.values():                                       # falling: the upper part is mostly known already
+            part = self.section(h)
+            key = id(g) if not g.is_empty else None, id(part)
+            if key not in self.stacks:
+                self.stacks[key] = g.union(part) if not g.is_empty else part
+            g = self.stacks[key]
+        return thick(g)
 
     def height(self, shape, floor=-math.inf):
         """Top of the material under a shape seen from the tool, or `floor` if there is none above it."""

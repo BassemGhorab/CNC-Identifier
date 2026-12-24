@@ -1,5 +1,6 @@
 """The finished solid as area milling needs it: its shadow above a height, its flat floors, and outlines with true arcs."""
 import math
+from functools import cached_property
 
 import numpy as np
 import shapely
@@ -122,7 +123,7 @@ class View:
         self.face, self.normal = face[up], n[up] / size[up][:, None]
         self.low, self.high = self.tris[:, :, 2].min(1), self.tris[:, :, 2].max(1)
         self.flat = self.high - self.low < 1e-6
-        self.shadows = {}
+        self.shadows, self.open_tops = {}, {}
 
     def floors(self, limit=None):
         """Heights of the flat faces that look at the tool."""
@@ -132,36 +133,62 @@ class View:
             t = t[(lo[:, 0] < limit[2]) & (hi[:, 0] > limit[0]) & (lo[:, 1] < limit[3]) & (hi[:, 1] > limit[1])]
         return sorted({round(float(z), 5) for z in t[:, 0, 2]}, reverse=True)
 
-    def slope_tops(self, limit=None):
-        """Heights at which sloping and rounded faces end: above such a height the wall may stand further back."""
+    def slope_tops(self, limit=None, low=-math.inf, high=math.inf):
+        """Heights between low and high at which sloping and rounded faces end: above them the wall may stand further back."""
         out = set()
         for f in np.unique(self.face[~self.flat]):
             t = self.tris[(self.face == f) & ~self.flat]
-            lo, hi = t[:, :, :2].min((0, 1)), t[:, :, :2].max((0, 1))
-            if limit is None or lo[0] < limit[2] and hi[0] > limit[0] and lo[1] < limit[3] and hi[1] > limit[1]:
-                top = round(float(t[:, :, 2].max()), 5)             # not the inside of a cross hole: material covers that
-                if joined(t, -math.inf).difference(self.shadow(top + SKIN)).area > 0.5:
+            lo, hi, top = t[:, :, :2].min((0, 1)), t[:, :, :2].max((0, 1)), round(float(t[:, :, 2].max()), 5)
+            if low < top < high and (limit is None or lo[0] < limit[2] and hi[0] > limit[0] and lo[1] < limit[3] and hi[1] > limit[1]):
+                if f not in self.open_tops:                         # not the inside of a cross hole: material covers that
+                    self.open_tops[f] = joined(t, -math.inf).difference(self.shadow(top + SKIN)).area > 0.5
+                if self.open_tops[f]:
                     out.add(top)
         return out
 
+    @cached_property
+    def ends(self):
+        """Heights at which a face ends upwards: just below, more of the part may stand in the way than above."""
+        return sorted({round(float(self.high[self.face == f].max()), 5) for f in np.unique(self.face)})
+
     def shadow(self, z):
         """Outline of everything of the solid that lies above z."""
-        key = round(z, 6)
+        key = z = round(z, 6)
         if key not in self.shadows:
-            higher = min((k for k in self.shadows if k > key), default=None)        # only what lies between is new
-            use = self.high > z if higher is None else (self.high > z) & (self.low < higher)
+            higher = min((k for k in self.shadows if k > key), default=None)        # only what lies between is new, and what
+            use = self.high > z if higher is None else (self.high > z) & (self.low <= higher)       # is exactly that high
             parts = [] if higher is None else [self.shadows[higher]]
             parts += [joined(self.tris[use & (self.face == f)], z) for f in np.unique(self.face[use])]
-            self.shadows[key] = tidy(shapely.union_all([p for p in parts if not p.is_empty], grid_size=1e-5)) if parts else Polygon()
+            self.shadows[key] = tidy(union(parts, 1e-5)) if parts else Polygon()
         return self.shadows[key]
 
-    def covered(self, z, shape):
-        """Area of a small shape that lies under something of the solid above z."""
+    def covers(self, z, shape, least=0.01):
+        """Does more than `least` mm2 of a small shape lie under something of the solid above z?"""
         x0, y0, x1, y1 = shape.bounds
         t = self.tris[self.high > z]
         t = t[(t[:, :, 0].min(1) < x1) & (t[:, :, 0].max(1) > x0) & (t[:, :, 1].min(1) < y1) & (t[:, :, 1].max(1) > y0)]
-        parts = shapely.intersection(_above(t, z), shape)
-        return shapely.union_all(parts[shapely.area(parts) > 0], grid_size=1e-6).area
+        t = _above(t, z)
+        shapely.prepare(shape)
+        parts = shapely.intersection(t[shapely.intersects(shape, t)], shape)
+        size = shapely.area(parts)
+        if size.sum() <= least or size.max() > least:               # clear without the long way
+            return bool(size.sum() > least)
+        return union(parts[size > 0]).area > least
+
+
+def union(shapes, grid=1e-6):
+    """Everything in one shape, on a grid that closes the hairline cracks between neighbours. To round the finished union is much
+    quicker than to unite on the grid, with the same result. GEOS cannot do every shape every way: then the slower ones."""
+    shapes = [g for g in shapes if g is not None and not g.is_empty]
+    for ways in (lambda: shapely.set_precision(shapely.union_all(shapes), grid), lambda: shapely.union_all(shapes, grid_size=grid),
+                 lambda: shapely.union_all([g.buffer(2e-5, join_style="mitre") for g in shapes]).buffer(-2e-5, join_style="mitre")):
+        try:
+            g = ways()
+            if g.is_valid:
+                return g
+        except shapely.GEOSException:
+            continue
+    raise ValueError("the outline of the part could not be put together at one height")
 
 
 def joined(tris, z):
@@ -177,7 +204,7 @@ def joined(tris, z):
             return g
     except shapely.GEOSException:
         pass
-    return shapely.union_all(polys, grid_size=1e-5)
+    return union(polys, 1e-5)                                       # a rounded face folds over a hair where it turns upright
 
 
 def _above(tris, z):
@@ -237,7 +264,7 @@ def wall(s, z):
     *rounded, (corner, _) = profile(s.tool)
     clean = s.view.shadow(z + corner + SKIN / 4)                    # above its rounded corner: the true line of the wall
     foot = [s.view.shadow(z + h + FOOT).buffer(-inset - _play(h, s.tool), 32) for h, inset in rounded]
-    return shapely.union_all([clean, *foot], grid_size=1e-6) if foot else clean
+    return union([clean, *foot]) if foot else clean
 
 
 def bites(s, centres, z):

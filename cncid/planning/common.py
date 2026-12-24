@@ -72,9 +72,11 @@ class Failures:
         self.entries, self.other = [], []                       # other: the same operation once more with another tool comes first
         for e in entries:
             info, reason = e.get("info") or {}, e.get("reason", "")
-            wish = "long" if "would run into" in reason else "narrow" if "does not fit between" in reason else None
+            wish = "long" if "would run into" in reason else "narrow" if "does not fit between" in reason or "does not fit where" in reason else None
             entry = e["type"], set(e["features"]), e.get("front"), info
-            if wish and "groove" not in e["type"] and not info.get(wish):
+            if "groove" in e["type"]:                           # an insert has one reach; only its width can change
+                wish = "narrow" if "cannot reach" in reason else None
+            if wish and not info.get(wish):
                 self.other.append((*entry[:3], wish))
             else:
                 self.entries.append(entry)

@@ -114,24 +114,31 @@ def _countersink(s, path):
     for f in (s.features[i] for i in s.op["features"]):
         if abs(f.get("csink_angle", s.tool.get("point_angle", 90)) - s.tool.get("point_angle", 90)) > 0.5:
             raise ValueError(f"operation {s.op['id']}: the countersink of {f['id']} has {f['csink_angle']:g} degrees, the cutter {s.tool.get('point_angle', 90):g}")
-    use = min(want, 0.9 * s.r)                                      # radius of the cutter that makes the rim
-    low = z - (use - tip) / grow
+    width = max(want - s.op.get("info", {}).get("hole_dia", 0) / 2, 0.05) if "hole_dia" in s.op.get("info", {}) else 0.05
+    top, least = min(want, 0.9 * s.r), min(want, 0.9 * s.r, tip + width * 1.05 + 0.05)
     for c in s.holes():
-        line = Point(c.real, c.imag).buffer(max(want - use, 1e-3), 32)     # where the axis of the cutter goes
-        if not _fits(s, line, low):
+        # the higher up the cone the better, as far as there is room below its tip and beside it
+        for use in [*(top + (least - top) * k / 8 for k in range(9)), min(want, s.r - 0.02)]:
+            low, off = z - (use - tip) / grow, want - use
+            if off < 0.05:
+                segs = [Seg(c, c)]
+            else:
+                size, a = min(off / 2, s.r), c + off                # on and off along a quarter circle, inside the hole
+                into, out = Seg(a - size - 1j * size, a, a - size), Seg(a, a - size + 1j * size, a - size)
+                segs = [into, Seg(a, 2 * c - a, c), Seg(2 * c - a, a, c), out]
+            line = Point(c.real, c.imag).buffer(1e-3) if off < 0.05 else curves.line_string(segs)
+            if _fits(s, line, low):
+                break
+        else:
             raise ValueError(f"operation {s.op['id']}: the {s.tool['dia']:g} mm countersink does not fit between the walls beside the hole near "
                              f"X{c.real:.1f} Y{c.imag:.1f} of its plane")
-        clear = max(z, s.stock.height(_disc(c, max(want, want - use + s.r) + 0.5), s.bottom)) + AIR
-        if want - use < 0.05:
+        clear = max(z, s.stock.height(line.buffer(s.r + 0.5), s.bottom)) + AIR
+        if off < 0.05:
             path.down(c, clear, clear)
             path.line(z=low, f=path.plunge)
         else:
-            path.down(c, low, clear)                                # the cone is wider than the hole: down at feed
-            a = c + want - use
-            path.seg(Seg(c, a, (a + c) / 2))
-            path.seg(Seg(a, 2 * c - a, c))
-            path.seg(Seg(2 * c - a, a, c))
-            path.seg(Seg(a, c, (a + c) / 2))
+            path.down(segs[0].a, low, clear)                        # the cone is wider than the hole: down at feed
+            path.loop(segs)
         path.rapid(z=clear)
 
 
@@ -193,13 +200,16 @@ def beside(s, loop, d):
 
 
 def _fits(s, line, z):
-    """The cutter touches nothing of the finished part beyond a hair when it goes along this line."""
+    """The cutter touches nothing of the finished part beyond a hair when it goes along this line. The cone grows and the part
+    changes with the height, so every height counts at which something of the part ends, and enough of them between."""
     if s.view is None:
         return True
     tip, grow = _cone(s)
-    for h in (0.02, BELOW / 2, BELOW, BELOW + 0.5, (s.r - tip) / grow + 0.5):
+    full = max((s.r - tip) / grow, 0) + 0.01                        # from here on it is a cylinder, and the part only gets less
+    ends = [e - z - 0.01 for e in s.view.ends if z < e - 0.01 < z + full]
+    for h in sorted({0.02, full, *(k * 0.25 for k in range(1, int(full / 0.25) + 1)), *ends}):
         r = min(s.r, tip + h * grow) - 0.03
-        if r > 0 and s.view.shadow(z + h).intersection(line.buffer(r)).area > 0.01:
+        if r > 0 and s.view.covers(z + h, line.buffer(r)):
             return False
     return True
 

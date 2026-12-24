@@ -90,6 +90,21 @@ def channel(f, faces):
     return (width + 0.7, max(zs), min(zs)) if zs else None
 
 
+def hollow(f):
+    """The smallest radius of the inner corners that an outline has, or None."""
+    if not f.get("contour", {}).get("closed"):
+        return None
+    shape = shapely.Polygon(_trace(f["contour"], f["dir"])[:, :2]).buffer(0)
+    out = []
+    for s in f["contour"]["segments"]:
+        if s["kind"] == "arc":
+            a, b, c = (np.array(s[k][:2], float) for k in ("from", "to", "centre"))
+            middle = _trace({"segments": [s]}, f["dir"])[8, :2]
+            if not shape.contains(shapely.Point(middle + 0.05 * (c - middle) / np.linalg.norm(c - middle))):
+                out.append(float(np.linalg.norm(a - c)))
+    return min(out, default=None)
+
+
 def upright(f, faces):
     """Is this a smooth wall that stands along the tool? No tool sees it as a surface; it is cut like any other wall."""
     if f["type"] not in ("freeform_surface", "fillet") or "dir" not in f or len(f.get("info", {}).get("dirs", [])) > 1:
@@ -108,17 +123,18 @@ def as_wall(f, faces):
 
 
 def _trace(contour, direction):
-    """Points along a contour, arcs included. Arcs are counter-clockwise as seen by the tool."""
+    """Points along a contour in their order, arcs included. Arcs are counter-clockwise as seen by the tool."""
     out, axis = [], -np.asarray(direction, float)
     for s in contour["segments"]:
         a, b = np.array(s["from"], float), np.array(s["to"], float)
-        out += [a, b]
+        out.append(a)
         if s["kind"] == "arc":
             c = np.array(s["centre"], float)
             u, sign = a - c, 1 if s.get("ccw", True) else -1
             v = np.cross(axis, u) * sign
             sweep = math.atan2((b - c) @ v, (b - c) @ u) % math.tau or math.tau
             out += [c + u * math.cos(t) + v * math.sin(t) for t in np.linspace(0, sweep, 17)[1:-1]]
+        out.append(b)
     return np.array(out)
 
 
@@ -338,14 +354,24 @@ class Live:
                     out.append((setup, Cut(POCKET, f"pocket_{kind}", f"{name}_{kind.upper()}", [f["id"]], p, z, z - half,
                                            z - half - RULE["cutter_clearance"] if p["B"] < 1e-6 else low, {**more, "info": {"half": True}})))
             return out
-        if f.get("floor_r") and f.get("info", {}).get("sharp_foot"):        # a sharp cutter for one wall, a rounded one for the other
-            feet = [(f"{name}_FINISH", {"info": {"floor_r": 0}}), (f"{name}_FOOT", {"info": {"floor_r": f["floor_r"]}})]
+        base = f.get("floor_r", 0)
+        if base and any(self.failed(kinds, f["id"], None, floor_r=r) for r in (None, base)):        # no bull-nose gets there: sharp, then steps
+            base, feet = 0, [(f"{name}_FINISH", {"info": {"floor_r": 0, **self._between_feet(f)}})]
+        elif base and f.get("info", {}).get("sharp_foot"):        # a sharp cutter for one wall, a rounded one for the other
+            feet = [(f"{name}_FINISH", {"info": {"floor_r": 0, **self._between_feet(f)}}), (f"{name}_FOOT", {"info": {"floor_r": f["floor_r"]}})]
         else:
             feet = [(f"{name}_FINISH", {})]
         return [(n, Cut(POCKET, "pocket_rough", f"{name}_ROUGH", [f["id"]], plane, top, bottom, low, {"leave": leave, **feet[0][1]})),
-                *((n, Cut(POCKET, "pocket_finish", title, [f["id"]], plane, top, bottom, low, more)) for title, more in feet), *self.larger_feet(f, n, bottom, low)]
+                *((n, Cut(POCKET, "pocket_finish", title, [f["id"]], plane, top, bottom, low, more)) for title, more in feet), *self.larger_feet(f, n, bottom, low, base)]
 
-    def larger_feet(self, f, n, bottom, low):
+    def _between_feet(self, f):
+        """The way that a square cutter has round an island, beside a foot that it must stay off."""
+        islands = [shapely.Polygon(_trace({"segments": loop}, f["dir"])[:, :2]) for loop in f["contour"].get("islands", [])] if axial(f) else []
+        wall = shapely.Polygon(_trace(f["contour"], f["dir"])[:, :2]).exterior if islands else None
+        gap = min((wall.distance(i) for i in islands), default=0) - f["floor_r"]
+        return {"gap": num(gap)} if 2.6 < gap < RULE["wide_gap"] else {}
+
+    def larger_feet(self, f, n, bottom, low, base):
         """A foot with a larger radius than the others of a pocket: the cutter for those goes down it in steps."""
         if not f.get("floor_r") or f.get("through"):
             return []
@@ -353,10 +379,10 @@ class Live:
         for g in self.part["faces"]:
             if g["id"] in f["faces"] and not g.get("outward", True):
                 r = g.get("minor_radius") if g["surface"] == "torus" else g["radius"] if g["surface"] == "cylinder" and abs(np.dot(g["axis"], d)) < 0.01 else 0
-                if r and r > f["floor_r"] + 0.05:
+                if r and r > base + 0.05:
                     feet.setdefault(num(r), []).append(g["id"])
         plane = self.view(n, d if self.tilt(n, d) < 1e-6 else -d)[0]
-        return [(n, Cut(POCKET + 0.1, "waterline_finish", "FOOT_FINISH", [f["id"]], plane, bottom + r, bottom, low, {"info": {"faces": ids, "floor_r": f["floor_r"]}}))
+        return [(n, Cut(POCKET + 0.1, "waterline_finish", "FOOT_FINISH", [f["id"]], plane, bottom + r, bottom, low, {"info": {"faces": ids, "floor_r": base, **self._between_feet(f)}}))
                 for r, ids in sorted(feet.items())]
 
     def area(self, f, n):
@@ -514,11 +540,9 @@ class Live:
 
     def notches(self, f, deep):
         """Sharp inner corners of an outline, which no upright cutter gets into, from the side along one of their two walls."""
-        lines = [s for s in f.get("contour", {}).get("segments", [])]
-        if not f["contour"].get("closed") or f["depth"] > deep + EPS:
+        if not f.get("contour", {}).get("closed") or f["depth"] > deep + EPS:
             return []
-        shape, out, n = shapely.Polygon(_trace(f["contour"], f["dir"])[:, :2]).buffer(0), [], 1
-        ways = []
+        shape, lines, ways, out, n = shapely.Polygon(_trace(f["contour"], f["dir"])[:, :2]).buffer(0), f["contour"]["segments"], [], [], 1
         for s, t in zip(lines, lines[1:] + lines[:1]):
             if s["kind"] != "line" or t["kind"] != "line":
                 continue
@@ -535,8 +559,21 @@ class Live:
             bottom, room = seen[:, 2].min(), RULE["into_raw"]
             limit = [num(v) for v in (seen[:, 0].min() - room, seen[:, 1].min() - room, seen[:, 0].max() + room, seen[:, 1].max() + room)]
             low = self._side_low(n, plane, points, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])
-            out += [(n, Cut(rank, f"area_{kind}", f"SIDE_{kind.upper()}", [f["id"]], plane, bottom + height, bottom, low, {"info": {"limit": limit}, **more}))
-                    for rank, kind, more in ((AREA_ROUGH, "rough", {"leave": dict(RULE["leave"])}), (AREA_FINISH, "finish", {}))]
+            info, (a, b) = {"limit": limit}, floor
+            if shape.contains(shapely.Point(b + 0.05 * (b - a) / np.linalg.norm(b - a) + 0.05 * up)):          # a slot: walls at both ends
+                info["gap"] = num(np.linalg.norm(b - a))
+            cuts = [(AREA_ROUGH, "rough", "SIDE_ROUGH", info, {"leave": dict(RULE["leave"])}), (AREA_FINISH, "finish", "SIDE_FINISH", info, {})]
+            # rounded corners that stand along the tool here, though not for a tool from the end
+            lo, hi = points.min(0) - 0.05, points.max(0) + 0.05 + np.abs([*up, 0]) * height
+            tight = [g for g in self.part["faces"] if g["surface"] == "cylinder" and not g.get("outward", True) and abs(np.dot(g["axis"][:2], up)) > 0.999
+                     and (np.array(g["box"][0]) > lo - np.abs([*up, 0]) * height).all() and (np.array(g["box"][1]) < hi).all() and g["area"] < math.pi * g["radius"] * height]
+            if tight and 2 * min(g["radius"] for g in tight) < info.get("gap", RULE["wide_gap"]):
+                around = np.array([view([g["box"][i][0], g["box"][j][1], g["box"][k][2]])[:2] for g in tight for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+                wide = 2 * max(g["radius"] for g in tight)
+                rest = {"limit": [num(v) for v in (*(around.min(0) - wide), *(around.max(0) + wide))], "gap": num(2 * min(g["radius"] for g in tight))}
+                cuts += [(AREA_ROUGH + 0.1, "rough", "AREA_REST_SIDE_ROUGH", rest, {"leave": dict(RULE["leave"])}),
+                         (AREA_FINISH + 0.1, "finish", "AREA_REST_SIDE_FINISH", rest, {})]
+            out += [(n, Cut(rank, f"area_{kind}", name, [f["id"]], plane, bottom + height, bottom, low, {"info": dict(i), **more})) for rank, kind, name, i, more in cuts]
         return out
 
     def _notch(self, shape, corner, end, up):
@@ -610,6 +647,16 @@ class Live:
             return self.pocket(f, n)
         if kind == "t_slot":
             return self.t_slot(f, n)
+        if kind == "chamfer" and self.failed(("chamfer_mill",), f["id"]):       # no room for a cone: an end mill square to it
+            own = [g for g in self.part["faces"] if g["id"] in f["faces"]]
+            if all(g["surface"] == "plane" and np.dot(g["normal"], own[0]["normal"]) > 0.9999 and np.dot(np.subtract(g["origin"], own[0]["origin"]), g["normal"]) < 0.01
+                   for g in own):
+                normal, box = np.array(own[0]["normal"], float), self._corners(f)
+                middle = (box.min(0) + box.max(0)) / 2
+                at = middle - ((middle - own[0]["origin"]) @ normal) * normal
+                face = {"id": f["id"], "type": "angled_face", "faces": f["faces"], "normal": normal.tolist(), "dir": (-normal).tolist(), "at": [at.tolist()],
+                        "size": [float(np.ptp(box, 0).max())] * 2}
+                return self.area(face, next(m for m in (n, 3 - n) if self.tilt(m, -normal) < 1e-6))
         if kind in ("chamfer", "fillet"):
             return self.edge(f, n)
         if f.get("info", {}).get("wall"):

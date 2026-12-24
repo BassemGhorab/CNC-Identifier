@@ -25,6 +25,7 @@ turning:
   deep_bore: 5          # bores deeper than this many diameters are drilled to size, from both ends
   bore_overrun: 0.5     # through bores are bored this far past the end of the part ...
   bar_overrun: [3, 1.5] # ... and a boring bar needs this much room behind the end of its cut: wanted, and least if the grip is short
+  run_out: 3            # so far beyond the edge of a bore nothing may stand that a turning tool would hit
   beside: 2             # so far beside a groove the stock may still be as high as the shoulder there
   short_flat: 15        # the cutter for a flat gets no wider than one that is shorter than this
   profile_fall: 50      # steepest fall of the profile, in degrees from the axis, that a slim profile insert follows
@@ -59,6 +60,8 @@ milling:
   into_raw_free: 6      # of that, what side_reach covers already; the rest moves the jaws further away
   cone: 20              # no countersink cutter is pointed over more than this width
   slender: 8            # corners that are tighter than the depth of their area by this factor get a cutter of their own
+  large_foot: 3         # a floor radius beyond this is not cut with the area but after it
+  least_hollow: 1.5     # inner corners of an outline from this radius on get a cutter of their own, if they are slender
   long_cutter: 45       # deeper areas need a long cutter; floors higher up get a shorter one as well
   deep_slot: 5          # slots in an outline deeper than this many widths are cut in halves, from both ends
   deep_hole: 10         # through holes deeper than this many diameters are drilled from both ends
