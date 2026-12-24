@@ -81,6 +81,7 @@ One JSON record per line: `program`, every `setup`, every `tool`, then operation
 - Every operation starts and ends with a `rapid` to a point clear of stock and holding.
 - `arc`: `centre` absolute, `axis` `"z"` for milling and `"y"` for turning, `ccw` seen from the positive end of that axis.
   For both this makes `ccw: true` a `G03`. An arc in the XY plane may change Z evenly: that is a helix.
+  Equal start and end mean a full circle; the G-code writer splits it.
 - `cycle`: `at` = `[x, y]` positions, `clear` and `bottom` = heights of the tool point, `peck` = step. The tool goes at
   rapid to each position at `clear`, feeds to `bottom`, and returns to `clear`.
 - `f` is in the `feed_unit` of its `op`.
