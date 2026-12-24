@@ -233,7 +233,7 @@ def test_floor_radius_needs_a_matching_corner():
     result = select(*pocket(60, 40, 6, 10, floor_r=1))
     assert {(t["kind"], t["corner_r"]) for t in result["tools"]} == {("bull_mill", 1)}
     assert select(*pocket(60, 40, 6, 10, floor_r=5))["tools"][0]["kind"] == "ball_mill"
-    odd = select(*pocket(60, 40, 6, 10, floor_r=0.7))
+    odd = select(*pocket(60, 40, 6, 10, floor_r=0.65))
     assert odd["tools"][0]["corner_r"] == 0.8 and "floor" in odd["refused"][0]["reason"]
 
 
@@ -442,7 +442,9 @@ def test_falling_profile_needs_a_slimmer_insert():
     for angle in (45, 60):
         tool = insert(angle)["tools"][0]
         assert tool["insert_angle"] == 35 and 180 - 35 - tool["lead_angle"] >= angle
-    refusal = select(*turned([(20, 0), (20, -20), (15, -20), (15, -60)]))["refused"][0]
+    square = select(*turned([(15, 0), (20, -10), (20, -20), (15, -20), (15, -60)]))      # the wall belongs to the other side
+    assert square["tools"][0]["insert_angle"] == 55 and "Z-20 is not cut here" in square["assignments"][0]["info"]["notes"][0]
+    refusal = select(*turned([(20, 0), (20, -20), (15, -20), (15, -40), (20, -40), (20, -60)]))["refused"][0]
     assert "falls by 90" in refusal["reason"] and refusal["closest"].startswith("VNMG")
 
 
@@ -775,3 +777,49 @@ def test_rest_cut_beside_a_high_wall_gets_a_long_neck():
 def test_rest_cut_is_refused_rather_than_done_with_a_bigger_cutter():
     refused = rest(3, 60)["refused"]
     assert len(refused) == 2 and "already cut" in refused[0]["reason"]
+
+
+def test_nearly_the_floor_radius_is_near_enough():
+    """R0.5 in a foot of R0.4 leaves 0.04 mm; R0.3 would cut into it, and an exact one wins."""
+    for r, corner in ((0.4, 0.5), (1.9, 2), (1, 1), (0.8, 0.8)):
+        result = select(*pocket(60, 40, 6, 10, floor_r=r))
+        tool, a = by_op(result)[2]
+        assert not result["refused"] and tool["corner_r"] == corner
+        assert ("instead of" in str(a.get("info"))) == (corner != r)
+    assert select(*pocket(60, 40, 6, 10, floor_r=2.1))["refused"]
+
+
+@pytest.mark.parametrize("kind", ["drill", "ream", "bore_mill"])
+def test_floor_radius_of_the_feature_does_not_disturb_hole_tools(kind):
+    hole = {"type": "pocket", "closed": True, "size": [8, 8], "corner_r": 4, "floor_r": 1, "depth": 10}
+    assert select(*milled(hole, {"type": kind, "dia": 8, "bottom": -10}))["tools"][0]["kind"] in ("drill", "reamer", "end_mill")
+
+
+def test_milled_bore_is_a_hole_for_the_boring_bar():
+    def finish(bottom, deep=0.5):
+        mill = {"type": "bore_mill", "mode": "mill", "features": ["F1"], "dia": 25, "top": 0, "bottom": bottom}
+        return select(*turned(inner=[(13, 0), (12.5, -0.5), (12.5, -20)], op="id_finish", before=[mill], z_range=[0, -deep]))
+    assert by_op(finish(-5))[2][0]["min_bore"] <= 25
+    assert "no hole" in finish(-5, deep=12)["refused"][0]["reason"]         # only as far as it is milled
+
+
+def test_round_floor_of_a_blind_hole_counts_for_its_bore_mill_only():
+    hole = {"type": "hole", "dia": 12, "depth": 15, "through": False, "floor_r": 2, "cbore_dia": 20, "cbore_depth": 5}
+    result = select(*milled(hole, {"type": "drill", "name": "PILOT_DRILLING", "dia": 10, "bottom": -5}, {"type": "bore_mill", "dia": 12, "bottom": -15},
+                            {"type": "bore_mill", "name": "COUNTERBORE", "dia": 20, "bottom": -5}))
+    got = by_op(result)
+    assert not result["refused"] and got[2][0]["corner_r"] == 2 and got[3][0]["corner_r"] == 0
+
+
+@pytest.mark.parametrize("hollow, biggest", [(6, 10), (4, 6), (3, 6)])
+def test_ball_along_given_faces_fits_their_hollow(hollow, biggest):
+    """The foot of a 60 mm wall, cut from B45: the ball follows one hollow face, and only Milling can judge the room move by move."""
+    step = {"type": "step", "open": True, "size": [57, 55], "depth": 60, "floor_r": hollow, "at": [[0, 0, 0]]}
+    foot = {"id": "f9", "surface": "cylinder", "area": 1, "box": [[0, -20, -60], [hollow, 20, -60 + hollow]], "origin": [hollow, 0, -60 + hollow],
+            "axis": [0, 1, 0], "radius": hollow, "outward": False}
+    wall = {"id": "f8", "surface": "plane", "area": 1, "box": [[0, -20, -60], [0, 20, 0]], "origin": [0, 0, 0], "normal": [1, 0, 0]}
+    op = {"type": "surface_finish", "plane": {"B": 45, "C": 0}, "top": -38, "bottom": -43, "info": {"faces": ["f9"]}}
+    result = select(*milled(step, op, faces=[wall, foot]))
+    assert not result["refused"] and result["tools"][0]["kind"] == "ball_mill"
+    assert result["tools"][0]["dia"] <= min(biggest, 2 * hollow)
+    assert "hollow" in select(*milled(step, op, faces=[wall, {**foot, "radius": 1}]))["refused"][0]["reason"]

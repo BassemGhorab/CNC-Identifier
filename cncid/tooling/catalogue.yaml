@@ -331,6 +331,13 @@ families:
     fields: [dia, shank_dia, l1, flute_len]
     rows: [[6, 6, 75, 30], [8, 8, 100, 40], [10, 10, 100, 40], [12, 12, 150, 45]]
 
+  # with a long ground neck [G] (articles 3855 and 3360)
+  - id: "BALL_D{dia}_NECK{reach}"
+    name: "D{dia}_BALLMILL_LONG_NECK"
+    common: {kind: ball_mill, flutes: 2}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
+    rows: [[6, 6, 5.6, 80, 6, 39], [8, 8, 7.6, 100, 7, 59], [10, 10, 9.6, 120, 8, 73], [12, 12, 11.5, 120, 10, 68], [12, 12, 11.5, 150, 18, 103]]
+
   # ---- indexable face mills, 90 degrees. Diameters are ISO 6462; teeth, insert depth, height and arbor are UNVERIFIED
   - id: "FACE_D{dia}_R{corner_r}"
     name: "D{dia}_FACEMILL_R{corner_r}"

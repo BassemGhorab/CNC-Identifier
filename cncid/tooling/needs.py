@@ -207,12 +207,13 @@ class Profile:
         to_setup = lambda p: np.array([sign * p[0], m[2][2] * p[1] + m[2][3]])       # noqa: E731  height towards the tool, z
         self.slope, self.slope_z, self.rise, self.rise_z = 0.0, None, 0.0, None
         self.fillet, self.sharp, self.radii = None, [], []
+        self.falls, self.widest = [], -math.inf                             # (degrees, z) in order of the feed, up to the last widest place
         end = min(m[2][2] * z + m[2][3] for z in op.get("z_range", (0,)))
         way = [(p[0], s.get("feature")) for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
                if m[2][2] * p[1] + m[2][3] >= end - 1e-6]
         self.way_in = min((r for r, _ in way), default=None)                # tightest place on the way into a bore, and whose it is
         self.way_owner = {f for r, f in way if r < self.way_in + 1e-6}
-        before = None
+        before, up_to = None, (0, 0)
         profile = features.get("turned_profile", {}).get("inner" if inner else "outer", [])
         for s in profile[::-1] if turned else profile:
             a, b = (s["to"], s["from"]) if turned else (s["from"], s["to"])
@@ -227,10 +228,14 @@ class Profile:
             p, q = to_setup(a), to_setup(b)
             # seen from inside an arc changes its sense; turned over it does so twice
             ds = _directions(s["kind"], p, q, centre, s.get("ccw", False) ^ inner)
+            if p[0] > self.widest - 1e-6:
+                self.widest, up_to = max(p[0], self.widest), (len(self.falls), len(self.sharp))
             for d in ds:
                 fall = math.degrees(math.atan2(-d[0], -d[1])) if d[0] < -1e-6 else 0.0
                 if fall > self.slope + 1e-6:
                     self.slope, self.slope_z = round(fall, 3), a[1]
+                if fall:
+                    self.falls.append((round(fall, 3), a[1]))
                 climb = math.degrees(math.atan2(d[0], -d[1])) if d[0] > 1e-6 else 0.0
                 if climb > self.rise + 1e-6:
                     self.rise, self.rise_z = round(climb, 3), a[1]
@@ -241,6 +246,9 @@ class Profile:
             if before is not None and ds[0] @ (-before[1], before[0]) > SHARP:
                 self.sharp.append(a[1])
             before = ds[-1]
+            if q[0] > self.widest - 1e-6:
+                self.widest, up_to = max(q[0], self.widest), (len(self.falls), len(self.sharp))
+        self.falls, self.sharp_before = self.falls[:up_to[0]], self.sharp[:up_to[1]]
 
 
 def groove(f, features):

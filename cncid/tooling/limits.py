@@ -7,6 +7,7 @@ import numpy as np
 from ..contracts import frames
 from . import needs
 
+CLOSE_FOOT = 0.1            # a corner radius this much above the floor's leaves 0.04 mm, less than the Verifier's 0.05
 FOOT = 0.5                  # corner radius a rest cut may leave at the foot of a wall if no square cutter reaches it
 ROOM = 1.0                  # mm between the holder and the material it stands over
 SHARP_NOSE = 0.4            # largest fillet that may stay in a turned corner drawn sharp, CONTRACTS.md section 8
@@ -95,6 +96,9 @@ class Job:
         ready = [o["dia"] for o in plan["operations"] if o["id"] < op["id"] and o["type"] == "drill" and o.get("dia")
                  and (o["mode"] == "turn" or on_axis & set(o["features"]))]
         bored = any(o["id"] < op["id"] and o["type"] == "id_rough" for o in plan["operations"])
+        # a milled bore counts as far down as it goes; across the setups the depth cannot be compared
+        ready += [o["dia"] for o in plan["operations"] if o["id"] < op["id"] and o["type"] == "bore_mill" and o.get("dia") and on_axis & set(o["features"])
+                  and (o["setup"] != op["setup"] or -o["bottom"] >= self.deep - 0.01)]
         ready.append(plan["stock"].get("bore", 0))
         finished = 2 * (self.profile.way_in or min(self.profile.radii, default=0)) or self.first("dia") or 0
         if op["type"] == "id_rough" or not bored:
@@ -134,9 +138,16 @@ class Job:
         self.floor = op.get("info", {}).get("floor_r", max((f.get("floor_r", 0) for f in self.fs), default=0))
         self.width = min((v for f in self.fs if f["type"] in ("slot", "keyway", "pocket", "t_slot") for v in
                           (f.get("width"), f.get("neck_width"), *(f.get("size") or [None] if not f.get("open") else [None])) if v), default=None)
-        if self.type == "bore_mill":                                        # the hole itself has no floor radius, its operation may
-            self.floor = op.get("info", {}).get("floor_r", 0)
+        if self.type == "bore_mill":                                        # the foot of a blind hole counts only for the cut that makes it
+            foot = next((f["floor_r"] for f in self.fs if f["type"] == "hole" and f.get("floor_r") and not f.get("through")
+                         and abs(f["dia"] - (self.dia or 0)) < 1e-3), 0)
+            self.floor = op.get("info", {}).get("floor_r", foot)
             self.kinds = ["bull_mill"] if self.floor > 0 else ["end_mill"]
+        # the faces a ball is to follow, and the tightest hollow among them
+        self.follows = op.get("info", {}).get("faces") if self.type == "surface_finish" else None
+        hollows = [g.get("minor_radius", 0) if g["surface"] == "torus" else g["radius"] for g in part["faces"]
+                   if g["id"] in (self.follows or []) and g["surface"] in ("cylinder", "torus", "sphere") and not g.get("outward", True)]
+        self.hollow = min((r for r in hollows if r), default=None)
         self.head, self.gap = None, op.get("info", {}).get("gap")           # gap: the narrowest way between bosses
         self.edge = max((f["depth"] for f in self.fs if f["type"] == "fillet" and "depth" in f), default=None) if self.type == "surface_finish" else None
         if self.type in ("tap", "ream", "drill", "bore_mill") and not self.dia:
@@ -153,7 +164,7 @@ class Job:
             sizes = [f["size"] for f in self.fs if f.get("size")]
             box = np.array([frames.point(view, [x, y, z]) for x in _ends(part, 0) for y in _ends(part, 1) for z in _ends(part, 2)])
             self.width = max((min(s) for s in sizes), default=float(min(np.ptp(box[:, :2], axis=0))))
-        elif self.floor > 0 and self.type not in ("bore_mill", "surface_finish", "waterline_finish"):
+        elif self.floor > 0 and not holes and self.type not in ("surface_finish", "waterline_finish"):
             self.kinds = ["bull_mill", "ball_mill"]
         if self.sharp:
             self._compromise()
@@ -167,8 +178,20 @@ class Job:
         size = min(12.0, max(10.0, self.depth / 3)) if opened else max(3.0, self.depth / 3)
         self.target = size if self.type.endswith("finish") else 2 * size
 
+    def _ends_at_the_widest(self):
+        """No insert follows the last wall down: leave out what falls behind the widest place, for the other side to cut."""
+        p = self.profile
+        slope, z = max(p.falls, default=(0.0, None))
+        if slope >= p.slope - 1e-6:
+            return False
+        self.extra.append(f"stops at the widest diameter: the wall that falls behind it at Z{p.slope_z:g} is not cut here")
+        p.slope, p.slope_z, p.sharp = slope, z, p.sharp_before
+        return True
+
     def relax(self):
-        """Nothing follows all the walls of an open area: allow a cutter that leaves material in the tight places."""
+        """Nothing fits: may something stay uncut here? In an open area the tight places, in turning what lies behind the widest one."""
+        if self.type in ("od_rough", "od_finish", "id_rough", "id_finish"):
+            return self._ends_at_the_widest()
         if self.rest:
             self.advice = " A bigger cutter has nothing left to do here: the area operation before has already cut what it can reach."
             return False
@@ -307,6 +330,9 @@ class Job:
         reach, r = info.get("reach", t["stickout"]), dia / 2 + self.wall
         if self.type == "face_mill":
             return self._holder(t, [], self.depth)
+        if self.follows:                                                    # its tip runs up and down: Milling checks shank and holder move by move
+            return [over(self.depth, reach, f"reaches {reach:g} mm and the cut is {self.depth:g} mm deep"),
+                    over(dia / 2, self.hollow, f"has a radius of {dia / 2:g} mm, too big for the R{self.hollow or 0:g} hollow it follows")]
         if self.edge:                                                       # a rounded edge: the ball goes down until its side meets the wall
             deep, low = self.edge + dia / 2, self.depth
             return [over(deep, reach, f"reaches {reach:g} mm and {deep:g} mm is needed"),
@@ -315,7 +341,7 @@ class Job:
         out = [over(self.depth, reach, f"reaches {reach:g} mm and the cut is {self.depth:g} mm deep") if self.type != "chamfer_mill" else None]
         if self.type == "bore_mill":
             return [*out, (1 + abs(corner - self.floor), f"has a corner radius of {corner:g} mm and the floor has {self.floor:g} mm")
-                    if abs(corner - self.floor) > 1e-3 else None, over(dia, RINGS * (self.dia - 2 * self.wall), f"is too big to go down on a helix in a {self.dia:g} mm bore"),
+                    if not self._foot(corner) else None, over(dia, RINGS * (self.dia - 2 * self.wall), f"is too big to go down on a helix in a {self.dia:g} mm bore"),
                     *self._holder(t, self.spots, self.depth)]
         if self.type == "chamfer_mill":
             room = ((0.9 if self.csink else 1) * dia - t["tip_dia"]) / 2    # a countersink wider than the cutter is circled
@@ -339,9 +365,14 @@ class Job:
             fl = self.floor
             if self.type == "surface_finish" or self.rest and fl == 0 and corner <= FOOT:
                 pass
-            elif abs(corner - fl) > 1e-3 and not (self.type.endswith("rough") and corner > fl > 0):
+            elif not self._foot(corner) and not (self.type.endswith("rough") and corner > fl > 0):
                 out.append((1 + abs(corner - fl), f"has a corner radius of {corner:g} mm and the floor has {fl:g} mm"))
         return [*out, self._corner(r, dia), *self._holder(t, self._path(r), self.depth)]
+
+    def _foot(self, corner):
+        """Does the corner of the cutter fit the radius at the foot of the wall? A smaller one would cut into it."""
+        over_by = corner - self.floor
+        return abs(over_by) <= 1e-3 or self.floor > 0 and 0 < over_by <= CLOSE_FOOT + 1e-6
 
     def _corner(self, r, dia):
         """Inner corners and narrow places. r = radius of the cutter and the material it leaves."""
@@ -397,7 +428,8 @@ class Job:
         if t["kind"] in ("reamer", "tap", "chamfer_mill"):
             return (0.4 if info.get("spare") else 1) if not info.get("plunge_only") else 100 / t["dia"]
         if self.type in ("surface_finish", "waterline_finish"):             # a big one takes fewer passes, a small one gets further
-            return math.exp(-2 * abs(math.log(t["dia"] / (10 if self.edge else 12)))) / t["stickout"]
+            tight = self.hollow and t["dia"] / 2 > self.hollow - 0.05
+            return math.exp(-2 * abs(math.log(t["dia"] / (10 if self.edge else 12)))) / t["stickout"] * (0.3 if tight else 1)
         if self.sharp:
             wide = self.loose and any(t["dia"] / 2 > w.widest for w in self.walls)
             return math.exp(-4 * abs(math.log(t["dia"] / self.target))) * math.sqrt(10 / t["stickout"]) * (0.05 if info.get("rare") else 1) * (0.1 if wide else 1)
@@ -408,7 +440,7 @@ class Job:
         if self.type == "bore_mill" and 2 * t["dia"] < self.dia:
             stiff *= 0.7                                                    # needs more than one ring
         stiff /= 1 + 5 * max(0, t["corner_r"] - self.floor)                 # roughing: leave little on a floor radius
-        stiff *= 0.1 if self.rest and t["corner_r"] > self.floor else 1
+        stiff *= 0.1 if self.rest and t["corner_r"] > self.floor else 0.2 if t["corner_r"] > self.floor + 1e-3 and not self.type.endswith("rough") else 1
         return stiff * (0.05 if snug else 1) * (0.05 if info.get("rare") else 1)
 
     def _room(self, t):
@@ -459,6 +491,8 @@ class Job:
             text += f" can go down on a helix in the {self.dia:g} mm bore" + (f", has its R{self.floor:g} floor radius" if self.floor else "")
         elif self.edge:
             text += f" ball rolls over the {self.edge:g} mm rounding" + (f" and fits its {self.corner:g} mm inner corners" if self.corner else "")
+        elif self.follows:
+            text += " ball follows the given faces" + (f" and fits their R{self.hollow:g} hollow" if self.hollow else "")
         elif self.type == "surface_finish":
             text += " ball: large enough for few passes, small enough to get close to the foot of the surface"
         elif self.tight_places:
@@ -493,6 +527,8 @@ class Job:
             out.append(f"leaves about R{t['nose_r']:g} in the corners of the groove")
         if t["kind"] == "bull_mill" and self.rest and t["corner_r"] > self.floor:
             out.append(f"leaves R{t['corner_r']:g} at the foot of the walls; no square cutter reaches this deep into the corners")
+        elif t["kind"] == "bull_mill" and self.type.startswith(("pocket", "bore", "slot", "contour", "area")) and self.floor + 1e-3 < t["corner_r"] <= self.floor + 0.11:
+            out.append(f"R{t['corner_r']:g} instead of the R{self.floor:g} drawn at the foot of the walls, the nearest that is sold")
         if t["kind"] == "reamer":
             out.append("reaming needs a hole drilled 0.1 to 0.3 mm smaller")
         return out
