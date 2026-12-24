@@ -52,6 +52,10 @@ def main(argv=None):
     p.add_argument("--material", default="aluminium")
     p.add_argument("--axis", help="override the main axis, in the file's coordinates: X, -Z, or 0,1,1")
     p.add_argument("--force", action="store_true", help="write G-code even if the simulation fails")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--axis" in argv[:-1]:                               # argparse would take the -Z of "--axis -Z" for an option
+        i = argv.index("--axis")
+        argv[i:i + 2] = [f"--axis={argv[i + 1]}"]
     a = p.parse_args(argv)
     result = pipeline.run(a.stp, a.out or Path("out") / a.stp.stem, material=a.material, axis=a.axis, force=a.force)
     text = report(result)
