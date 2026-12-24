@@ -107,6 +107,27 @@ def outer_ring(face, k):
     return shapely.Polygon(np.delete([[q.X(), q.Y(), q.Z()] for q in ring], k, 1)).buffer(0.5)
 
 
+def _on_real(face, p):
+    """Those of the points that lie on a real curved face, and points along its edges: a flat on a shaft leaves no cylinder above it."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_OUT
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    keep = [q for q in p if BRepClass_FaceClassifier(face, gp_Pnt(*map(float, q)), 1e-3).State() != TopAbs_OUT]
+    walk = TopExp_Explorer(face, TopAbs_EDGE)
+    while walk.More():
+        edge = TopoDS.Edge(walk.Current())
+        if not BRep_Tool.Degenerated_s(edge):
+            curve = BRepAdaptor_Curve(edge)
+            ends = [curve.Value(t) for t in np.linspace(curve.FirstParameter(), curve.LastParameter(), 25)]
+            keep += [np.array([q.X(), q.Y(), q.Z()]) for q in ends]
+        walk.Next()
+    return np.array(keep).reshape(-1, 3)
+
+
 def top_of(part, view):
     """The highest point of the finished part in the plane of the tool."""
     corners = [[g["box"][i][0], g["box"][j][1], g["box"][k][2]] for g in part["faces"] for i in (0, 1) for j in (0, 1) for k in (0, 1)]
@@ -115,7 +136,7 @@ def top_of(part, view):
 
 def _points(face, real=None, step=3.0):
     """Points spread over a face, in part coordinates; holes in a flat face are filled. `real` is its TopoDS_Face: without
-    it a flat face is taken as its whole box."""
+    it a flat face is taken as its whole box, and a cylinder as all of it that lies in the box."""
     box = np.array(face["box"], float)
     grids = [np.linspace(lo, hi, 2 + int((hi - lo) / step)) if hi - lo > 1e-6 else np.array([lo]) for lo, hi in box.T]
     if face["surface"] == "plane":
@@ -137,7 +158,8 @@ def _points(face, real=None, step=3.0):
         p = (middle + np.linspace(-far, far, 2 + int(2 * far / step))[:, None, None] * axis + ring).reshape(-1, 3)
     else:
         return np.empty((0, 3))                             # cones and rounds are the small transitions; free-form: not judged
-    return p[np.all((p >= box[0] - 0.5) & (p <= box[1] + 0.5), 1)]
+    p = p[np.all((p >= box[0] - 0.5) & (p <= box[1] + 0.5), 1)]
+    return p if real is None or face["surface"] == "plane" else _on_real(real, p)
 
 
 class Around:
@@ -149,7 +171,10 @@ class Around:
             facing = face["surface"] == "plane" and view[2, :3] @ face["normal"] > 0.95
             if face["id"] in own or facing:                 # a level face ends at walls, and those are looked at
                 continue
-            p = _points(face, (real or {}).get(face["id"])) @ view[:, :3].T + view[:, 3]
+            real = {} if real is None else real
+            if ("points", face["id"]) not in real:          # kept with the faces: every operation asks for the same ones
+                real["points", face["id"]] = _points(face, real.get(face["id"]))
+            p = real["points", face["id"]] @ view[:, :3].T + view[:, 3]
             found.append(p[p[:, 2] > op["top"] + 0.01])
         self.points, self.near = np.concatenate(found), {}
 

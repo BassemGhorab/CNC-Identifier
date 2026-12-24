@@ -218,7 +218,7 @@ def test_every_feature_gets_a_sound_tool(name, material):
 def test_the_real_plan_gets_sound_tools(name):
     part, feats = sample(name)
     plan = planning.make_plan(part.data, feats)
-    result = select(part.data, feats, plan)
+    result = select(part, feats, plan)                                      # with the solid, as the program does it
     assert not result["refused"]
     sound(result, plan, feats, part)
 
@@ -253,3 +253,39 @@ def test_long_tools_run_slower():
         return next(a for a in select(part.data, feats, {**plan, "operations": [step]})["assignments"])
     deep, shallow = roughing(60), roughing(20)
     assert all(deep[k] < shallow[k] for k in ("rpm", "feed", "depth_of_cut", "stepover"))
+
+
+def test_holder_room_uses_the_true_faces():
+    """A flat on a shaft leaves no cylinder above it: a countersink there has room, which only the solid can tell, not its data."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from cncid.tooling import needs
+    shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -100), gp_Dir(0, 0, 1)), 20, 100).Shape()
+    solid = BRepAlgoAPI_Cut(shaft, BRepPrimAPI_MakeBox(gp_Pnt(14, -30, -64), gp_Pnt(30, 30, -47)).Shape()).Shape()
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    walk, faces = TopExp_Explorer(solid, TopAbs_FACE), []
+    while walk.More():
+        faces.append(TopoDS.Face(walk.Current()))
+        walk.Next()
+    data = {"id": "f1", "surface": "cylinder", "area": 1, "box": [[-20, -20, -100], [20, 20, 0]], "origin": [0, 0, -100], "axis": [0, 0, 1], "radius": 20,
+            "outward": True}
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    real = next(f for f in faces if BRepAdaptor_Surface(f).GetType() == GeomAbs_Cylinder)
+
+    def room(points):
+        """Distance along the shaft from the middle of the flat to material above it."""
+        above = points[(points[:, 0] > 14.1)]
+        return min(math.hypot(p[1], p[2] + 55.5) for p in above)
+    assert room(needs._points(data)) < 3 and room(needs._points(data, real)) == pytest.approx(8.5, abs=0.01)
+
+
+def test_select_hands_the_true_faces_on(monkeypatch):
+    from cncid.tooling import limits
+    seen, make = [], limits.Job.__init__
+    monkeypatch.setattr(limits.Job, "__init__", lambda self, *a: (seen.append(a[5] if len(a) > 5 else None), make(self, *a))[1])
+    part, feats = sample("M03_manifold_block")
+    select(part, feats, planning.make_plan(part.data, feats))
+    assert seen and all(real and set(part.faces) <= set(real) for real in seen)

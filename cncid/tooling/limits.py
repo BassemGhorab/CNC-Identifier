@@ -22,7 +22,7 @@ KINDS = {
     "contour_finish": ["end_mill", "bull_mill", "ball_mill"], "pocket_rough": ["end_mill", "bull_mill"],
     "pocket_finish": ["end_mill", "bull_mill", "ball_mill"], "slot_mill": ["end_mill", "bull_mill"], "bore_mill": ["end_mill"],
     "area_rough": ["end_mill", "bull_mill"], "area_finish": ["end_mill", "bull_mill"], "t_slot_mill": ["t_slot_cutter"],
-    "surface_finish": ["ball_mill"], "waterline_finish": ["end_mill"], "chamfer_mill": ["chamfer_mill"], "spot_drill": ["spot_drill"], "drill": ["drill"], "ream": ["reamer"], "tap": ["tap"]}
+    "surface_finish": ["ball_mill"], "waterline_finish": ["end_mill", "bull_mill"], "chamfer_mill": ["chamfer_mill"], "spot_drill": ["spot_drill"], "drill": ["drill"], "ream": ["reamer"], "tap": ["tap"]}
 WORDS = {"turn_od": "turning insert", "turn_id": "boring bar", "groove_od": "grooving insert", "groove_id": "internal grooving bar",
          "thread_od": "threading insert", "thread_id": "internal threading bar", "drill": "drill", "spot_drill": "spot drill",
          "reamer": "H7 reamer", "tap": "tap", "chamfer_mill": "chamfer mill", "t_slot_cutter": "T-slot cutter", "face_mill": "face mill",
@@ -381,6 +381,8 @@ class Job:
     def _foot(self, corner):
         """Does the corner of the cutter fit the radius at the foot of the wall? A smaller one would cut into it."""
         over_by = corner - self.floor
+        if self.type == "waterline_finish":                                 # small steps down a wall: any corner that stays inside the foot
+            return over_by <= 1e-3
         return abs(over_by) <= 1e-3 or self.floor > 0 and 0 < over_by <= CLOSE_FOOT + 1e-6
 
     def _corner(self, r, dia):
@@ -438,7 +440,9 @@ class Job:
             return (0.4 if info.get("spare") else 1) * (100 / t["dia"] if info.get("plunge_only") else 1)
         if self.type in ("surface_finish", "waterline_finish"):             # a big one takes fewer passes, a small one gets further
             tight = self.hollow and t["dia"] / 2 > self.hollow - 0.05
-            return math.exp(-2 * abs(math.log(t["dia"] / (10 if self.edge else 12)))) / t["stickout"] * (0.3 if tight else 1)
+            foot = self.floor - t["corner_r"] if self.type == "waterline_finish" else 0                  # best as round as the foot beside it
+            size = 0.5 if self.type == "waterline_finish" and self.floor else 2                          # beside a foot, rather the cutter at hand
+            return math.exp(-size * abs(math.log(t["dia"] / (10 if self.edge else 12))) - 4 * foot) / t["stickout"] * (0.3 if tight else 1)
         if self.sharp:
             wide = self.loose and any(t["dia"] / 2 > w.widest for w in self.walls)
             return math.exp(-4 * abs(math.log(t["dia"] / self.target))) * math.sqrt(10 / t["stickout"]) * (0.05 if info.get("rare") else 1) * (0.1 if wide else 1)

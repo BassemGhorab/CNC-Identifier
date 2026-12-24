@@ -922,3 +922,15 @@ def test_notes_can_stand_in_a_program(name):
     for a in select(*example(name))["assignments"]:
         for note in a.get("info", {}).get("notes", []):
             assert note.isascii() and len(note) <= 120 and not set(note) & set("()[]{}")
+
+
+def test_waterline_beside_a_round_foot_takes_the_bull_nose_cutter():
+    recess = {"type": "pocket", "closed": True, "size": [60, 60], "corner_r": 20, "floor_r": 2, "depth": 12}
+    foot = {"type": "pocket_finish", "name": "POCKET_FOOT", "bottom": -12, "info": {"floor_r": 1}}
+    water = {"type": "waterline_finish", "bottom": -12, "info": {"faces": ["f9"], "floor_r": 1}}
+    result = select(*milled(recess, foot, water))
+    assert not result["refused"] and len(result["tools"]) == 1 and result["tools"][0]["corner_r"] == 1
+    assert 0 < by_op(result)[2][1]["depth_of_cut"] <= 0.2
+    odd = select(*milled(recess, {**water, "info": {"floor_r": 0.7}}))["tools"][0]
+    assert odd["corner_r"] == 0.5                                           # never rounder than the foot
+    assert select(*milled({**recess, "floor_r": 0}, {"type": "waterline_finish", "bottom": -12}))["tools"][0]["kind"] == "end_mill"

@@ -76,7 +76,7 @@ def _narrower(tools, first, job):
 
 
 def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
-    real, part = getattr(part, "faces", None), getattr(part, "data", part)      # a Part gives the true outline of its faces
+    real, part = dict(getattr(part, "faces", None) or {}), getattr(part, "data", part)          # a Part gives the true outline of its faces
     c.check("plan", plan)
     material, data = speeds.material(plan["material"])
     top = catalogue.cutting_data()["limits"]
@@ -95,7 +95,7 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
             if op["id"] in scores and missing:
                 refuse(op, {"reason": f"It follows operation {missing[0]}, which has no tool, so the material would still be there."})
     for op in plan["operations"]:
-        job = jobs[op["id"]] = limits.Job(part, features, plan, op, material)
+        job = jobs[op["id"]] = limits.Job(part, features, plan, op, material, real)
         fit = [t for t in catalogue.tools() if t["kind"] in job.kinds and job.suits(t)]
         good, refusal = _judge(job, fit)
         if refusal:                                         # the same again in slim holders, then with less asked of the walls
