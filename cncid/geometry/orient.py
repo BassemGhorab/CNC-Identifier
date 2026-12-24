@@ -1,11 +1,12 @@
 """Which way the part stands on the machine: main axis, front end and C zero.
 
 The answer must not depend on how the part lies in the file, so nothing here may use a file axis as a preference."""
+import math
 import re
 
 import numpy as np
 
-from .measure import box_of, moved, surface_points
+from .measure import box_of, gap_around, moved, reach, surface_points
 
 PARALLEL = 1e-4             # radians: directions closer than this are the same one
 NEAR = 0.02                 # scores closer than this are a tie
@@ -29,8 +30,14 @@ def unit(v):
     return np.asarray(v, float) / np.linalg.norm(v)
 
 
+def sine(a, b):
+    """|a x b|, in plain floats: numpy is slow on single vectors, and this is asked thousands of times."""
+    (a1, a2, a3), (b1, b2, b3) = a.tolist(), b.tolist()
+    return math.hypot(a2 * b3 - a3 * b2, a3 * b1 - a1 * b3, a1 * b2 - a2 * b1)
+
+
 def parallel(a, b):
-    return np.linalg.norm(np.cross(a, b)) < PARALLEL
+    return sine(a, b) < PARALLEL
 
 
 def frame(z, x):
@@ -45,7 +52,7 @@ def across(z):
 
 
 def same_line(o, a, p, b, tol=1e-3):
-    return parallel(a, b) and np.linalg.norm(np.cross(p - o, a)) < tol
+    return parallel(a, b) and sine(p - o, a) < tol
 
 
 def _holes(faces, data):
@@ -73,33 +80,61 @@ def _holes(faces, data):
 
 # ---- 1. a round envelope
 
-def round_envelope(solid):
-    """-> (point, axis, radius) if turned surfaces about one line reach the part's full radius all around, else None."""
+def round_envelope(solid, along=None):
+    """-> (point, axis, radius, share) if the part is a round one, else None. `along`: only axes parallel to this.
+
+    Round is a part whose turned surfaces about one line reach its full radius all around (share = 1). So is one whose
+    corners or lugs stick out beyond them, if more than half of its material is in stretches with a turned outline: a
+    bolt with a hexagon head, but not a square flange with a round hub."""
     turned = [(i, *(d.get("revolved") or (d["origin"], d["axis"]))) for i, d in enumerate(solid.data)
               if "revolved" in d or d["surface"] in ("cylinder", "cone", "torus")]
-    lines, best = [], None
+    lines = []
     for i, o, a in turned:
-        for line in lines:
-            if same_line(line[0], line[1], o, a):
-                line[2].append(i)
-                break
+        if along is not None and not parallel(a, along):
+            continue
+        line = next((n for n in lines if same_line(n[0], n[1], o, a)), None)
+        if line:
+            line[2].append(i)
         else:
             lines.append((o, a, [i]))
+    for i, d in enumerate(solid.data):                              # a ball is turned about every line through its centre
+        if d["surface"] == "sphere":
+            for o, a, members in lines:
+                if np.linalg.norm(np.cross(d["origin"] - o, a)) < 1e-3:
+                    members.append(i)
+    area = lambda n: sum(solid.data[i]["area"] for i in n[2])
+    lines.sort(key=area, reverse=True)
     for o, a, members in lines:
         far = _radii(solid.mesh.points, o, a).max()
-        pts = np.vstack([surface_points(solid.faces[i]) for i in members])
+        pts = _turned_points(solid, members, o, a)
         r = _radii(pts, o, a)
-        if r.max() < far - 0.005 - 1e-4 * far:
-            continue
         rim = (pts[r > r.max() - 1e-3] - o) @ frame(a, across(a)).T
-        angles = np.sort(np.arctan2(rim[:, 1], rim[:, 0]))
-        gap = np.diff(np.append(angles, angles[0] + 2 * np.pi)).max()
-        # The rim may be broken by flats, as on a hexagon, but must leave no open side: a chuck has to hold it.
-        if gap < np.radians(120):
-            area = sum(solid.data[i]["area"] for i in members)
-            if best is None or area > best[3]:
-                best = (o, a, float(max(r.max(), far)), area)
-    return best and best[:3]
+        # The rim may be broken by flats, but must leave no open side: a chuck has to hold it.
+        if r.max() > far - 0.005 - 1e-4 * far and gap_around(rim) < np.radians(120):
+            return o, a, float(max(r.max(), far)), 1.0
+    for o, a, members in [n for n in lines if any(solid.data[i].get("outward", True) for i in n[2])][:3]:
+        f = frame(a, footprint(solid, a)[0])
+        # A long arm would need a huge bar: twice the material of a block is the limit (a square head needs 1.57).
+        if np.pi * _radii(solid.mesh.points, o, a).max() ** 2 > 2 * np.prod(np.ptp(solid.mesh.points @ f[:2].T, axis=0)):
+            continue
+        areas, is_turned = solid.mesh.sections(f, o, members)
+        share = float(areas[is_turned].sum() / areas.sum())
+        if share > 0.5:
+            far = max(reach(solid.shape, o, a), _radii(_turned_points(solid, members, o, a), o, a).max())
+            return o, a, float(far), share
+    return None
+
+
+def _turned_points(solid, members, o, a):
+    out = []
+    for i in members:
+        d, p = solid.data[i], surface_points(solid.faces[i])
+        if d["surface"] == "sphere":                                # its widest ring about this line, as far as it is there
+            t = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+            ring = d["origin"] + d["radius"] * np.column_stack([np.cos(t), np.sin(t)]) @ frame(a, across(a))[:2]
+            p = np.vstack([p, ring[np.linalg.norm(ring[:, None] - p, axis=2).min(axis=1) < 0.2 * d["radius"]]])
+        out.append(p)
+    return np.vstack(out)
 
 
 def _radii(points, o, a):
@@ -122,7 +157,7 @@ def look(solid, z, x, around=None):
     if around:
         c = f @ around[0]
         lo[:2], hi[:2] = c[:2] - around[1], c[:2] + around[1]
-    n = 40                                                          # rays per side; not centred, to miss edges and seams
+    n = 32                                                          # rays per side; not centred, to miss edges and seams
     grid = np.stack(np.meshgrid((np.arange(n) + 0.437) / n, (np.arange(n) + 0.561) / n), -1).reshape(-1, 2) * (hi - lo)[:2] + lo[:2]
     if around:
         grid = grid[np.linalg.norm(grid - c[:2], axis=1) < around[1]]
@@ -288,6 +323,8 @@ def settle(solid, frames, centre):
 
     First the end and the sides where more of the material lies, then higher moments of the faces. Frames that agree in all
     of these are the symmetry of the part, and any of them gives the same result."""
+    if len(frames) == 1:
+        return frames[0], 1
     areas = np.array([d["area"] for d in solid.data])
     middles = np.array([d["centroid"] for d in solid.data]) - solid.centroid
     keys = []
@@ -324,23 +361,22 @@ def orient(solid, axis=None):
     """`axis` is a unit vector in file coordinates, or None for the automatic choice.
 
     -> rotation (rows = part axes in the file), point on the axis or None, radius or None, `orientation` of part.json."""
-    ring = round_envelope(solid)
-    user = None
-    if axis is not None:
-        user = axis
+    user = axis
+    if user is not None:
         known = [d.get("normal", d.get("axis")) for d in sorted(solid.data, key=lambda d: -d["area"]) if "normal" in d or "axis" in d]
         for v in known:                                             # typed numbers are rounded: take the face that was meant
             if np.linalg.norm(np.cross(v, user)) < np.radians(0.1):
                 user = v if v @ user > 0 else -v
                 break
-        if ring and not parallel(ring[1], user):
-            ring = None
+    ring = round_envelope(solid, user)
     if ring:
-        o, a, radius = ring
+        o, a, radius, share = ring
         xs = off_axis(solid, o, a)
         ranked = rank(solid, [(a, xs[0], (o, radius))])
         x_for = lambda z: xs
         what = f"round envelope of radius {radius:.6g} about this axis"
+        if share < 1:
+            what += f", which encloses the corners that stick out; {share:.0%} of the material is turned"
     else:
         o = radius = None
         ranked = rank(solid, [(user, footprint(solid, user)[0], None)] if user is not None else directions(solid))
@@ -366,7 +402,7 @@ def orient(solid, axis=None):
     won = next(e for e in level if e[1] @ f[2] > 1 - 1e-9)
     others = [e for e in ranked if e is not won]
     if user is not None:
-        return f, o, radius, {"method": "user", "confidence": 1.0, "reason": f"axis given by the user; {won[3]}"}
+        return f, o, radius, {"method": "user", "confidence": 1.0, "reason": f"axis given by the user; {what + '; ' if what else ''}{won[3]}"}
     margin = (won[0] - others[0][0]) / won[0] if others else 1.0    # of the winner over the next best direction
     tie = len(level) > 1
     note = ""
@@ -375,7 +411,8 @@ def orient(solid, axis=None):
     elif tie:
         note = "; close to a tie with the runner-up"
     if ring:
-        info = {"method": "round_envelope", "confidence": 0.95 if margin > 0.15 else 0.7 + max(margin, 0) * 5 / 3,
+        sure = 0.95 if margin > 0.15 else 0.7 + max(margin, 0) * 5 / 3
+        info = {"method": "round_envelope", "confidence": sure if share == 1 else min(sure, 0.4 + share / 2),
                 "reason": f"{what}; front end: {won[3]}"}
     else:
         info = {"method": "feature_score", "confidence": min(0.95, 0.5 + 1.5 * max(margin, 0)), "reason": won[3]}

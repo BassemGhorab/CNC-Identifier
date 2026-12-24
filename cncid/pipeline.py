@@ -54,10 +54,11 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
         c.check_chain(*(result.get(k) for k in ("part", "features", "plan", "tools")))
         return data
 
-    solid = geometry.load(stp, axis=axis)
-    for old in [*(f for kind in ("", "_INCOMPLETE", "_FAILED") for f in out.glob(f"{solid.data['id']}{kind}_OP*.NC")), out / f"{solid.data['id']}.cnci",
-                *(out / f"{k}.json" for k in c.schemas.FILES)]:
+    ident = Path(stp).stem                                  # geometry.load names the part after its file
+    for old in [*(f for kind in ("", "_INCOMPLETE", "_FAILED") for f in out.glob(f"{ident}{kind}_OP*.NC")),
+                out / f"{ident}.cnci", *(out / f"{k}.json" for k in c.schemas.FILES)]:
         old.unlink(missing_ok=True)                         # never leave G-code of an earlier run beside a failed one
+    solid = geometry.load(stp, axis=axis)
     part = keep("part", solid.data)
     feats = keep("features", features_stage.recognise(solid))
     plan = keep("plan", planning.make_plan(part, feats, material=material, tap=tap))

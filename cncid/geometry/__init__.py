@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import contracts as c
-from .measure import Mesh, box_of, describe, faces_of, moved, volume_and_centroid
+from .measure import area_and_centroid, box_of, describe, faces_of, moved, volume_and_centroid
 from .orient import Solid, orient, parse_axis
 from .step import GeometryError, read
 
@@ -19,18 +19,20 @@ def load(path, axis=None):
         wanted = None if axis is None else parse_axis(axis)
     except ValueError as e:
         raise GeometryError(str(e)) from None
-    shape, source, info, warnings = read(path)
+    shape, mesh, source, info, warnings = read(path)
     volume, centroid = volume_and_centroid(shape)
+    if not volume > 1e-6:
+        raise GeometryError(f"{source['file']}: the solid has no volume")
     faces = faces_of(shape)
-    size = float(np.linalg.norm(np.ptp(box_of(shape), axis=0)))
-    solid = Solid(shape, faces, [describe(f) for f in faces], Mesh(shape, faces, size), volume, centroid)
+    known = [{**describe(f), **area_and_centroid(f)} for f in faces]
+    solid = Solid(shape, faces, known, mesh, volume, centroid)
     rotation, on_axis, radius, orientation = orient(solid, wanted)
 
     lo, hi = box_of(moved(shape, rotation))
     zero = [*((lo + hi)[:2] / 2 if on_axis is None else (rotation @ on_axis)[:2]), hi[2]]
     placed = moved(shape, rotation, zero)
     faces = faces_of(placed)
-    records = [_record(i, f) for i, f in enumerate(faces, 1)]
+    records = [_record(i, f, k["area"]) for i, (f, k) in enumerate(zip(faces, known), 1)]
     low, high = _box(np.array([lo, hi]) - zero)
     envelope = {"kind": "box", "min": low, "max": high}
     if on_axis is not None:
@@ -53,13 +55,17 @@ def _num(v, digits=6):
     return (np.round(np.asarray(v, float), digits) + 0.0).tolist()
 
 
+def _area(a):
+    return round(a, 4) if a > 0.01 else float(f"{a:.3g}")       # a sliver must not be rounded away
+
+
 def _box(b):
     return [_num(b[0]), _num(b[1])]
 
 
-def _record(i, face):
+def _record(i, face, area):
     d = describe(face)
-    out = {"id": f"f{i}", "surface": d["surface"], "area": round(d["area"], 4), "box": _box(box_of(face))}
+    out = {"id": f"f{i}", "surface": d["surface"], "area": _area(area), "box": _box(box_of(face))}
     for k in ("normal", "axis", "origin", "radius", "minor_radius", "half_angle"):
         if k in d:
             out[k] = _num(d[k], 9 if k in ("normal", "axis") else 6)
