@@ -101,3 +101,20 @@ def test_a_fault_in_one_operation_does_not_lose_the_part(tmp_path, monkeypatch, 
     monkeypatch.setattr(turning, "make", lambda op, *a: None.oops if op["type"] == "od_groove" else real(op, *a))
     assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 2
     assert "NOT CUT op 4: internal fault in od_groove: AttributeError" in capsys.readouterr().out
+
+
+def test_a_partial_cut_is_kept_and_reported(tmp_path, monkeypatch, capsys):
+    from cncid.toolpath import turning
+    real = turning.make
+
+    def make(op, *a):
+        moves = real(op, *a)
+        if op["type"] == "od_groove":
+            error = ValueError("0.1 mm stays in the groove")
+            error.moves = moves
+            raise error
+        return moves
+    monkeypatch.setattr(turning, "make", make)
+    assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 0
+    assert "PARTLY CUT op 4: 0.1 mm stays in the groove" in capsys.readouterr().out
+    assert "(OD_GROOVE)" in (tmp_path / "T01_motor_shaft_OP10.NC").read_text()

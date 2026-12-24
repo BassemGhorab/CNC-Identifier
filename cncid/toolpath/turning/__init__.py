@@ -12,6 +12,14 @@ WORK = {"face_turn": Cut.face_turn, "od_rough": Cut.rough, "id_rough": Cut.rough
         "id_finish": Cut.finish, "od_groove": Cut.groove, "id_groove": Cut.groove}
 
 
+class Incomplete(ValueError):
+    """The operation leaves material that it should cut. `moves` holds what it can do, free of collisions."""
+
+    def __init__(self, reason, work):
+        super().__init__(reason)
+        self.work, self.moves = work, work.moves
+
+
 def make(op, assignment, tool, job):
     """The moves of one operation, in the setup frame; raises NotImplementedError or ValueError with the reason."""
     if op["type"] not in WORK:
@@ -25,6 +33,8 @@ def _run(op, assignment, tool, job, stock):
     work = Cut(op, assignment, tool, job, stock)
     WORK[op["type"]](work)
     work.go(work.home)
+    if work.left:
+        raise Incomplete(f"operation {op['id']}: {'; '.join(work.left)}", work)
     return work
 
 
@@ -44,19 +54,27 @@ def _stock_before(known, index):
     if op["type"] in WORK:
         try:
             work = _run(op, a, tool, job, stock)
+        except Incomplete as e:                             # it is in the plan, so its moves were kept
+            work = e.work
         except ValueError:                                  # reported when that operation itself is made
             return stock
         return affinity.affine_transform(work.stock, [work.sign, 0, 0, work.k, 0, -work.z0 * work.k])
     if op["type"] in ("drill", "ream", "bore_mill") and op["plane"]["B"] == 0 and "bottom" in op and _on_axis(op, job):
         k, z0 = z_map(next(s for s in job["plan"]["setups"] if s["id"] == op["setup"]))
-        r = op.get("dia", tool.get("dia", 0)) / 2           # `bottom` is where the full diameter ends; the tip goes deeper
+        leave = op.get("leave", {})
+        r, low = op.get("dia", tool.get("dia", 0)) / 2 - leave.get("wall", 0), op["bottom"] + leave.get("floor", 0)
+        # `bottom` is where the full diameter ends; a drill's tip goes deeper, a round mill leaves a fillet
         tip = r / math.tan(math.radians(tool.get("point_angle", 118) / 2)) if op["type"] == "drill" else 0
-        hole = [(0, 1e4), (r, 1e4), (r, op["bottom"]), (0, op["bottom"] - tip)]
+        c = min(r, tool.get("corner_r", 0)) if op["type"] == "bore_mill" else 0
+        hole = [(0, 1e4), (r, 1e4), (r, low + c), (r - c, low), (0, low - tip)]
         return stock.difference(shapely.Polygon([(x, k * (z - z0)) for x, z in hole]))
     return stock
 
 
 def _on_axis(op, job):
+    """Turned bores and all that belongs to them are on the axis; for anything else its position tells."""
+    if op.get("info", {}).get("at"):
+        return all(math.hypot(*p[:2]) < 1e-6 for p in op["info"]["at"])
     features = [f for f in job["features"]["features"] if f["id"] in op["features"]]
-    return all(f.get("on_axis") or f["type"] == "bore" or all(math.hypot(*p[:2]) < 1e-6 for p in f.get("at", [[1, 0]]))
-               for f in features)
+    return all(f.get("on_axis") or f["type"] == "bore" or f["type"].startswith("id_")
+               or all(math.hypot(*p[:2]) < 1e-6 for p in f.get("at", [[1, 0]])) for f in features)

@@ -34,7 +34,7 @@ def report(r):
         what = f"T{a['t']} {by_t[a['t']]['name']}" if a else "NO TOOL"
         lines.append(f"  {op['id']:3} setup {op['setup']}  {op['type']:15} {what:28} {' '.join(op['features'])}")
     lines += [f"  NOT PLANNED {n['feature']}: {n['reason']}" for n in plan["not_planned"]]
-    lines += [f"  {'NOT NEEDED' if 'finds nothing it can remove' in n['reason'] else 'NOT CUT'} op {n['op']}: {n['reason']}" for n in r["cnci"][0].get("info", {}).get("skipped", [])]
+    lines += [f"  {'NOT NEEDED' if 'finds nothing it can remove' in n['reason'] else 'PARTLY CUT' if n.get('partly') else 'NOT CUT'} op {n['op']}: {n['reason']}" for n in r["cnci"][0].get("info", {}).get("skipped", [])]
     lines += ["", "ASSUMED (not in the .stp)", *(f"  {a}" for a in plan["assumptions"])]
     lines += ["", f"SIMULATION {'PASSED' if ver['passed'] else 'FAILED'}: uncut up to {ver['uncut']['max']:.3f} mm, gouge up to "
               f"{ver['gouge']['max']:.3f} mm, {len(ver['collisions'])} collisions (tolerance {ver['tolerance']} mm)"]

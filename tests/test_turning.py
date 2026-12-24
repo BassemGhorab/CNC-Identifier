@@ -421,12 +421,40 @@ def test_half_round_groove(nose, over):
     job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-20, -30), {**GROOVE, "nose_r": nose})], features=feats)
     job["features"]["features"][0]["z"] = [0, -80]
     job = swapped(job, 80.0) if over else job
-    _, left, _ = run(job)
     if nose > 1:
+        _, left, _ = run(job)
         return assert_clean(left, job)
-    # a flat 2.2 wide cannot get to the bottom of R5: 0.13 stays there, and only there
-    gouge, uncut = errors(left, section(job["features"]["turned_profile"]))
-    assert gouge < GOUGE and 0.1 < uncut < 0.15
+    # a flat 2.2 wide cannot get to the bottom of R5: the operation says so, and carries the moves it can do
+    op, a, tool = job["plan"]["operations"][-1], job["tools"]["assignments"][-1], job["tools"]["tools"][-1]
+    with pytest.raises(turning.Incomplete, match=r"operation 7: up to 0\.13 mm stays in groove F2") as found:
+        turning.make(op, a, tool, job)
+    assert len(found.value.moves) > 20 and found.value.moves[-1]["rec"] == "rapid"
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_recess_with_a_land_between_two_hollows(over):
+    """Each hollow is finished down both of its walls; the slope up to the land needs the corner on the other side."""
+    shape = ((20, -15), (12, -15), (12, -22), (14, -23.2), (14, -32), (11, -32), (11, -41), (13, -41), (13, -46), (20, -46))
+    outer = [{**s, "feature": "F1"} for s in line((0, 0), (20, 0), (20, -15))] + [{**s, "feature": "F2"} for s in line(*shape)]
+    outer += [{**s, "feature": "F1"} for s in line((20, -46), (20, -80), (0, -80))]
+    feats = [{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-15, -46], "parent": "F1"}]
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-15, -46), GROOVE)], features=feats)
+    job["features"]["features"][0]["z"] = [0, -80]
+    corners = [(r, z, 0.2) for r, z in ((12, -15), (12, -22), (14, -32), (11, -32), (11, -41), (13, -46))]
+    job, corners = (swapped(job, 80.0), [(r, -80 - z, n) for r, z, n in corners]) if over else (job, corners)
+    _, left, _ = run(job)
+    assert_clean(left, job, corners)
+
+
+def test_nothing_runs_into_stock_that_was_not_roughed():
+    job = t01()
+    for gone, op in ((2, 3), (2, 4)):
+        some = copy.deepcopy(job)
+        some["plan"]["operations"] = [o for o in some["plan"]["operations"] if o["id"] != gone and not (gone == 2 and op == 4 and o["id"] == 3)]
+        with pytest.raises(ValueError, match="has to be roughed first"):
+            turning.make(job["plan"]["operations"][op - 1], job["tools"]["assignments"][op - 1], job["tools"]["tools"][op - 2], some)
+    skipped = toolpath(some["part"], some["features"], some["plan"], some["tools"])[0]["info"]["skipped"]
+    assert [k["op"] for k in skipped] == [4]
 
 
 @pytest.mark.parametrize("over", [False, True])
@@ -606,6 +634,20 @@ def test_random_bored_parts(seed):
         job, corners = swapped(job, length), [(r, -length - z, n) for r, z, n in corners]
     left, _ = simulate(cut_by_hand(job["features"], job["plan"], job["tools"]))
     assert_clean(left, job, corners)
+
+
+def test_a_bore_milled_before_is_known_with_its_fillet():
+    bar = {**CNMG, "tip": [1, -1], "kind": "turn_id", "edge_len": 6, "min_bore": 20, "shank_dia": 16}
+    mill = {**CNMG, "kind": "bull_mill", "dia": 10, "corner_r": 1}
+    outer = line((15, 0), (30, 0), (30, -40), (0, -40))
+    inner = line((15, 0), (15, -10), (12, -10), (12, -19)) + arc((12, -19), (11, -20), (11, -19), True) + line((11, -20), (0, -20))
+    job = make_job(outer, 60, 40, [(1, "bore_mill", (0, -20), mill), (1, "id_finish", (0, -10), bar)], inner, [{"id": "F3", "type": "id_fillet", "faces": ["f3"]}])
+    milled, bore = job["plan"]["operations"]
+    del milled["z_range"]
+    milled.update(mode="mill", dia=24, top=0, bottom=-20, features=["F1", "F3"])
+    job["features"]["features"][0]["type"] = "bore"
+    moves = turning.make(bore, job["tools"]["assignments"][1], job["tools"]["tools"][1], job)
+    assert max(r["p"][0] for r in moves if r["rec"] == "line") == 15
 
 
 def test_unsupported_work_is_refused_clearly():

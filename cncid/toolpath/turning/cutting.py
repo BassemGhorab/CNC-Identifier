@@ -7,8 +7,8 @@ import math
 import shapely
 from shapely import affinity
 
-from .geometry import (Seg, above, at, below, cut, heading, height, length, material, meet, merge, offset, reachable,
-                       shift, straight_after_peak, sweep, where)
+from .geometry import (Seg, above, at, below, cut, envelope, heading, height, length, material, meet, merge, offset, points, reachable,
+                       shift, split_valleys, straight_after_peak, sweep, where)
 
 SAFE = 3.0              # home position beyond the raw stock, in x and z
 FRONT = 1.5             # approach in front of the current stock
@@ -38,7 +38,7 @@ class Cut:
         self.hole = 0
         if self.inside:
             self._find_hole()
-        self.moves, self.pos = [], None
+        self.moves, self.pos, self.left = [], None, []      # left: what the operation should cut and cannot
         self.go(self.home)
 
     def z(self, part_z):
@@ -50,7 +50,7 @@ class Cut:
         least, shank = tool.get("min_bore", 0), tool.get("shank_dia", 0)
         near = max(1.0, (least - shank) / 2)
         if tool["kind"].startswith("groove"):
-            w, far = tool["width"], max(tool.get("max_depth", 0), 2 * tool["width"])
+            w, far = tool["width"], tool.get("max_depth") or 2 * tool["width"]
             near = max(near, tool.get("max_depth", 0))
             pts = [centre, centre + 1j * (w - 2 * n), far + 1j * (w - n), far + 1j * n]
             behind = shapely.box(far, -0.05, far + 20, w + 0.05)
@@ -134,7 +134,11 @@ class Cut:
             self._write("arc", s.b, f=f, centre=centre, axis="y", ccw=s.turn * self.sign < 0)
         else:
             self._write("line", s.b, f=f)
-        self.stock = self.stock.difference(self._swept(self.body, [at(s, i / n) for i in range(n + 1)]))
+        way = [at(s, i / n) for i in range(n + 1)]
+        self.stock = self.stock.difference(self._swept(self.body, way))
+        if not self._swept(self.behind, way).intersection(self.stock).buffer(-0.01).is_empty:
+            raise ValueError(f"operation {self.op['id']}: at x {abs(s.b.real):.2f} z {s.b.imag:.2f} the stock is higher than the insert "
+                             "reaches, and its holder would run into it; it has to be roughed first")
         self.pos = s.b
 
     def stock_box(self, z0, z1, x0=-1e4):
@@ -345,7 +349,11 @@ class Cut:
 
     def finish(self):
         leave = self.op.get("leave", {})
-        self.follow(self.contour(complex(leave.get("x", 0), leave.get("z", 0)), self.nose + 0.5))
+        path, most = self.contour(complex(leave.get("x", 0), leave.get("z", 0)), self.nose + 0.5), self.tool.get("edge_len", 10) / 2
+        before = self.stock
+        self.follow(path)
+        if not before.difference(self.stock).buffer(-most / 2).is_empty:
+            raise ValueError(f"operation {self.op['id']}: more than {most:g} mm is left for finishing; it has to be roughed first")
 
     def groove(self):
         """Every groove or recess of the operation: neighbouring features, such as a groove and its rims, are cut as one."""
@@ -386,19 +394,18 @@ class Cut:
             """Without the neighbours and the turn round the last edge, given as the centre of that turn."""
             return [s for s in path if s.tag is own and not (s.turn < 0 and abs(s.c - corner) < 1e-6)]
 
-        # it ends in the middle of the deepest floor
-        middle, overlap = low + room / 2, 0.0
-        floors = [s for s in own if not s.turn and abs(s.a.real - s.b.real) < 1e-6 and length(s) > width - 1e-3]
-        if floors:
-            deepest = min(floors, key=lambda s: s.a.real)
-            middle = (deepest.a.imag + deepest.b.imag - width) / 2
-            overlap = min(0.05, max(0, length(deepest) - width) / 2)
+        valleys = []
+        if room > 0.02:
+            shape = envelope(walls(front, own[-1].b - self.nose - 1j * (width - self.nose)), walls(back, own[-1].b - self.nose * OUT), fits)
+            valleys = split_valleys(shape, 0.05)
+        bottoms = [min((v[0] or v[1])[-1].b, (v[1] or v[0])[-1].b, key=lambda p: p.real) for v in valleys]
+        middle = min(bottoms, key=lambda p: round(p.real, 3)).imag if bottoms else low + room / 2
         spare = min(SPARE, room / 2) if room > 0.02 else 0
         square = all(not s.turn and min(abs((s.b - s.a).real), abs((s.b - s.a).imag)) < 1e-6 for s in own)
         steps = math.ceil((room - 2 * spare) / ((0.75 if square else 0.5) * width) - 1e-6) if spare else 0
         places = [low + spare + (room - 2 * spare) * n / steps for n in range(steps + 1)] if steps else [low + room / 2]
         if not square:
-            places.append(middle)
+            places += [p.imag for p in bottoms]
         surface = max(own[0].a.real, own[-1].b.real, (self.stock_box(low, high) or [-math.inf] * 3)[2])
         top = round(surface, 2) + self.back_off
         for z in sorted(places, key=lambda z: (round(depth(z), 1), abs(z - middle))):
@@ -414,20 +421,19 @@ class Cut:
                 if m < pecks:
                     self.line(complex(x + 0.2, z), plunge)                          # break the chip
             self.line(complex(top, z), plunge)
-        if not spare:
-            return
-        up = [s._replace(a=s.b, b=s.a, turn=-s.turn) for s in reversed(below(walls(back, own[-1].b - self.nose * OUT), middle + overlap))]
-        down = above(walls(front, own[-1].b - self.nose - 1j * (width - self.nose)), middle - overlap)
-        for path in (up, down):
-            # what the other corner of the insert would cut into is left standing
-            stop = next((i for i, s in enumerate(path) for p in (at(s, 0.5), s.b) if not fits(p)), len(path))
-            if not stop:
-                continue                                    # also when there is no path at all
+        for path in (p for valley in valleys for p in valley if p):
             self.go(complex(top, path[0].a.imag))
-            for s in [Seg(self.pos, path[0].a), *path[:stop]]:
+            for s in [Seg(self.pos, path[0].a), *path]:
                 self.feed(s)
             self.line(self.pos + 0.2)
             self.go(complex(top, self.pos.imag))
+        # the nose leaves its radius in sharp corners, as any insert does; anything else that is left is reported
+        round_nose = solid.buffer(self.nose, quad_segs=64).buffer(0.02 - self.nose, quad_segs=64)
+        rest = self.stock.intersection(shapely.box(min(p.real for p in points(own)), low, 1e4, high)).difference(round_nose)
+        if rest.area > 1e-3:
+            far = max(solid.distance(shapely.Point(q)) for q in shapely.get_coordinates(rest.segmentize(0.2)))
+            self.left.append(f"up to {far:.2f} mm stays in groove {name}, where an insert {width:g} mm wide with nose radius "
+                             f"{self.nose:g} mm cannot reach")
 
 
 def _hull(pts):

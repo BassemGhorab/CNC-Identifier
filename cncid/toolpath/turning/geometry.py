@@ -249,3 +249,57 @@ def merge(chain):
             s = out.pop()._replace(b=s.b)
         out.append(s)
     return out
+
+
+def envelope(front, back, fits):
+    """The one path that finishes all a grooving insert can reach: of the paths of its two corners, the pieces that fit."""
+    out = []
+    for k, (path, other) in enumerate(((front, back), (back, front))):
+        for i, s in enumerate(path):
+            marks = [p for t in other for p in [*meet(s, t), t.a, t.b] if distance(s, p) < 1e-6]
+            if s.turn:
+                marks.append(s.c - s.turn * abs(s.a - s.c))                 # lowest point of a hollow, highest of a bump
+            ends = sorted({0, 1, *(min(1, max(0, where(s, p))) for p in marks)})
+            for u, v in zip(ends, ends[1:]):
+                piece = cut(s, u, v)
+                if (v - u) * length(s) < 1e-5 or not all(fits(at(piece, w)) for w in (0.25, 0.5, 0.75)):
+                    continue
+                if k and any(distance(t, at(piece, 0.5)) < 2e-3 for _, _, _, t in out):
+                    continue                                                # the same floor again
+                out.append((-round(at(piece, 0.5).imag, 6), k, i + u, piece))
+    chain = []
+    for *_, s in sorted(out, key=lambda o: o[:3]):
+        if chain and abs(s.a - chain[-1].b) > 1e-4:
+            chain.append(Seg(chain[-1].b, s.a) if fits((chain[-1].b + s.a) / 2) else None)     # flat over a bump, or a gap
+        chain.append(s)
+    return chain
+
+
+def split_valleys(chain, overlap):
+    """[(down along -Z, down along +Z)] for every hollow of an envelope; the two meet in the middle of its floor."""
+    out, down, up = [], [], []
+
+    def close():
+        nonlocal down, up
+        if down and up and abs(down[-1].a.real - down[-1].b.real) < 1e-6:
+            floor, extra = down.pop(), 0
+            extra = min(0.5, overlap / length(floor))
+            down, up = [*down, cut(floor, 0, 0.5 + extra)], [cut(floor, 0.5 - extra, 1), *up]
+        if down or up:
+            out.append((down, [s._replace(a=s.b, b=s.a, turn=-s.turn) for s in reversed(up)]))
+        down, up = [], []
+
+    for s in [*chain, None]:
+        if s is None:
+            close()
+        elif s.b.real > s.a.real + 1e-6:
+            up.append(s)
+        elif s.b.real < s.a.real - 1e-6 and up:
+            level = []                                                      # the land on top goes with the way down
+            while abs(up[-1].a.real - up[-1].b.real) < 1e-6:
+                level.insert(0, up.pop())
+            close()
+            down = [*level, s]
+        else:
+            (up or down).append(s)
+    return out

@@ -21,9 +21,11 @@ def toolpath(part, features, plan, tools, solid=None):
         try:
             moves = (turning if op["mode"] == "turn" else milling).make(op, a, by_t[a["t"]], job)
         except (ValueError, NotImplementedError) as e:
-            left = [o for o in left if o is not op]
-            skipped.append({"op": op["id"], "reason": str(e)})
-            continue
+            moves = getattr(e, "moves", None)               # an incomplete but sound cut is better than none
+            skipped.append({"op": op["id"], "reason": str(e), **({"partly": True} if moves else {})})
+            if not moves:
+                left = [o for o in left if o is not op]
+                continue
         except Exception as e:                              # a fault of ours: lose this operation, never the whole part
             left = [o for o in left if o is not op]
             skipped.append({"op": op["id"], "reason": f"internal fault in {op['type']}: {type(e).__name__}: {e}"})
