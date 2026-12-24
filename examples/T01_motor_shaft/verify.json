@@ -1,0 +1,104 @@
+{
+ "contract": "verify/1",
+ "part": "T01_motor_shaft",
+ "passed": true,
+ "tolerance": 0.02,
+ "uncut": {
+  "volume": 0,
+  "max": 0
+ },
+ "gouge": {
+  "volume": 0,
+  "max": 0
+ },
+ "collisions": [],
+ "features": [
+  {
+   "id": "F1",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F2",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F3",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F4",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F5",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F6",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F7",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F8",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F9",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F10",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F11",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F12",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F13",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F14",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  }
+ ],
+ "info": {
+  "note": "shows the format of a good result; it was not computed"
+ }
+}

@@ -1,0 +1,41 @@
+{"rec": "program", "contract": "cnci/1", "part": "M01_mounting_plate", "units": "mm", "stock": {"form": "plate", "min": [-80, -55, -28], "max": [80, 55, 2]}}
+{"rec": "setup", "id": 1, "setup_from_part": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], "spindle": "main"}
+{"rec": "tool", "t": 1, "catalogue": "FACE_D50_R0.8", "name": "D50_FACEMILL_R0.8", "kind": "face_mill", "dia": 50, "corner_r": 0.8, "flutes": 5, "flute_len": 8}
+{"rec": "tool", "t": 2, "catalogue": "EM_D16", "name": "D16_ENDMILL", "kind": "end_mill", "dia": 16, "corner_r": 0, "flutes": 3, "flute_len": 32, "stickout": 45}
+{"rec": "tool", "t": 3, "catalogue": "EM_D10", "name": "D10_ENDMILL", "kind": "end_mill", "dia": 10, "corner_r": 0, "flutes": 3, "flute_len": 22, "stickout": 35}
+{"rec": "tool", "t": 4, "catalogue": "DRILL_D9", "name": "D9_DRILL", "kind": "drill", "dia": 9, "point_angle": 118, "flute_len": 81}
+{"rec": "tool", "t": 5, "catalogue": "DRILL_D8", "name": "D8_DRILL", "kind": "drill", "dia": 8, "point_angle": 118, "flute_len": 75}
+{"rec": "op", "n": 1, "name": "FACE_MILL", "type": "face_mill", "mode": "mill", "setup": 1, "features": ["F1"], "t": 1, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/min", "rpm": 1655}
+{"rec": "rapid", "p": [-110, 34, 10]}
+{"rec": "rapid", "p": [-110, 34, 0]}
+{"rec": "line", "p": [110, 34, 0], "f": 990}
+{"rec": "rapid", "p": [110, 34, 10]}
+{"rec": "rapid", "p": [-110, 0, 10]}
+{"rec": "rapid", "p": [-110, 0, 0]}
+{"rec": "line", "p": [110, 0, 0], "f": 990}
+{"rec": "rapid", "p": [110, 0, 10]}
+{"rec": "rapid", "p": [-110, -34, 10]}
+{"rec": "rapid", "p": [-110, -34, 0]}
+{"rec": "line", "p": [110, -34, 0], "f": 990}
+{"rec": "rapid", "p": [110, -34, 10]}
+{"rec": "end_op"}
+{"rec": "op", "n": 5, "name": "POCKET_FINISH", "type": "pocket_finish", "mode": "mill", "setup": 1, "features": ["F3"], "t": 3, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/min", "rpm": 6000}
+{"rec": "rapid", "p": [-29, -15, 10]}
+{"rec": "rapid", "p": [-29, -15, 1]}
+{"rec": "line", "p": [-29, -15, -10], "f": 300}
+{"rec": "line", "p": [29, -15, -10], "f": 800}
+{"rec": "arc", "p": [30, -14, -10], "f": 800, "centre": [29, -14, -10], "axis": "z", "ccw": true}
+{"rec": "line", "p": [30, 14, -10], "f": 800}
+{"rec": "arc", "p": [29, 15, -10], "f": 800, "centre": [29, 14, -10], "axis": "z", "ccw": true}
+{"rec": "line", "p": [-29, 15, -10], "f": 800}
+{"rec": "arc", "p": [-30, 14, -10], "f": 800, "centre": [-29, 14, -10], "axis": "z", "ccw": true}
+{"rec": "line", "p": [-30, -14, -10], "f": 800}
+{"rec": "arc", "p": [-29, -15, -10], "f": 800, "centre": [-29, -14, -10], "axis": "z", "ccw": true}
+{"rec": "line", "p": [-28, -13, -10], "f": 800}
+{"rec": "rapid", "p": [-28, -13, 10]}
+{"rec": "end_op"}
+{"rec": "op", "n": 8, "name": "DRILL", "type": "drill", "mode": "mill", "setup": 1, "features": ["F5"], "t": 5, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/min", "rpm": 3000}
+{"rec": "rapid", "p": [-60, 0, 10]}
+{"rec": "cycle", "kind": "peck", "clear": 2, "bottom": -17.4034, "f": 420, "at": [[-60, 0], [60, 0]], "peck": 5}
+{"rec": "rapid", "p": [60, 0, 10]}
+{"rec": "end_op"}

@@ -15,23 +15,15 @@ One JSON record per line, so that it can be read by eye, compared with `diff` an
 not a Mastercam file: Mastercam will not open it.
 
 ```
-{"rec":"program","part":"X01_flanged_shaft","units":"mm","stock":{"form":"round_bar","dia":95,"len":97}}
-{"rec":"setup","id":1,"file_from_setup":[[...],[...],[...]],"spindle":"main"}
-{"rec":"tool","t":1,"catalogue":"DRILL_D9_HSS_DIN338","kind":"drill","dia":9,"point_angle":118}
-{"rec":"op","n":4,"name":"AXIAL_DRILLING","mode":"mill","features":["F07"],"t":1,"plane":{"B":0,"C":0},"rpm":3500,"feed":[100,"mm/min"]}
-{"rec":"rapid","p":[35,0,10]}
-{"rec":"line","p":[35,0,-12]}
-{"rec":"arc","p":[40,5,-12],"centre":[35,5,-12],"axis":[0,0,1],"ccw":true}
-{"rec":"cycle","kind":"peck","clear":5,"depth":-15.6,"peck":3,"at":[[35,0,0],[17.5,30.311,0]]}
-{"rec":"end_op"}
+{"rec": "op", "n": 8, "name": "DRILL", "type": "drill", "mode": "mill", "setup": 1, "features": ["F5"], "t": 5, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/min", "rpm": 3000}
+{"rec": "rapid", "p": [-60, 0, 10]}
+{"rec": "cycle", "kind": "peck", "clear": 2, "bottom": -17.4034, "f": 420, "at": [[-60, 0], [60, 0]], "peck": 5}
+{"rec": "rapid", "p": [60, 0, 10]}
+{"rec": "end_op"}
 ```
 
-Rules:
-
-- Coordinates are tool-tip positions in the active plane, in mm. X is always a **radius** here, turning included.
-  Conversion to diameter happens in the G-code writer and nowhere else.
-- Arcs carry an absolute centre. Feeds carry their unit.
-- Each `op` names the features it cuts. That link is what makes the output explainable and checkable.
+Every record and rule is in [CONTRACTS.md](CONTRACTS.md), section 7. Whole files: `examples/*/*.cnci`. X is always a
+**radius** here; the conversion to diameter happens in the G-code writer and nowhere else.
 
 ## 2. G-code: general
 
@@ -89,6 +81,14 @@ x_local = X cos B - Z sin B        y_local = Y        z_local = X sin B + Z cos 
 ```
 
 All 89 tilted-plane blocks in the five programs obey this to 0.01 mm. B90 gives a radial hole, B45 a 45 degree face.
+
+**Choices for this project**
+
+- One program per setup, `<part>_OP10.NC`, `<part>_OP20.NC`: the part is turned over by hand between them.
+- Roughing is written as plain `G00` / `G01` passes at first, as the reference does in `(OD_UNDERCUT)`. `G71` / `G72` hide
+  the coordinates inside the control and come later.
+- Coordinates are of the tool, already compensated: no `G41` / `G42`.
+- Holes on a circle are written as X Y positions, as in `(AXIAL_DRILLING_XY_YFACE)`.
 
 ## 4. Not specified yet
 

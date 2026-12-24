@@ -1,0 +1,123 @@
+{
+ "contract": "tools/1",
+ "part": "T01_motor_shaft",
+ "material": "aluminium",
+ "tools": [
+  {
+   "t": 1,
+   "catalogue": "CNMG120408",
+   "name": "OD_ROUGH_CNMG",
+   "kind": "turn_od",
+   "tip": [
+    -1,
+    -1
+   ],
+   "nose_r": 0.8,
+   "insert": "CNMG 12 04 08",
+   "insert_angle": 80,
+   "lead_angle": 95,
+   "edge_len": 12
+  },
+  {
+   "t": 2,
+   "catalogue": "DNMG110404",
+   "name": "OD_FINISH_DNMG",
+   "kind": "turn_od",
+   "tip": [
+    -1,
+    -1
+   ],
+   "nose_r": 0.4,
+   "insert": "DNMG 11 04 04",
+   "insert_angle": 55,
+   "lead_angle": 93,
+   "edge_len": 11
+  },
+  {
+   "t": 3,
+   "catalogue": "GROOVE_OD_W1.6",
+   "name": "OD_GROOVE_W1.6",
+   "kind": "groove_od",
+   "tip": [
+    -1,
+    -1
+   ],
+   "nose_r": 0.1,
+   "width": 1.6,
+   "max_depth": 2
+  }
+ ],
+ "assignments": [
+  {
+   "op": 1,
+   "t": 1,
+   "css": 295,
+   "max_rpm": 2000,
+   "feed": 0.2,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 2,
+   "reason": "rigid 80 degree insert"
+  },
+  {
+   "op": 2,
+   "t": 1,
+   "css": 295,
+   "max_rpm": 2000,
+   "feed": 0.2,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 2,
+   "reason": "rigid 80 degree insert"
+  },
+  {
+   "op": 3,
+   "t": 2,
+   "css": 295,
+   "max_rpm": 2000,
+   "feed": 0.1,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 0.4,
+   "reason": "0.4 nose fits the 1 mm fillet"
+  },
+  {
+   "op": 4,
+   "t": 3,
+   "css": 200,
+   "max_rpm": 2000,
+   "feed": 0.05,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 0.7,
+   "reason": "insert as wide as the groove"
+  },
+  {
+   "op": 5,
+   "t": 1,
+   "css": 295,
+   "max_rpm": 2000,
+   "feed": 0.2,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 2,
+   "reason": "as op 1"
+  },
+  {
+   "op": 6,
+   "t": 1,
+   "css": 295,
+   "max_rpm": 2000,
+   "feed": 0.2,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 2,
+   "reason": "as op 2"
+  },
+  {
+   "op": 7,
+   "t": 2,
+   "css": 295,
+   "max_rpm": 2000,
+   "feed": 0.1,
+   "feed_unit": "mm/rev",
+   "depth_of_cut": 0.4,
+   "reason": "as op 3"
+  }
+ ],
+ "refused": []
+}

@@ -1,0 +1,33 @@
+{"rec": "program", "contract": "cnci/1", "part": "T01_motor_shaft", "units": "mm", "stock": {"form": "round_bar", "dia": 45, "z": [2, -162]}}
+{"rec": "setup", "id": 1, "setup_from_part": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], "spindle": "main"}
+{"rec": "tool", "t": 1, "catalogue": "CNMG120408", "name": "OD_ROUGH_CNMG", "kind": "turn_od", "tip": [-1, -1], "nose_r": 0.8, "insert": "CNMG 12 04 08", "insert_angle": 80, "lead_angle": 95, "edge_len": 12}
+{"rec": "tool", "t": 2, "catalogue": "DNMG110404", "name": "OD_FINISH_DNMG", "kind": "turn_od", "tip": [-1, -1], "nose_r": 0.4, "insert": "DNMG 11 04 04", "insert_angle": 55, "lead_angle": 93, "edge_len": 11}
+{"rec": "tool", "t": 3, "catalogue": "GROOVE_OD_W1.6", "name": "OD_GROOVE_W1.6", "kind": "groove_od", "tip": [-1, -1], "nose_r": 0.1, "width": 1.6, "max_depth": 2}
+{"rec": "op", "n": 1, "name": "FACE_TURN", "type": "face_turn", "mode": "turn", "setup": 1, "features": ["F1"], "t": 1, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/rev", "css": 295, "max_rpm": 2000}
+{"rec": "rapid", "p": [26, 0, 5]}
+{"rec": "rapid", "p": [26, 0, 0]}
+{"rec": "line", "p": [-0.8, 0, 0], "f": 0.2}
+{"rec": "line", "p": [-0.8, 0, 2], "f": 0.2}
+{"rec": "rapid", "p": [26, 0, 5]}
+{"rec": "end_op"}
+{"rec": "op", "n": 3, "name": "OD_FINISH", "type": "od_finish", "mode": "turn", "setup": 1, "features": ["F2", "F3", "F4", "F8", "F9", "F10", "F13"], "t": 2, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/rev", "css": 295, "max_rpm": 2000}
+{"rec": "rapid", "p": [26, 0, 5]}
+{"rec": "rapid", "p": [6.7657, 0, 2]}
+{"rec": "line", "p": [8.7657, 0, 0], "f": 0.1}
+{"rec": "line", "p": [10, 0, -1.2343], "f": 0.1}
+{"rec": "line", "p": [10, 0, -30], "f": 0.1}
+{"rec": "line", "p": [13.7657, 0, -30], "f": 0.1}
+{"rec": "line", "p": [15, 0, -31.2343], "f": 0.1}
+{"rec": "line", "p": [15, 0, -69.4], "f": 0.1}
+{"rec": "arc", "p": [15.6, 0, -70], "f": 0.1, "centre": [15.6, 0, -69.4], "axis": "y", "ccw": false}
+{"rec": "line", "p": [24, 0, -70], "f": 0.1}
+{"rec": "rapid", "p": [26, 0, 5]}
+{"rec": "end_op"}
+{"rec": "op", "n": 4, "name": "OD_GROOVE", "type": "od_groove", "mode": "turn", "setup": 1, "features": ["F6"], "t": 3, "plane": {"B": 0, "C": 0}, "feed_unit": "mm/rev", "css": 200, "max_rpm": 2000}
+{"rec": "rapid", "p": [26, 0, 5]}
+{"rec": "rapid", "p": [26, 0, -61.6]}
+{"rec": "line", "p": [14.3, 0, -61.6], "f": 0.05}
+{"rec": "line", "p": [16, 0, -61.6], "f": 0.05}
+{"rec": "rapid", "p": [26, 0, -61.6]}
+{"rec": "rapid", "p": [26, 0, 5]}
+{"rec": "end_op"}

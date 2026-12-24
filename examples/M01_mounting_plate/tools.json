@@ -1,0 +1,147 @@
+{
+ "contract": "tools/1",
+ "part": "M01_mounting_plate",
+ "material": "aluminium",
+ "tools": [
+  {
+   "t": 1,
+   "catalogue": "FACE_D50_R0.8",
+   "name": "D50_FACEMILL_R0.8",
+   "kind": "face_mill",
+   "dia": 50,
+   "corner_r": 0.8,
+   "flutes": 5,
+   "flute_len": 8
+  },
+  {
+   "t": 2,
+   "catalogue": "EM_D16",
+   "name": "D16_ENDMILL",
+   "kind": "end_mill",
+   "dia": 16,
+   "corner_r": 0,
+   "flutes": 3,
+   "flute_len": 32,
+   "stickout": 45
+  },
+  {
+   "t": 3,
+   "catalogue": "EM_D10",
+   "name": "D10_ENDMILL",
+   "kind": "end_mill",
+   "dia": 10,
+   "corner_r": 0,
+   "flutes": 3,
+   "flute_len": 22,
+   "stickout": 35
+  },
+  {
+   "t": 4,
+   "catalogue": "DRILL_D9",
+   "name": "D9_DRILL",
+   "kind": "drill",
+   "dia": 9,
+   "point_angle": 118,
+   "flute_len": 81
+  },
+  {
+   "t": 5,
+   "catalogue": "DRILL_D8",
+   "name": "D8_DRILL",
+   "kind": "drill",
+   "dia": 8,
+   "point_angle": 118,
+   "flute_len": 75
+  }
+ ],
+ "assignments": [
+  {
+   "op": 1,
+   "t": 1,
+   "rpm": 1655,
+   "feed": 990,
+   "feed_unit": "mm/min",
+   "reason": "widest standard cutter",
+   "depth_of_cut": 2,
+   "stepover": 33
+  },
+  {
+   "op": 2,
+   "t": 2,
+   "rpm": 4000,
+   "feed": 1200,
+   "feed_unit": "mm/min",
+   "reason": "outside contour, no corner limit",
+   "depth_of_cut": 7,
+   "stepover": 6.4
+  },
+  {
+   "op": 3,
+   "t": 2,
+   "rpm": 5000,
+   "feed": 900,
+   "feed_unit": "mm/min",
+   "reason": "as op 2",
+   "depth_of_cut": 20.5
+  },
+  {
+   "op": 4,
+   "t": 3,
+   "rpm": 6000,
+   "feed": 1100,
+   "feed_unit": "mm/min",
+   "reason": "radius 5 fits the 6 mm corners",
+   "depth_of_cut": 4,
+   "stepover": 4,
+   "plunge_feed": 300
+  },
+  {
+   "op": 5,
+   "t": 3,
+   "rpm": 6000,
+   "feed": 800,
+   "feed_unit": "mm/min",
+   "reason": "as op 4",
+   "depth_of_cut": 10
+  },
+  {
+   "op": 6,
+   "t": 4,
+   "rpm": 2800,
+   "feed": 420,
+   "feed_unit": "mm/min",
+   "reason": "hole size",
+   "peck": 5
+  },
+  {
+   "op": 7,
+   "t": 3,
+   "rpm": 6000,
+   "feed": 800,
+   "feed_unit": "mm/min",
+   "reason": "helical in a 15 mm counterbore",
+   "depth_of_cut": 3,
+   "plunge_feed": 300
+  },
+  {
+   "op": 8,
+   "t": 5,
+   "rpm": 3000,
+   "feed": 420,
+   "feed_unit": "mm/min",
+   "reason": "hole size",
+   "peck": 5
+  },
+  {
+   "op": 9,
+   "t": 1,
+   "rpm": 1655,
+   "feed": 990,
+   "feed_unit": "mm/min",
+   "reason": "as op 1",
+   "depth_of_cut": 2,
+   "stepover": 33
+  }
+ ],
+ "refused": []
+}

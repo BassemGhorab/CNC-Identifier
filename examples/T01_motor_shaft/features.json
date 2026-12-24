@@ -1,0 +1,443 @@
+{
+ "contract": "features/1",
+ "part": "T01_motor_shaft",
+ "features": [
+  {
+   "id": "F1",
+   "type": "face",
+   "faces": [
+    "f1"
+   ],
+   "side": "front",
+   "z": [
+    0,
+    0
+   ]
+  },
+  {
+   "id": "F2",
+   "type": "od_step",
+   "faces": [
+    "f3",
+    "f4"
+   ],
+   "dia": 20,
+   "z": [
+    0,
+    -30
+   ]
+  },
+  {
+   "id": "F3",
+   "type": "od_step",
+   "faces": [
+    "f6",
+    "f10",
+    "f12"
+   ],
+   "dia": 30,
+   "z": [
+    -30,
+    -70
+   ]
+  },
+  {
+   "id": "F4",
+   "type": "od_step",
+   "faces": [
+    "f14"
+   ],
+   "dia": 40,
+   "z": [
+    -70,
+    -110
+   ]
+  },
+  {
+   "id": "F5",
+   "type": "od_step",
+   "faces": [
+    "f18",
+    "f16"
+   ],
+   "dia": 30,
+   "z": [
+    -110,
+    -160
+   ]
+  },
+  {
+   "id": "F6",
+   "type": "od_groove",
+   "faces": [
+    "f7",
+    "f8",
+    "f9"
+   ],
+   "dia": 28.6,
+   "width": 1.6,
+   "z": [
+    -60,
+    -61.6
+   ],
+   "parent": "F3"
+  },
+  {
+   "id": "F7",
+   "type": "face",
+   "faces": [
+    "f20"
+   ],
+   "side": "back",
+   "z": [
+    -160,
+    -160
+   ]
+  },
+  {
+   "id": "F8",
+   "type": "od_chamfer",
+   "faces": [
+    "f2"
+   ],
+   "z": [
+    0,
+    -1
+   ],
+   "width": 1,
+   "angle": 45
+  },
+  {
+   "id": "F9",
+   "type": "od_chamfer",
+   "faces": [
+    "f5"
+   ],
+   "z": [
+    -30,
+    -31
+   ],
+   "width": 1,
+   "angle": 45
+  },
+  {
+   "id": "F10",
+   "type": "od_chamfer",
+   "faces": [
+    "f13"
+   ],
+   "z": [
+    -70,
+    -71
+   ],
+   "width": 1,
+   "angle": 45
+  },
+  {
+   "id": "F11",
+   "type": "od_chamfer",
+   "faces": [
+    "f15"
+   ],
+   "z": [
+    -109,
+    -110
+   ],
+   "width": 1,
+   "angle": 45
+  },
+  {
+   "id": "F12",
+   "type": "od_chamfer",
+   "faces": [
+    "f19"
+   ],
+   "z": [
+    -159,
+    -160
+   ],
+   "width": 1,
+   "angle": 45
+  },
+  {
+   "id": "F13",
+   "type": "od_fillet",
+   "faces": [
+    "f11"
+   ],
+   "z": [
+    -69,
+    -70
+   ],
+   "corner_r": 1
+  },
+  {
+   "id": "F14",
+   "type": "od_fillet",
+   "faces": [
+    "f17"
+   ],
+   "z": [
+    -110,
+    -111
+   ],
+   "corner_r": 1
+  }
+ ],
+ "unrecognised": [],
+ "turned_profile": {
+  "inner": [],
+  "outer": [
+   {
+    "kind": "line",
+    "from": [
+     0,
+     0
+    ],
+    "to": [
+     9,
+     0
+    ],
+    "feature": "F1"
+   },
+   {
+    "kind": "line",
+    "from": [
+     9,
+     0
+    ],
+    "to": [
+     10,
+     -1
+    ],
+    "feature": "F8"
+   },
+   {
+    "kind": "line",
+    "from": [
+     10,
+     -1
+    ],
+    "to": [
+     10,
+     -30
+    ],
+    "feature": "F2"
+   },
+   {
+    "kind": "line",
+    "from": [
+     10,
+     -30
+    ],
+    "to": [
+     14,
+     -30
+    ],
+    "feature": "F2"
+   },
+   {
+    "kind": "line",
+    "from": [
+     14,
+     -30
+    ],
+    "to": [
+     15,
+     -31
+    ],
+    "feature": "F9"
+   },
+   {
+    "kind": "line",
+    "from": [
+     15,
+     -31
+    ],
+    "to": [
+     15,
+     -60
+    ],
+    "feature": "F3"
+   },
+   {
+    "kind": "line",
+    "from": [
+     15,
+     -60
+    ],
+    "to": [
+     14.3,
+     -60
+    ],
+    "feature": "F6"
+   },
+   {
+    "kind": "line",
+    "from": [
+     14.3,
+     -60
+    ],
+    "to": [
+     14.3,
+     -61.6
+    ],
+    "feature": "F6"
+   },
+   {
+    "kind": "line",
+    "from": [
+     14.3,
+     -61.6
+    ],
+    "to": [
+     15,
+     -61.6
+    ],
+    "feature": "F6"
+   },
+   {
+    "kind": "line",
+    "from": [
+     15,
+     -61.6
+    ],
+    "to": [
+     15,
+     -69
+    ],
+    "feature": "F3"
+   },
+   {
+    "kind": "arc",
+    "from": [
+     15,
+     -69
+    ],
+    "to": [
+     16,
+     -70
+    ],
+    "feature": "F13",
+    "centre": [
+     16,
+     -69
+    ],
+    "ccw": false
+   },
+   {
+    "kind": "line",
+    "from": [
+     16,
+     -70
+    ],
+    "to": [
+     19,
+     -70
+    ],
+    "feature": "F3"
+   },
+   {
+    "kind": "line",
+    "from": [
+     19,
+     -70
+    ],
+    "to": [
+     20,
+     -71
+    ],
+    "feature": "F10"
+   },
+   {
+    "kind": "line",
+    "from": [
+     20,
+     -71
+    ],
+    "to": [
+     20,
+     -109
+    ],
+    "feature": "F4"
+   },
+   {
+    "kind": "line",
+    "from": [
+     20,
+     -109
+    ],
+    "to": [
+     19,
+     -110
+    ],
+    "feature": "F11"
+   },
+   {
+    "kind": "line",
+    "from": [
+     19,
+     -110
+    ],
+    "to": [
+     16,
+     -110
+    ],
+    "feature": "F5"
+   },
+   {
+    "kind": "arc",
+    "from": [
+     16,
+     -110
+    ],
+    "to": [
+     15,
+     -111
+    ],
+    "feature": "F14",
+    "centre": [
+     16,
+     -111
+    ],
+    "ccw": false
+   },
+   {
+    "kind": "line",
+    "from": [
+     15,
+     -111
+    ],
+    "to": [
+     15,
+     -159
+    ],
+    "feature": "F5"
+   },
+   {
+    "kind": "line",
+    "from": [
+     15,
+     -159
+    ],
+    "to": [
+     14,
+     -160
+    ],
+    "feature": "F12"
+   },
+   {
+    "kind": "line",
+    "from": [
+     14,
+     -160
+    ],
+    "to": [
+     0,
+     -160
+    ],
+    "feature": "F7"
+   }
+  ]
+ }
+}

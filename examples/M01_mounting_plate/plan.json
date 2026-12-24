@@ -1,0 +1,246 @@
+{
+ "contract": "plan/1",
+ "part": "M01_mounting_plate",
+ "process": "milling",
+ "reason": "no round envelope",
+ "material": "aluminium",
+ "stock": {
+  "form": "plate",
+  "min": [
+   -80,
+   -55,
+   -28
+  ],
+  "max": [
+   80,
+   55,
+   2
+  ]
+ },
+ "setups": [
+  {
+   "id": 1,
+   "setup_from_part": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ]
+   ],
+   "holding": {
+    "kind": "vice",
+    "z": [
+     -21.5,
+     -28
+    ],
+    "note": "6.5 mm of extra stock"
+   }
+  },
+  {
+   "id": 2,
+   "setup_from_part": [
+    [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     -1.0,
+     0.0,
+     0.0
+    ],
+    [
+     0.0,
+     0.0,
+     -1.0,
+     -20.0
+    ]
+   ],
+   "holding": {
+    "kind": "vice",
+    "z": [
+     -2,
+     -12
+    ],
+    "note": "finished long sides"
+   }
+  }
+ ],
+ "operations": [
+  {
+   "id": 1,
+   "setup": 1,
+   "type": "face_mill",
+   "mode": "mill",
+   "name": "FACE_MILL",
+   "features": [
+    "F1"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 2,
+   "bottom": 0
+  },
+  {
+   "id": 2,
+   "setup": 1,
+   "type": "contour_rough",
+   "mode": "mill",
+   "name": "CONTOUR_ROUGH",
+   "features": [
+    "F2"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -20.5,
+   "leave": {
+    "wall": 0.3,
+    "floor": 0
+   }
+  },
+  {
+   "id": 3,
+   "setup": 1,
+   "type": "contour_finish",
+   "mode": "mill",
+   "name": "CONTOUR_FINISH",
+   "features": [
+    "F2"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -20.5
+  },
+  {
+   "id": 4,
+   "setup": 1,
+   "type": "pocket_rough",
+   "mode": "mill",
+   "name": "POCKET_ROUGH",
+   "features": [
+    "F3"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -10,
+   "leave": {
+    "wall": 0.3,
+    "floor": 0.1
+   }
+  },
+  {
+   "id": 5,
+   "setup": 1,
+   "type": "pocket_finish",
+   "mode": "mill",
+   "name": "POCKET_FINISH",
+   "features": [
+    "F3"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -10
+  },
+  {
+   "id": 6,
+   "setup": 1,
+   "type": "drill",
+   "mode": "mill",
+   "name": "DRILL",
+   "features": [
+    "F4"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -20.5,
+   "dia": 9
+  },
+  {
+   "id": 7,
+   "setup": 1,
+   "type": "bore_mill",
+   "mode": "mill",
+   "name": "BORE_MILL",
+   "features": [
+    "F4"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -8.6,
+   "dia": 15
+  },
+  {
+   "id": 8,
+   "setup": 1,
+   "type": "drill",
+   "mode": "mill",
+   "name": "DRILL",
+   "features": [
+    "F5"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 0,
+   "bottom": -15,
+   "dia": 8
+  },
+  {
+   "id": 9,
+   "setup": 2,
+   "type": "face_mill",
+   "mode": "mill",
+   "name": "FACE_MILL",
+   "features": [
+    "F6"
+   ],
+   "plane": {
+    "B": 0,
+    "C": 0
+   },
+   "top": 8,
+   "bottom": 0
+  }
+ ],
+ "not_planned": [],
+ "assumptions": [
+  "material is aluminium",
+  "held in a vice, turned over by hand for setup 2"
+ ]
+}

@@ -1,0 +1,56 @@
+{
+ "contract": "verify/1",
+ "part": "M01_mounting_plate",
+ "passed": true,
+ "tolerance": 0.05,
+ "uncut": {
+  "volume": 0,
+  "max": 0
+ },
+ "gouge": {
+  "volume": 0,
+  "max": 0
+ },
+ "collisions": [],
+ "features": [
+  {
+   "id": "F1",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F2",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F3",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F4",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F5",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  },
+  {
+   "id": "F6",
+   "passed": true,
+   "uncut": 0,
+   "gouge": 0
+  }
+ ],
+ "info": {
+  "note": "shows the format of a good result; it was not computed"
+ }
+}
