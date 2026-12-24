@@ -44,13 +44,16 @@ def as_part(ident, shape):
     return c.Part({"id": ident}, shape, {f"f{i}": TopoDS.Face(f) for i, f in enumerate(build.explore(shape, TopAbs_FACE), 1)})
 
 
-@lru_cache
-def sample(ident):
+def solid_of(ident):
     m = next(p for p in json.loads((ROOT / "samples/manifest.json").read_text())["parts"] if p["id"] == ident)
     t = gp_Trsf()
     t.SetValues(*[v for row in m["file_from_truth"] for v in row])
-    solid = BRepBuilderAPI_Transform(build.read_step(ROOT / "samples" / m["file"]), t.Inverted(), True).Shape()
-    return as_part(ident, solid), c.load(ROOT / "examples" / ident / "features.json")
+    return BRepBuilderAPI_Transform(build.read_step(ROOT / "samples" / m["file"]), t.Inverted(), True).Shape()
+
+
+@lru_cache
+def sample(ident):
+    return as_part(ident, solid_of(ident)), c.load(ROOT / "examples" / ident / "features.json")
 
 
 def features(part, **rules):
@@ -728,6 +731,28 @@ def test_unrecognised_faces_are_checked():
 
 
 # -- accuracy ----------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ident", ["E02_freeform_core", "T02_bearing_sleeve", "X03_nozzle_flange"])
+def test_the_solid_knows_its_inside_close_to_the_surface(ident):
+    """Free-form, torus, cone, cylinder, plane and sharp edges, 0.02 to 0.1 mm on either side."""
+    part = as_part(ident, solid_of(ident))
+    s, solid, rng = surface.sample(part.shape, part.faces, target=20000), surface.Solid(part.shape), np.random.default_rng(1)
+    for k in rng.choice(np.flatnonzero(s.weight > 0), 120):
+        if (((s.pts - s.pts[k]) ** 2).sum(1)[s.face != s.face[k]]).min() < 0.25:
+            continue                                                # 0.1 mm away may already be beyond the next face
+        for off in (.02, .05, .1, -.02, -.05, -.1):
+            for careful in (False, True):
+                d = solid.depth(s.pts[k] + off * s.normal[k], careful)
+                assert (d > 0) == (off < 0) and d <= max(0, -off) + 1e-6, (s.pts[k], off)
+    edges = np.flatnonzero(s.weight == 0)
+    for k in rng.choice(edges, min(len(edges), 60)):
+        two = edges[((s.pts[edges] - s.pts[k]) ** 2).sum(1) < 1e-12]
+        n = s.normal[two].sum(0)
+        for off in (.03, -.03):
+            assert (solid.depth(s.pts[k] + off * n / np.linalg.norm(n), True) > 0) == (off < 0)
+    if ident[0] == "E":                                             # OpenCASCADE's own classifier calls this one inside; it is 0.038 outside
+        assert solid.depth((-35.0339, 11.6013, -23.4977)) == 0
 
 
 @pytest.mark.parametrize("tool", [{"kind": "end_mill", "corner_r": 0}, {"kind": "bull_mill", "corner_r": 1}, {"kind": "ball_mill"}, {"kind": "drill", "point_angle": 118}])

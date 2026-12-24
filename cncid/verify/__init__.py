@@ -69,13 +69,14 @@ def _depths(sim, surf):
     return depth, record
 
 
-def _digs(sim, surf, shape, depth, record):
+def _digs(sim, surf, part, depth, record):
     """Add the gouges that only the cutter's own surface shows; returns how many doubtful points were left unanswered."""
-    solid, doubt, end = surface.Solid(shape), sim.digs(surf, 0.03), time.monotonic() + DIG_TIME
+    solid, doubt, end = surface.Solid(part.shape), sim.digs(surf, 0.03), time.monotonic() + DIG_TIME
+    rough = [surface.freeform(part.faces[i]) for i in surf.ids]
     for n, (p, seq, k, guess) in enumerate(doubt):
         if -depth[k] > guess + 0.02:                    # the surface point shows it already
             continue
-        d = solid.depth(p)
+        d = solid.depth(p, careful=rough[surf.face[k]])
         if d and -(d + 0.03) < depth[k]:
             depth[k], record[k] = -(d + 0.03), seq
         if time.monotonic() > end:
@@ -127,7 +128,7 @@ def _own(surf, idx, others, gouge, tol):
 
 def _compare(part, features, sim, surf):
     depth, record = _depths(sim, surf)
-    unanswered = _digs(sim, surf, part.shape, depth, record)
+    unanswered = _digs(sim, surf, part, depth, record)
     uncut, gouge = np.maximum(depth, 0), np.maximum(-depth, 0)
     owner = {i: f["id"] for f in features["features"] for i in f["faces"]}
     working = {f["id"]: [o for o in sim.ops if f["id"] in o["features"]] for f in features["features"]}

@@ -9,7 +9,7 @@ from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
 from OCP.BRepGProp import BRepGProp_Face
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_Torus
@@ -93,19 +93,46 @@ class Table:
 
 
 class Solid:
-    """The solid itself as the judge of single points."""
+    """The solid itself as the judge of single points.
+
+    OpenCASCADE's classifier is sometimes wrong close to a free-form face, so its answer is held against the normal at the
+    nearest surface point; where they differ, rays decide."""
+
+    RAYS = [(0.31, 0.52, 0.80), (-0.71, 0.23, 0.66), (0.12, -0.88, 0.46), (0.57, 0.61, -0.55), (-0.43, -0.37, -0.82)]
 
     def __init__(self, shape):
-        self.shape, self.state = shape, BRepClass3d_SolidClassifier(shape)
+        self.state = BRepClass3d_SolidClassifier(shape)
+        self.shell = TopExp_Explorer(shape, TopAbs_SHELL).Current()     # to the solid itself an inside point has distance 0
+        self.hit = IntCurvesFace_ShapeIntersector()
+        self.hit.Load(shape, 1e-7)
 
-    def depth(self, p):
-        """Distance from a point inside to the surface; 0 outside."""
-        q = gp_Pnt(*(float(v) for v in p))
-        self.state.Perform(q, 1e-6)
-        if self.state.State() != TopAbs_IN:
+    def _crossings(self, p, way):
+        self.hit.Perform(gp_Lin(gp_Pnt(*p), gp_Dir(*way)), 0.0, 1e5)
+        w = np.sort([self.hit.WParameter(i) for i in range(1, self.hit.NbPnt() + 1)])
+        return int((np.diff(w, prepend=-1.0) > 1e-6).sum())
+
+    def depth(self, p, careful=False):
+        """Distance from a point inside to the surface; 0 outside. `careful`: do not trust a quick 'outside' either."""
+        p = [float(v) for v in p]
+        self.state.Perform(gp_Pnt(*p), 1e-6)
+        inside = self.state.State() == TopAbs_IN
+        if not inside and not careful:
             return 0.0
-        shell = TopExp_Explorer(self.shape, TopAbs_SHELL).Current()     # the solid itself would be at distance 0
-        return float(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(q).Vertex(), shell).Value())
+        near = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*p)).Vertex(), self.shell)
+        away, vote = float(near.Value()), None
+        for i in range(1, near.NbSolution() + 1):
+            if away > 1e-5 and near.SupportTypeShape2(i) == BRepExtrema_IsInFace:
+                at = _evaluate(TopoDS.Face(near.SupportOnShape2(i)), np.array([near.ParOnFaceS2(i)]))[0]
+                lean = float((at[:3] - p) @ at[3:]) / away
+                vote = lean > 0 if abs(lean) > 0.99 else None
+                break
+        if vote is None or vote != inside:
+            inside = sum(self._crossings(p, way) % 2 for way in self.RAYS) >= 3
+        return away if inside else 0.0
+
+
+def freeform(face):
+    return BRepAdaptor_Surface(face).GetType() not in (GeomAbs_Plane, GeomAbs_Cylinder, GeomAbs_Cone, GeomAbs_Torus, GeomAbs_Sphere)
 
 
 def describe(face):
