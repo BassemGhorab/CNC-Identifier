@@ -48,6 +48,7 @@ heights along the tool axis in the **PLANE** frame.
 - A shoulder face belongs to the smaller step it ends. Groove walls belong to the groove.
 - `turned_profile`: the finished half-section as `[radius, z]`, front to back, `outer` from the axis (or
   the edge of the bore) at the front to the same at the back; `inner` from the front of the bore to its back; `[]` if there is none. Grooves included.
+  The centre of an arc may lie beyond the axis: a negative radius (ball ends, waists).
 - `contour` of a milled feature: at the mouth, in PART coordinates, counter-clockwise **seen from the tool**.
 - `depth` of a hole that breaks into another one ends where the last of its wall ends, not where it first breaks through.
 - `size` = `[x, y]` in the frame of the plane whose tool cuts along `dir`.
