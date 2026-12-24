@@ -96,7 +96,9 @@ One lead and eight specialists. Each owns one folder and its tests, and edits no
 **Exams so far.** Exam 1 (H, 8 parts) and exam 2 (J, 10 parts) were run unseen; exam 3 (K, 12 parts) was opened to the team
 before it was used. Exam 4 (L, 12 parts) was
 run unseen on frozen code: 6 right, 6 not (4 unfinished, 2 faults in the program), none unsafe. All are development
-material now. Because hand-made parts keep finding new gaps, `tests/random_parts.py` generates them by the hundred.
+material now. Because hand-made parts keep finding new gaps, `tests/random_parts.py` generates them by the hundred. On commit 3ba9938 the
+Lead's count on 200 untouched seeds (1001-1200) gave 197 complete, 3 safe but incomplete, none unsafe. Exam 5 (P, 16 parts,
+sealed, same commit): 11 right, 5 unfinished, none unsafe with G-code; one unsafe plan was stopped by the Verifier.
 
 ## 3. The contracts
 
