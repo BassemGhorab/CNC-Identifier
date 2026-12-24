@@ -4,3 +4,4 @@ shapely>=2.1                # 2D regions and offsets: turning profiles, pocket c
 jsonschema>=4               # checks every file that passes between the stages
 PyYAML>=6                   # the tool catalogue
 pytest>=8
+pytest-xdist>=3              # python -m pytest -q -n 4 runs the tests side by side

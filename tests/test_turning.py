@@ -1,6 +1,7 @@
 """Turning: every toolpath is cut in a small simulation of its own, which knows the contract and not the toolpath code."""
 import copy
 import math
+import random
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,8 @@ import shapely
 from shapely import affinity
 
 from cncid import contracts as c
-from cncid import planning
+from cncid import geometry, planning, tooling, verify
+from cncid.features import recognise
 from cncid.pipeline import toolpath
 from cncid.toolpath import turning
 
@@ -58,9 +60,9 @@ def make_job(outer, dia, length, ops, inner=(), features=(), stock=None):
         "tools": {"tools": [{"t": i, **t} for i, t in enumerate(tools, 1)], "assignments": assignments}}
 
 
-def swapped(job):
+def swapped(job, length=160.0):
     """The same work on the part seen from the other end: the frames are turned over, nothing else."""
-    job, length = copy.deepcopy(job), 160.0
+    job = copy.deepcopy(job)
 
     def z(v):
         return round(-length - v, 6) + 0.0
@@ -74,7 +76,7 @@ def swapped(job):
         x["z"] = [z(v) for v in x["z"]]
     for f in job["features"]["features"]:
         f["z"].reverse()
-    for op in job["plan"]["operations"]:
+    for op in (o for o in job["plan"]["operations"] if "z_range" in o):
         op["z_range"] = [z(v) for v in op["z_range"]]
     for s in job["plan"]["setups"]:
         s["setup_from_part"] = c.frames.compose(s["setup_from_part"], c.frames.flip(length)).tolist()
@@ -128,7 +130,8 @@ def simulate(records):
     ops = {}
     for r in records:
         if r["rec"] == "op":
-            op, body, pos = r, insert(tools[r["t"]]), None
+            op, pos = r, None
+            body = insert(tools[r["t"]]) if r["mode"] == "turn" else shapely.Point(0, 0)
             m = setups[r["setup"]]["setup_from_part"]
             k, z0 = m[2][2], m[2][3]
             here = affinity.affine_transform(left, [1, 0, 0, k, 0, z0])
@@ -136,6 +139,9 @@ def simulate(records):
         elif r["rec"] in ("rapid", "line", "arc"):
             p = (r["p"][0], r["p"][2])
             assert r["p"][1] == 0 and [round(v, 4) for v in r["p"]] == r["p"]
+            if op["mode"] == "mill":
+                pos = p
+                continue
             if pos is None:
                 assert p[0] > stock["dia"] / 2 and p[1] > front
                 pos = p
@@ -144,13 +150,25 @@ def simulate(records):
             placed = [affinity.translate(body, *q) for q in way]
             swept = shapely.union_all([shapely.union(a, b).convex_hull for a, b in zip(placed, placed[1:])])
             if r["rec"] == "rapid":
+                assert p[0] == way[0][0] or p[1] == way[0][1], "a rapid along both axes: a dogleg may hit something"
                 hit = swept.buffer(-0.002).intersection(here)
                 assert hit.area < 1e-4, f"op {op['n']} {op['type']}: rapid through stock to {p}, {hit.bounds}"
             else:
                 here = here.difference(swept)
+            if op["type"].startswith("id") and "min_bore" in tools[op["t"]]:                    # the bar behind the insert
+                t, both = tools[op["t"]], shapely.union(here, affinity.scale(here, -1, 1, origin=(0, 0)))
+                side = max((t["min_bore"] - t["shank_dia"]) / 2, t.get("max_depth", 0))
+                bar = shapely.box(-(t["min_bore"] + t["shank_dia"]) / 2, 1, -side, 200)
+                run = shapely.union_all([affinity.translate(bar, *q) for q in way]).convex_hull
+                assert run.buffer(-0.01).intersection(both).area < 1e-3, f"op {op['n']} {op['type']}: the bar hits on the way to {p}"
             pos, count = p, count + 1
+        elif r["rec"] == "cycle":                               # a drill on the axis
+            assert r["at"] == [[0, 0]] and tools[op["t"]]["kind"] == "drill"
+            d, z = tools[op["t"]]["dia"] / 2, r["bottom"]
+            tip = d / math.tan(math.radians(tools[op["t"]]["point_angle"] / 2))
+            here = here.difference(shapely.Polygon([(0, z), (d, z + tip), (d, 999), (0, 999)]))
         elif r["rec"] == "end_op":
-            assert pos[0] > stock["dia"] / 2 and pos[1] > front
+            assert op["mode"] == "mill" or pos[0] > stock["dia"] / 2 and pos[1] > front
             left = affinity.affine_transform(here, [1, 0, 0, k, 0, -z0 * k])
             ops[op["n"]] = left
     return left, ops
@@ -340,6 +358,186 @@ def test_boring_starts_from_the_hole_drilled_before():
     del job["plan"]["operations"][0]
     with pytest.raises(ValueError, match="needs a hole"):
         turning.make(bore, a, tool, job)
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_groove_with_broken_rims_is_one_operation(over):
+    """The chamfers belong to the groove's operation; the finishing pass goes straight over all of it."""
+    shape = [("F3", (20, -20), (19.5, -20.5)), ("F2", (19.5, -20.5), (17, -20.5)), ("F2", (17, -20.5), (17, -26)), ("F2", (17, -26), (19, -26)),
+             ("F4", (19, -26), (20, -27))]
+    outer = [{**s, "feature": "F1"} for s in line((0, 0), (20, 0), (20, -20))] + [{**line(a, b)[0], "feature": t} for t, a, b in shape]
+    outer += [{**s, "feature": "F1"} for s in line((20, -27), (20, -80), (0, -80))]
+    feats = [{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-20.5, -26], "parent": "F1"}, *({"id": i, "type": "od_chamfer", "faces": ["f3"], "z": z}
+             for i, z in (("F3", [-20, -20.5]), ("F4", [-26, -27])))]
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-20, -27), GROOVE)], features=feats)
+    job["features"]["features"][0]["z"] = [0, -80]
+    job["plan"]["operations"][-1]["features"] = ["F3", "F2", "F4"]
+    job, corners = (swapped(job, 80.0), [(17, -59.5, 0.2), (17, -54, 0.2)]) if over else (job, [(17, -20.5, 0.2), (17, -26, 0.2)])
+    records, left, ops = run(job)
+    assert_clean(left, job, corners)
+    assert not ops[3].intersection(shapely.box(19.9, -60, 19.99, -20)).is_empty
+    assert ops[3].intersection(shapely.box(19, -27 if not over else -60, 19.99, -20 if not over else -53)).area > 0.99 * 0.99 * 7
+
+
+# ---- whole parts with bores, planned here so that these tests need no Planner
+
+BAR = {"catalogue": "B", "name": "B", "kind": "turn_id", "tip": [1, -1], "nose_r": 0.4, "insert_angle": 80, "lead_angle": 95,
+       "edge_len": 6, "min_bore": 10, "shank_dia": 8, "info": {"reach": 200}}
+BAR_GROOVE = {"catalogue": "BG", "name": "BG", "kind": "groove_id", "tip": [1, -1], "nose_r": 0.1, "width": 1.85, "max_depth": 2,
+              "min_bore": 12, "shank_dia": 10, "info": {"reach": 200}}
+OWN = {"face_turn": CNMG, "od_rough": CNMG, "od_finish": DNMG, "od_groove": {**GROOVE, "nose_r": 0.3, "max_depth": 20},
+       "id_rough": BAR, "id_finish": BAR, "id_groove": BAR_GROOVE}
+
+
+def by_hand(features, dia, drill, to_size=False):
+    """A plan for both sides that meet on the largest outside and the smallest inside radius."""
+    outer, inner = (features["turned_profile"][k] for k in ("outer", "inner"))
+    kind = {f["id"]: f["type"] for f in features["features"]}
+    length, ops, recess = -outer[-1]["to"][1], [], {1: [], 2: []}
+    spare = 5 + 0.61 * drill
+
+    def halves(chain, best):
+        peak = best(p[0] for s in chain for p in (s["from"], s["to"]))
+        i = max(i for i, s in enumerate(chain) if abs(s["to"][0] - peak) < 1e-6)
+        return chain[i]["to"][1], {1: chain[:i + 1], 2: chain[i + 1:]}
+
+    def ids(chain, but=()):
+        return list(dict.fromkeys(s["feature"] for s in chain if kind[s["feature"]] not in ("face", "od_groove", "id_groove") and s["feature"] not in but))
+
+    def op(setup, what, feats, z, **more):
+        if feats:
+            ops.append({"id": len(ops) + 1, "setup": setup, "type": what, "mode": "turn", "name": what.upper(), "features": feats,
+                        "plane": {"B": 0, "C": 0}, "z_range": z, **({"leave": {"x": 0.4, "z": 0.1}} if "rough" in what else {}), **more})
+    (meet, outside), (deep, inside) = halves(outer, max), halves(inner, min)
+    for n in (1, 2):                                            # what lies lower than something in front of it
+        top, a, b = 0, *(("from", "to") if n == 1 else ("to", "from"))
+        for s in outside[n][::3 - 2 * n]:
+            if s[b][0] < top - 1e-6 and kind[s["feature"]] == "od_step":
+                recess[n].append(s["feature"])
+            top = max(top, s[a][0], s[b][0])
+    for n, face, far in ((1, 0.0, meet - 1), (2, -length, meet + 1)):
+        ends = [s["feature"] for s in outer if kind[s["feature"]] == "face" and abs(s["from"][1] - face) < 1e-6][:1]
+        op(n, "face_turn", ends, [2.0, 0.0] if n == 1 else [-length - spare, -length])
+        op(n, "od_rough", ids(outside[n], recess[n]), [face, far])
+        if n == 1:
+            op(1, "drill", ids(inside[1])[-1:], [], mode="mill", dia=drill, top=0.0, bottom=-length - 1.5)
+            del ops[-1]["z_range"]
+        end = -length - 1 if n == 1 else max(deep, -length + 0.5)
+        feats = ids(inside[n])
+        if to_size:
+            feats = [i for i in feats if kind[i] == "id_chamfer"]
+            end = min((s["to"][1] for s in inside[1] if s["feature"] in feats), default=0) if n == 1 else end
+        if not to_size and (n == 1 or deep > 1.5 - length):
+            op(n, "id_rough", feats, [face, end])
+        op(n, "id_finish", feats, [face, end])
+        op(n, "od_finish", ids(outside[n], recess[n]), [face, far])
+        for what, chain in (("od_groove", outside[n]), ("id_groove", inside[n])):
+            for i in dict.fromkeys(s["feature"] for s in chain if kind[s["feature"]] == what or what == "od_groove" and s["feature"] in recess[n]):
+                z = [p[1] for s in chain if s["feature"] == i for p in (s["from"], s["to"])]
+                op(n, what, [i], [max(z), min(z)][::3 - 2 * n])
+    flip = c.frames.flip(length)
+    return {"contract": "plan/1", "part": "test", "process": "turning", "reason": "test", "material": "aluminium", "not_planned": [],
+            "assumptions": [], "stock": {"form": "round_bar", "dia": dia, "z": [2, -length - spare]}, "operations": ops,
+            "setups": [{"id": 1, "setup_from_part": c.frames.IDENTITY, "holding": {"kind": "chuck", "z": [-length - spare, -length - spare - 20]}},
+                       {"id": 2, "setup_from_part": flip, "holding": {"kind": "chuck", "z": [-0.5, -1]}}]}
+
+
+def cut_by_hand(features, plan, tools):
+    """Records of all operations; the drill's cycle is written here as Milling does."""
+    job, by = {"features": features, "plan": plan, "tools": tools}, {t["t"]: t for t in tools["tools"]}
+    records = [{"rec": "program", "contract": "cnci/1", "part": "test", "units": "mm", "stock": plan["stock"]}]
+    records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main", "holding_z": s["holding"]["z"]} for s in plan["setups"]]
+    records += [{"rec": "tool", **t} for t in tools["tools"]]
+    for o, a in zip(plan["operations"], tools["assignments"], strict=True):
+        if o["type"] == "drill":
+            tip = o["dia"] / 2 / math.tan(math.radians(by[a["t"]]["point_angle"] / 2))
+            moves = [{"rec": "rapid", "p": [0, 0, 60]}, {"rec": "cycle", "kind": "drill", "clear": 3, "bottom": o["bottom"] - tip, "f": 0.1, "at": [[0, 0]]},
+                     {"rec": "rapid", "p": [0, 0, 60]}]
+        else:
+            moves = turning.make(o, a, by[a["t"]], job)
+        records += [{"rec": "op", "n": o["id"], "t": a["t"], "feed_unit": a["feed_unit"], "css": 200,
+                     **{k: o[k] for k in ("name", "type", "mode", "setup", "features", "plane")}}, *moves, {"rec": "end_op"}]
+    return c.check_records(records)
+
+
+@pytest.mark.parametrize("ident,dia,drill", [("T02_bearing_sleeve", 85, 32), ("T03_belt_pulley", 160, 23), ("X02_hex_fitting", 35, 12), ("X03_nozzle_flange", 190, 40)])
+def test_sample_parts_with_the_real_tools_and_the_verifier(ident, dia, drill):
+    part = geometry.load(T01.parent.parent / "samples" / "parts" / f"{ident}.stp")
+    feats = recognise(part)
+    plan = by_hand(feats, dia, drill, to_size=ident.startswith("X02"))
+    tools = tooling.select(part, feats, plan)
+    assert not tools["refused"]
+    records = cut_by_hand(feats, plan, tools)
+    left, _ = simulate(records)
+    assert errors(left, section(feats["turned_profile"]))[0] < GOUGE
+    found, turned = verify.run(part, feats, records), {i for o in plan["operations"] for i in o["features"]}
+    assert found["safe"] and found["gouge"]["max"] < GOUGE and not found["collisions"]
+    if ident != "X02_hex_fitting":                                                              # its hexagon is milled later
+        assert all(f["passed"] and f["uncut"] < 0.002 for f in found["features"] if f["id"] in turned), found["features"]
+
+
+def bored_part(seed):
+    """Random steps outside and inside that widen from the front and from the back, circlip grooves, recesses, fillets."""
+    g, corners, feats = random.Random(seed), [], {"F1": "face", "F99": "face"}
+
+    def steps(count, start, lo, hi):
+        """Radii that rise to a peak and fall again."""
+        peak = g.randrange(count)
+        r = [start] * count
+        for i in [*range(peak - 1, -1, -1), *range(peak + 1, count)]:
+            r[i] = r[i + 1 if i < peak else i - 1] + g.uniform(lo, hi)
+        return r
+
+    def walk(radii, lengths, base, side, nose, wide):
+        """side +1 outside, -1 inside; wide: (chance, depth, width, tag, type, nose of its tool) of a groove."""
+        pts, z, last = [(radii[0] - side * 0.5, 0.0, "F1" if side > 0 else f"F{base}")], 0.0, None
+        for i, (r, l) in enumerate(zip(radii, lengths)):
+            tag, end = f"F{base + i}", i == len(radii) - 1
+            feats[tag] = "od_step" if side > 0 else "bore"
+            if i:
+                corners.append((r if side * r < side * last else last, z, nose))
+                pts.append((r, z, tag if side * r < side * last else f"F{base + i - 1}"))      # the shoulder is of the smaller step
+            else:
+                pts.append((r, -0.5, tag))
+            chance, d, w, first, kind, small = wide
+            if l > w + 8 and g.random() < chance:
+                a, b, own, floor = z - 4, z - 4 - g.uniform(w, l - 8), f"F{first + i}", r - side * g.uniform(0.6, d)
+                feats[own] = g.choice(kind)
+                pts += [(r, a, tag), (floor, a, own), (floor, b, own), (r, b, own)]
+                corners.extend([(floor, a, small), (floor, b, small)])
+            z, last = z - l, r
+            pts.append((r, z + 0.5 * end, tag))
+        pts.append((radii[-1] - side * 0.5, z, f"F{base + len(radii) - 1}"))
+        return [{**line(p[:2], q[:2])[0], "feature": q[2]} for p, q in zip(pts, pts[1:])]
+    bore = steps(g.randint(1, 3), g.uniform(6.5, 14), 1, 5)
+    outside = [-r for r in steps(g.randint(1, 4), 0, 1.5, 8)]
+    outside = [r - min(outside) + max(bore) + g.uniform(4, 8) for r in outside]
+    lengths = [g.uniform(9, 30) for _ in outside]
+    cuts = [g.uniform(0.5, 1) for _ in bore]
+    outer = walk(outside, lengths, 10, 1, 0.4, (0.5, 3.5, 6, 30, ("od_groove", "od_step"), 0.3))
+    inner = walk(bore, [x * sum(lengths) / sum(cuts) for x in cuts], 50, -1, 0.4, (0.5, 1.4, 1.85, 70, ("id_groove",), 0.1))
+    first, end = [bore[0] + 0.5, 0.0], [bore[-1] + 0.5, -sum(lengths)]
+    outer = [{"kind": "line", "from": first, "to": outer[0]["from"], "feature": "F1"}, *outer, {"kind": "line", "from": outer[-1]["to"], "to": end, "feature": "F99"}]
+    inner[-1]["to"], outer[-1]["to"] = end, end
+    z = {i: [p[1] for s in outer + inner if s["feature"] == i for p in (s["from"], s["to"])] for i in feats}
+    features = {"features": [{"id": i, "type": t, "faces": ["f1"], "z": [max(z[i]), min(z[i])]} for i, t in feats.items()],
+                "turned_profile": {"outer": outer, "inner": inner}}
+    return features, corners, 2 * max(outside) + 4, 2 * max(5.1, min(bore) - g.uniform(0.3, 2.5)), sum(lengths)
+
+
+@pytest.mark.parametrize("seed", range(16))
+def test_random_bored_parts(seed):
+    features, corners, dia, drill, length = bored_part(seed)
+    plan = by_hand(features, dia, drill)
+    kinds = {**OWN, "drill": {"catalogue": "D", "name": "D", "kind": "drill", "dia": drill, "point_angle": 118}}
+    tools = {"tools": [{"t": i, **t} for i, t in enumerate(kinds.values(), 1)],
+             "assignments": [{"op": o["id"], "t": list(kinds).index(o["type"]) + 1, "css": 200, "feed": 0.1, "feed_unit": "mm/rev", "depth_of_cut": 2,
+                              "reason": "test"} for o in plan["operations"]]}
+    job = {"features": features, "plan": plan, "tools": tools}
+    if seed % 2:
+        job, corners = swapped(job, length), [(r, -length - z, n) for r, z, n in corners]
+    left, _ = simulate(cut_by_hand(job["features"], job["plan"], job["tools"]))
+    assert_clean(left, job, corners)
 
 
 def test_unsupported_work_is_refused_clearly():

@@ -54,3 +54,22 @@ def test_failed_simulation_writes_no_gcode(tmp_path, monkeypatch, capsys):
     (tmp_path / "someone_elses.NC").write_text("not ours")
     assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 1
     assert [f.name for f in tmp_path.glob("*.NC")] == ["someone_elses.NC"] and "NO G-CODE WRITTEN" in capsys.readouterr().out
+
+
+def test_an_impossible_operation_is_skipped_and_reported(tmp_path, monkeypatch, capsys):
+    from cncid.toolpath import turning
+    real, seen = turning.make, []
+
+    def make(op, assignment, tool, job):
+        seen.append([o["id"] for o in job["plan"]["operations"]])
+        if op["type"] == "od_groove":
+            raise ValueError("no way in")
+        return real(op, assignment, tool, job)
+    monkeypatch.setattr(turning, "make", make)
+    assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 2
+    text = capsys.readouterr().out
+    assert "NOT CUT op 4: no way in" in text and "INCOMPLETE" in text
+    assert 4 in seen[3] and 4 not in seen[4]
+    names = sorted(f.name for f in tmp_path.glob("*.NC"))
+    assert names == ["T01_motor_shaft_INCOMPLETE_OP10.NC", "T01_motor_shaft_INCOMPLETE_OP20.NC"]
+    assert "(INCOMPLETE" in (tmp_path / names[0]).read_text()

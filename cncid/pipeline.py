@@ -3,31 +3,37 @@ from pathlib import Path
 
 from . import contracts as c
 
-TURN_OPS = {"face_turn", "od_rough", "od_finish", "od_groove", "od_thread", "id_rough", "id_finish", "id_groove",
-            "id_thread", "cutoff"}
-
-
 def toolpath(part, features, plan, tools, solid=None):
-    """Assemble the neutral toolpath: headers here, the moves of each operation from the Turning or Milling stage."""
+    """Assemble the neutral toolpath: headers here, the moves of each operation from the Turning or Milling stage.
+
+    An operation that has no tool or cannot be cut is left out and named in the program record's info.skipped. The
+    operations after it see a plan without it, so that they do not count on material that is still there.
+    """
     from .toolpath import milling, turning
-    records = [{"rec": "program", "contract": "cnci/1", "part": part["id"], "units": "mm", "stock": plan["stock"]}]
-    records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main",
-                 "holding_z": s["holding"]["z"]} for s in plan["setups"]]
-    records += [{"rec": "tool", **t} for t in tools["tools"]]
     by_op = {a["op"]: a for a in tools["assignments"]}
     by_t = {t["t"]: t for t in tools["tools"]}
-    job = {"part": part, "features": features, "plan": plan, "tools": tools, "solid": solid}
-    for op in plan["operations"]:
-        a = by_op.get(op["id"])
-        if a is None:
-            continue                                        # refused by Tooling, which says why
-        maker = turning if op["mode"] == "turn" else milling
-        moves = maker.make(op, a, by_t[a["t"]], job)
+    left = [o for o in plan["operations"] if o["id"] in by_op]
+    skipped = [{"op": r["op"], "reason": r["reason"]} for r in tools.get("refused", [])]
+    body = []
+    for op in list(left):
+        a = by_op[op["id"]]
+        job = {"part": part, "features": features, "plan": {**plan, "operations": left}, "tools": tools, "solid": solid}
+        try:
+            moves = (turning if op["mode"] == "turn" else milling).make(op, a, by_t[a["t"]], job)
+        except (ValueError, NotImplementedError) as e:
+            left = [o for o in left if o is not op]
+            skipped.append({"op": op["id"], "reason": str(e)})
+            continue
         head = {"rec": "op", "n": op["id"], "name": op["name"], "type": op["type"], "mode": op["mode"], "setup": op["setup"],
                 "features": op["features"], "t": a["t"], "plane": op["plane"], "feed_unit": a["feed_unit"]}
         head.update({k: a[k] for k in ("rpm", "css", "max_rpm") if k in a})
-        records += [head, *moves, {"rec": "end_op"}]
-    return c.check_records(records)
+        body += [head, *moves, {"rec": "end_op"}]
+    records = [{"rec": "program", "contract": "cnci/1", "part": part["id"], "units": "mm", "stock": plan["stock"],
+                **({"info": {"skipped": skipped}} if skipped else {})}]
+    records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main",
+                 "holding_z": s["holding"]["z"]} for s in plan["setups"]]
+    records += [{"rec": "tool", **t} for t in tools["tools"]]
+    return c.check_records(records + body)
 
 
 def run(stp, out, material="aluminium", axis=None, force=False, tap=False):

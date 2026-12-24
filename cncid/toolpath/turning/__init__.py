@@ -49,10 +49,10 @@ def _stock_before(known, index):
         return affinity.affine_transform(work.stock, [work.sign, 0, 0, work.k, 0, -work.z0 * work.k])
     if op["type"] in ("drill", "ream", "bore_mill") and op["plane"]["B"] == 0 and "bottom" in op and _on_axis(op, job):
         k, z0 = z_map(next(s for s in job["plan"]["setups"] if s["id"] == op["setup"]))
-        r = op.get("dia", tool.get("dia", 0)) / 2
-        tip = r / math.tan(math.radians(tool["point_angle"] / 2)) if "point_angle" in tool else 0
-        ends = [k * (z - z0) for z in (op["bottom"] + tip, 1e4)]
-        return stock.difference(shapely.box(0, min(ends), r, max(ends)))
+        r = op.get("dia", tool.get("dia", 0)) / 2           # `bottom` is where the full diameter ends; the tip goes deeper
+        tip = r / math.tan(math.radians(tool.get("point_angle", 118) / 2)) if op["type"] == "drill" else 0
+        hole = [(0, 1e4), (r, 1e4), (r, op["bottom"]), (0, op["bottom"] - tip)]
+        return stock.difference(shapely.Polygon([(x, k * (z - z0)) for x, z in hole]))
     return stock
 
 

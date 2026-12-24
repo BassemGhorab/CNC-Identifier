@@ -14,6 +14,7 @@ SAFE = 3.0              # home position beyond the raw stock, in x and z
 FRONT = 1.5             # approach in front of the current stock
 SKIM = 0.3              # left on cylinders by the roughing passes for the pass along the contour
 OUT = 1 + 1j
+SPARE = 0.1             # left by the plunges into a groove for the cuts along its walls and floor
 
 
 class Cut:
@@ -31,32 +32,57 @@ class Cut:
         self.home = complex(self.sign * (raw[2] + SAFE), raw[3] + SAFE)
         self.start, self.end = sorted((self.z(z) for z in op["z_range"]), reverse=True) if "z_range" in op else (None, None)
         hold = max(self.z(z) for z in setup["holding"]["z"])
-        self.floor = -math.inf if self.inside else max(hold, min(hold + 1, math.inf if self.end is None else self.end))
-        self.back_off = 0.5 if self.inside else 1.0
-        self.body = self._body()
+        self.floor = max(hold, min(hold + 1, math.inf if self.end is None else self.end))
+        self.back_off = 0.4 if self.inside else 1.0
+        self.body, self.behind, self.bar = self._shapes()
+        self.hole = 0
+        if self.inside:
+            self._find_hole()
         self.moves, self.pos = [], None
         self.go(self.home)
 
     def z(self, part_z):
         return self.k * part_z + self.z0
 
-    def _body(self):
-        """The insert around the programmed point (0, 0)."""
-        n, centre = self.nose, self.nose * OUT
-        if self.tool["kind"].startswith("groove"):
-            far, w = max(self.tool.get("max_depth", 0), 2 * self.tool["width"]), self.tool["width"]
+    def _shapes(self):
+        """Around the programmed point (0, 0): the insert, what else stands behind it, and a boring bar or None."""
+        n, centre, tool = self.nose, self.nose * OUT, self.tool
+        least, shank = tool.get("min_bore", 0), tool.get("shank_dia", 0)
+        near = max(1.0, (least - shank) / 2)
+        if tool["kind"].startswith("groove"):
+            w, far = tool["width"], max(tool.get("max_depth", 0), 2 * tool["width"])
+            near = max(near, tool.get("max_depth", 0))
             pts = [centre, centre + 1j * (w - 2 * n), far + 1j * (w - n), far + 1j * n]
+            behind = shapely.box(far, -0.05, far + 20, w + 0.05)
         else:
-            edge, lead = self.tool.get("edge_len", 10), math.radians(self.tool.get("lead_angle", 95))
-            back = lead + math.radians(self.tool.get("insert_angle", 80))
+            edge, lead = tool.get("edge_len", 10), math.radians(tool.get("lead_angle", 95))
+            back = lead + math.radians(tool.get("insert_angle", 80))
             e1, e2 = (edge * complex(math.sin(w), -math.cos(w)) for w in (lead, back))
             pts = [centre, centre + e1, centre + e1 + e2, centre + e2]
-        return shapely.MultiPoint([(p.real, p.imag) for p in pts]).convex_hull.buffer(n)
+            behind = _hull([centre, centre + 2.5 * e1, centre + 2.5 * e2]).buffer(n)
+        bar = None
+        if self.inside and least:                           # it stands in the middle when the tip is at least / 2
+            bar = shapely.box(near, 1, max(near + 0.1, min(least - 0.5, (least + shank) / 2)), tool.get("info", {}).get("reach", 40))
+        return _hull(pts).buffer(n), behind, bar
+
+    def _find_hole(self):
+        """How far the bar can go: the tip stays above material that is in the way of the bar and not of the insert."""
+        self.hole = max(self.tool.get("min_bore", 1) / 2 - 0.02, 0.5)
+        core = self.stock.intersection(shapely.box(-self.hole, -1e4, 1, 1e4))
+        block = core.bounds[3] if core.area > 1e-3 else -math.inf
+        if block > self.start - 0.05:
+            raise ValueError(f"operation {self.op['id']}: boring needs a hole of {2 * self.hole:.1f} mm to start from")
+        wall = self.stock_box(max(self.end, block), self.start)
+        if block > self.end and (wall and -wall[2] > 0.9 * self.tool.get("edge_len", 0)):
+            self.floor = max(self.floor, block)             # else the first pass clears the bottom right across
+        else:
+            self.floor = max(self.floor, min(block, self.end))
 
     # ---- moves
 
-    def _swept(self, pts):
-        placed = [affinity.translate(self.body, p.real, p.imag) for p in pts]
+    @staticmethod
+    def _swept(shape, pts):
+        placed = [affinity.translate(shape, p.real, p.imag) for p in pts]
         return shapely.union_all([shapely.union(a, b).convex_hull for a, b in zip(placed, placed[1:])] or placed)
 
     def _write(self, rec, p, **more):
@@ -66,7 +92,12 @@ class Cut:
         self.moves.append({"rec": rec, "p": out, **more})
 
     def clear(self, *pts):
-        return self._swept(pts).intersection(self.stock).area < 1e-3
+        if any(self._swept(s, pts).intersection(self.stock).area > 1e-3 for s in (self.body, self.behind)):
+            return False
+        if self.bar is None:
+            return True
+        both = shapely.union(self.stock, affinity.scale(self.stock, -1, 1, origin=(0, 0)))
+        return self._swept(self.bar, pts).intersection(both).area < 1e-3
 
     def go(self, p):
         """Rapid to p, parallel to the axes and through air only; if the last bit is in material it is fed."""
@@ -103,12 +134,12 @@ class Cut:
             self._write("arc", s.b, f=f, centre=centre, axis="y", ccw=s.turn * self.sign < 0)
         else:
             self._write("line", s.b, f=f)
-        self.stock = self.stock.difference(self._swept([at(s, i / n) for i in range(n + 1)]))
+        self.stock = self.stock.difference(self._swept(self.body, [at(s, i / n) for i in range(n + 1)]))
         self.pos = s.b
 
     def stock_box(self, z0, z1, x0=-1e4):
-        """Bounds of the stock between two heights and outside x0, or None."""
-        part = self.stock.intersection(shapely.box(x0, z0, 1e4, z1))
+        """Bounds of the stock between two heights and outside x0, or None; without a core that is too thin to bore."""
+        part = self.stock.intersection(shapely.box(x0, z0, -self.hole if self.inside else 1e4, z1))
         return part.bounds if part.area > 1e-3 else None
 
     # ---- the contour to follow
@@ -124,6 +155,9 @@ class Cut:
         if not chain:
             raise ValueError(f"operation {self.op['id']}: there is no turned profile on this side")
         chain = chain if self.k > 0 else chain[::-1]
+        for i in range(len(chain) - 1, 0, -1):              # two blind bores: the bar cannot pass the web between them
+            if abs(chain[i].a - chain[i - 1].b) > 1e-3:
+                chain.insert(i, Seg(chain[i - 1].b, chain[i].a))
         if self.inside:
             chain.insert(0, Seg(chain[0].a - 100, chain[0].a))
             if chain[-1].b.real < -1e-6:
@@ -147,17 +181,42 @@ class Cut:
                     out.append((f, own[0], own[-1]))
         return sorted(out, key=lambda g: g[1])
 
+    def without_grooves(self, chain, keep=()):
+        for f, i, j in reversed(self.grooves(chain)):
+            if f["id"] not in keep:
+                p, q = chain[i].a, chain[j].b
+                x = min(p.real, q.real)
+                pts = [p, complex(x, p.imag), complex(x, q.imag), q]
+                tag = f["id"] if p.real > q.real + 1e-6 else f.get("parent")          # a fall is left to without_recesses
+                chain[i:j + 1] = [Seg(a, b, tag=tag) for a, b in zip(pts, pts[1:]) if abs(b - a) > 1e-6]
+        return chain
+
+    def without_recesses(self, chain):
+        """Level lines over every fall of the profile that belongs to a feature of another operation."""
+        out, own = [], {None, "face", *self.op["features"]}
+        while chain:
+            s, *chain = chain
+            if s.tag in own or s.b.real > s.a.real - 1e-6:
+                out.append(s)
+                continue
+            n = next((i for i, t in enumerate(chain) if t.tag in own), len(chain))
+            level, end = Seg(s.a, s.a - 1000j), (chain[n - 1] if n else s).b
+            # the shoulder behind the recess may belong to this operation
+            hit = next(((i, q) for i, t in enumerate(chain[:n + 1]) for q in meet(level, t) if abs(q - s.a) > 1e-5), None)
+            n = max(n, hit[0] + 1 if hit else 0)
+            run, chain = chain[:n], chain[n:]
+            corner = hit[1] if hit else complex(s.a.real, end.imag)
+            rest = [run[hit[0]]._replace(a=corner), *run[hit[0] + 1:]] if hit else [Seg(corner, end)]
+            chain = [t for t in rest if abs(t.b - t.a) > 1e-5] + chain
+            if abs(corner - s.a) > 1e-6:
+                out.append(Seg(s.a, corner))
+        return out
+
     def contour(self, leave, beyond):
         """Path of the programmed point along the profile (+ leave), over the grooves, and `beyond` past the range."""
         chain = self.profile()
         self.open = self.start >= chain[0].a.imag - 0.01                            # begins at the free end
-        for f, i, j in reversed(self.grooves(chain)):
-            p, q = chain[i].a, chain[j].b
-            x = min(p.real, q.real)
-            pts = [p, complex(x, p.imag), complex(x, q.imag), q]
-            chain[i:j + 1] = [Seg(a, b, tag=f.get("parent")) for a, b in zip(pts, pts[1:]) if abs(b - a) > 1e-6]
-        if not self.inside:
-            chain = straight_after_peak(chain)
+        chain = self.without_recesses(straight_after_peak(self.without_grooves(chain)))
         chain, first = shift(chain, leave), self.start + 0.5
         if not self.open:
             chain_x, top = height(chain, self.start), self.stock_box(self.start, self.start + 2)
@@ -187,10 +246,8 @@ class Cut:
             self.go(complex(q.real, max(top, q.imag)))
             self.line(q)
         else:
-            d = self.back_off
-            while not self.clear(p + d * OUT) and d < 100:
-                d += 1
-            self.go(p + d * OUT)
+            steps = [self.back_off + i / 2 for i in range(200)]
+            self.go(p + next((d for d in steps if self.clear(p + d * OUT)), self.back_off) * OUT)
         self.line(p)
         for s in path:
             self.feed(s)
@@ -218,8 +275,6 @@ class Cut:
         front = max(self.stock.bounds[3], path[0].a.imag) if self.open else path[0].a.imag
         box = self.stock_box(path[-1].b.imag, front)
         if box:
-            if self.inside and box[2] > -0.5:
-                raise ValueError(f"operation {self.op['id']}: boring needs a hole to start from")
             upper = box[2]
             for x in self.levels(path, box[2], deep):
                 for entry, stop in self.free_runs(path, x, upper):
@@ -284,22 +339,29 @@ class Cut:
         self.follow(self.contour(complex(leave.get("x", 0), leave.get("z", 0)), self.nose + 0.5))
 
     def groove(self):
-        chain = self.profile()
-        for f, i, j in self.grooves(chain):
-            if f["id"] in self.op["features"]:
-                self.one_groove(f, chain[i:j + 1])
+        """Every groove or recess of the operation: neighbouring features, such as a groove and its rims, are cut as one."""
+        mine = self.op["features"]
+        chain = self.without_grooves(self.profile(), keep=mine)
+        own = {k for f, i, j in self.grooves(chain) if f["id"] in mine for k in range(i, j + 1)}
+        own |= {k for k, s in enumerate(chain) if s.tag in mine}
+        runs = [(k, next(j for j in range(k, len(chain)) if j + 1 not in own)) for k in sorted(own) if k - 1 not in own]
+        if not runs:
+            raise ValueError(f"operation {self.op['id']}: the profile has no groove for {', '.join(mine)}")
+        for i, j in runs:
+            self.one_groove(chain[i:j + 1], chain[max(0, i - 4):i], chain[j + 1:j + 5])
 
-    def one_groove(self, f, own):
-        """Plunges side by side, then down each wall and along the floor to the middle."""
+    def one_groove(self, own, before, after):
+        """Plunges side by side, the deepest first, then down each wall and along the floor to the middle."""
         width, plunge = self.tool["width"], self.a.get("plunge_feed", self.a["feed"])
-        high, low = own[0].a.imag, own[-1].b.imag
+        high, low, name = own[0].a.imag, own[-1].b.imag, own[0].tag or self.op["features"][0]
         room = high - low - width
         if room < -1e-3:
-            raise ValueError(f"operation {self.op['id']}: insert {width} is wider than groove {f['id']}")
+            raise ValueError(f"operation {self.op['id']}: insert {width} is wider than groove {name}")
         if low < self.floor:
-            raise ValueError(f"operation {self.op['id']}: groove {f['id']} is in the holding zone")
+            raise ValueError(f"operation {self.op['id']}: groove {name} is in the holding zone or below the hole")
         # the path of each corner of the insert, both given for the programmed corner
-        ring, solid = offset(own, self.nose), material(own)
+        around = [*before, *(s._replace(tag=own) for s in own), *after]
+        ring, solid = offset(around, self.nose), material(around)
         back, front = shift(ring, -self.nose * OUT), shift(ring, -self.nose - 1j * (width - self.nose))
 
         def depth(z):
@@ -307,34 +369,56 @@ class Cut:
             under = solid.intersection(shapely.box(-1e4, z + self.nose + 1e-5, 1e4, z + width - self.nose - 1e-5))
             return max(height(back, z + 1e-5), height(front, z - 1e-5), under.bounds[2] if under.area else -math.inf)
 
-        spare = min(0.1, room / 2) if room > 0.02 else 0                            # for the cuts along wall and floor
-        steps = math.ceil((room - 2 * spare) / (0.75 * width) - 1e-6) if spare else 0
-        edge = self.stock_box(low, high)
-        surface = round(max(own[0].a.real, own[-1].b.real, edge[2] if edge else -math.inf), 2)
-        top = surface + self.back_off
-        for n in range(steps + 1):
-            z = low + spare + (room - 2 * spare) * n / max(1, steps) if spare else low + room / 2
-            goal = depth(z) + spare
-            pecks = max(1, math.ceil((surface - goal) / self.a.get("depth_of_cut", width) - 1e-6))
+        def walls(path, corner):
+            """Without the neighbours and the turn round the last edge, given as the centre of that turn."""
+            return [s for s in path if s.tag is own and not (s.turn < 0 and abs(s.c - corner) < 1e-6)]
+
+        # it ends in the middle of the deepest floor
+        middle, overlap = low + room / 2, 0.0
+        floors = [s for s in own if not s.turn and abs(s.a.real - s.b.real) < 1e-6 and length(s) > width - 1e-3]
+        if floors:
+            deepest = min(floors, key=lambda s: s.a.real)
+            middle = (deepest.a.imag + deepest.b.imag - width) / 2
+            overlap = min(0.05, max(0, length(deepest) - width) / 2)
+        spare = min(SPARE, room / 2) if room > 0.02 else 0
+        square = all(not s.turn and min(abs((s.b - s.a).real), abs((s.b - s.a).imag)) < 1e-6 for s in own)
+        steps = math.ceil((room - 2 * spare) / ((0.75 if square else 0.5) * width) - 1e-6) if spare else 0
+        places = [low + spare + (room - 2 * spare) * n / steps for n in range(steps + 1)] if steps else [low + room / 2]
+        if not square:
+            places.append(middle)
+        surface = max(own[0].a.real, own[-1].b.real, (self.stock_box(low, high) or [-math.inf] * 3)[2])
+        top = round(surface, 2) + self.back_off
+        for z in sorted(places, key=lambda z: (round(depth(z), 1), abs(z - middle))):
+            goal, here = depth(z) + spare, self.stock_box(z, z + width)
+            if not here or here[2] < goal + 0.01:
+                continue
+            here = round(here[2], 2)
+            pecks = max(1, math.ceil((here - goal) / self.a.get("depth_of_cut", width) - 1e-2))
             self.go(complex(top, z))
             for m in range(1, pecks + 1):
-                x = goal + (surface - goal) * (1 - m / pecks)
+                x = goal + (here - goal) * (1 - m / pecks)
                 self.line(complex(x, z), plunge)
                 if m < pecks:
                     self.line(complex(x + 0.2, z), plunge)                          # break the chip
             self.line(complex(top, z), plunge)
         if not spare:
             return
-        middle = low + room / 2
-        up = [s._replace(a=s.b, b=s.a, turn=-s.turn) for s in reversed(below(back, middle + 0.05))]
-        for path in (up, above(front, middle - 0.05)):
-            if any(depth(p.imag) - p.real > 2e-3 for s in path for p in (at(s, 0.5), s.b)):
-                raise ValueError(f"operation {self.op['id']}: insert {width} does not fit the shape of groove {f['id']}")
+        up = [s._replace(a=s.b, b=s.a, turn=-s.turn) for s in reversed(below(walls(back, own[-1].b - self.nose * OUT), middle + overlap))]
+        down = above(walls(front, own[-1].b - self.nose - 1j * (width - self.nose)), middle - overlap)
+        for path in (up, down):
+            # what the other corner of the insert would cut into is left standing
+            stop = next((i for i, s in enumerate(path) for p in (at(s, 0.5), s.b) if depth(p.imag) - p.real > 2e-3), len(path))
+            if not stop:
+                continue                                    # also when there is no path at all
             self.go(complex(top, path[0].a.imag))
-            for s in [Seg(self.pos, path[0].a), *path]:
+            for s in [Seg(self.pos, path[0].a), *path[:stop]]:
                 self.feed(s)
             self.line(self.pos + 0.2)
             self.go(complex(top, self.pos.imag))
+
+
+def _hull(pts):
+    return shapely.MultiPoint([(p.real, p.imag) for p in pts]).convex_hull
 
 
 def z_map(setup):
