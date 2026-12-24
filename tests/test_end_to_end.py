@@ -124,3 +124,21 @@ def test_a_partial_cut_is_kept_and_reported(tmp_path, monkeypatch, capsys):
     assert cli.main([str(ROOT / "samples/parts/T01_motor_shaft.stp"), "-o", str(tmp_path)]) == 0
     assert "PARTLY CUT op 4: 0.1 mm stays in the groove" in capsys.readouterr().out
     assert "(OD_GROOVE)" in (tmp_path / "T01_motor_shaft_OP10.NC").read_text()
+
+
+def test_a_stage_that_crashes_gives_the_other_orientation_a_chance(tmp_path, monkeypatch, capsys):
+    from cncid import planning
+    real, calls = planning.make_plan, []
+
+    def once(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RecursionError("deep")
+        return real(*a, **k)
+    monkeypatch.setattr(planning, "make_plan", once)
+    assert cli.main([str(ROOT / "samples/parts/M02_bearing_block.stp"), "-o", str(tmp_path)]) in (0, 2)
+    assert "second choice, because the first failed: deep" in capsys.readouterr().out
+    monkeypatch.setattr(planning, "make_plan", lambda *a, **k: None.oops)
+    assert cli.main([str(ROOT / "samples/parts/M02_bearing_block.stp"), "-o", str(tmp_path)]) == 1
+    assert "internal fault: AttributeError" in capsys.readouterr().err and "Traceback" in (tmp_path / "fault.txt").read_text()
+    assert not list(tmp_path.glob("*.NC"))

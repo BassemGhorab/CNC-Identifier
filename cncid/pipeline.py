@@ -106,7 +106,7 @@ def attempt(stp, axis, material, tap):
     for _ in range(ROUNDS):
         try:
             new, r = round_of(avoid)
-        except (ValueError, NotImplementedError):
+        except Exception:                                   # a refusal or a fault of ours: the same here
             if best is None:
                 raise
             break                                           # no further way; an earlier round stands
@@ -122,7 +122,7 @@ def attempt(stp, axis, material, tap):
         if any(e not in avoid for e in seen):
             try:
                 other = judged(round_of(avoid + seen)[1])
-            except (ValueError, NotImplementedError):
+            except Exception:
                 return result
             result = max(result, other, key=_rank)          # the first one on a tie
     return result
@@ -149,7 +149,7 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
     result, trouble = None, None
     try:
         result = attempt(stp, axis, material, tap)
-    except (ValueError, NotImplementedError) as e:
+    except Exception as e:
         if axis is not None:
             raise
         trouble = e
@@ -159,7 +159,7 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
         if second:
             try:
                 other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap)
-            except (ValueError, NotImplementedError):
+            except Exception:
                 pass                                        # the first orientation stands
         if other and (result is None or _rank(other) > _rank(result)):
             why = "left material" if result else f"failed: {trouble}"

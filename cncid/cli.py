@@ -1,6 +1,7 @@
 """python -m cncid part.stp [-o out]"""
 import argparse
 import sys
+import traceback
 from pathlib import Path
 
 from . import pipeline
@@ -70,6 +71,12 @@ def main(argv=None):
         result = pipeline.run(a.stp, a.out or Path("out") / a.stp.stem, material=a.material, axis=a.axis, force=a.force, tap=a.tap)
     except (ValueError, NotImplementedError, OSError) as e:
         print(f"{a.stp.name} could not be processed: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:                                  # a fault in the program: say so, and keep what is needed to find it
+        log = (a.out or Path("out") / a.stp.stem) / "fault.txt"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(traceback.format_exc(), encoding="utf-8")
+        print(f"{a.stp.name} could not be processed, internal fault: {type(e).__name__}: {e} (details in {log})", file=sys.stderr)
         return 1
     text = report(result)
     ((a.out or Path("out") / a.stp.stem) / "report.txt").write_text(text + "\n", encoding="utf-8")
