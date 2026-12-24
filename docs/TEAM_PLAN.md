@@ -41,6 +41,8 @@ One lead and eight specialists. Each owns one folder and its tests, and edits no
   1. Is the outermost surface a cylinder that spans the part's full radius? Its axis is Z.
   2. Otherwise score the flat-face normals by how many features open towards each, then by face area.
   3. Longest axis only breaks ties.
+  Not for a part that would stand more than 3 times as high as its longer footprint side (2 times above 120 mm): it lies
+  down. Surface hidden from both ends costs score; a tilted direction must reach waste that the straight ones do not.
 - Choose the front end, put `Z0` on the finished front face, fix the C zero on a feature, and report the confidence and
   the runner-up. A `--axis` option overrides it.
 - **Done when** every sample's axis is within 0.01 degrees of truth, also after 50 random rotations of each.
@@ -99,6 +101,7 @@ run unseen on frozen code: 6 right, 6 not (4 unfinished, 2 faults in the program
 material now. Because hand-made parts keep finding new gaps, `tests/random_parts.py` generates them by the hundred. On commit 3ba9938 the
 Lead's count on 200 untouched seeds (1001-1200) gave 197 complete, 3 safe but incomplete, none unsafe. Exam 5 (P, 16 parts,
 sealed, same commit): 11 right, 5 unfinished, none unsafe with G-code; one unsafe plan was stopped by the Verifier.
+Exams 1 to 5 are open to everyone; the next one is not.
 
 ## 3. The contracts
 
