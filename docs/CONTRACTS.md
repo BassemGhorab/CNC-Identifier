@@ -65,6 +65,8 @@ heights along the tool axis in the **PLANE** frame.
 - A curved face that no rule takes is a `freeform_surface` with `dir`; `info.dirs` when it takes several directions to see
   all of it, `info.levels` the heights in each. A flat one is a `flat_face` or `angled_face`; `info.wall` means it is cut with
   the side of the tool. Only what no straight tool can see stays in `unrecognised`.
+- An `outer_profile` whose walls are interrupted by steps or bosses follows its largest upright cross-section;
+  `info.levels` = `[top, low]` says where that holds. `contour` is missing, with a warning, when no clean outline exists.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 

@@ -7,10 +7,15 @@ import itertools
 import math
 
 import numpy as np
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+from OCP.TopAbs import TopAbs_EDGE
+from OCP.TopoDS import TopoDS
 
 from . import envelope
-from .contour import Foot, air_left, area, axes, chain, corner_r, edge_foot, extent, footprint, length, ordered, records
-from .graph import TOL, axis_gap, clean, entry, loops, parallel, same, square
+from .contour import (Foot, air_left, area, axes, chain, corner_r, edge_foot, extent, fault, footprint, from_records, length, merged, ordered,
+                      records)
+from .graph import TOL, Edge, axis_gap, clean, curve, entry, explore, loops, parallel, same, square
 from .holes import drill_direction
 
 Z = np.array([0, 0, 1.0])
@@ -23,8 +28,8 @@ class Milled:
     faces: the graph; used: {face id: feature type} of holes and turned features; profile: the outer half-section of a
     round part; is_air(p): True outside the solid; clear(p, d): True when a tool can come along d to p."""
 
-    def __init__(self, faces, used, round_part, envelope, profile, is_air, clear):
-        self.faces, self.round, self.profile, self.is_air, self.clear = faces, round_part, profile, is_air, clear
+    def __init__(self, faces, used, round_part, envelope, profile, is_air, clear, shape):
+        self.faces, self.round, self.profile, self.is_air, self.clear, self.shape = faces, round_part, profile, is_air, clear, shape
         self.left = [f for f in faces if f.id not in used]
         self.holes = {i for i, kind in used.items() if kind == "hole"}
         self.lo, self.hi = np.array(envelope["min"], float), np.array(envelope["max"], float)
@@ -47,12 +52,14 @@ class Milled:
         self.bosses()
         self.floors()
         if not self.round:
+            self.other_outlines()
             self.roundings()
         self.slits()
         self.tilted()
         self.lone_floors()
 
     def result(self):
+        self.check_contours()
         return self.group(), [f.id for f in self.left], self.notes
 
     # ---- helpers ----
@@ -361,8 +368,9 @@ class Milled:
         """Walls along Z that a cutter follows round the whole part.
 
         If the walls that run from front to back close into a loop, that loop is the outline, whatever its shape. If steps
-        interrupt them, the outline is the convex hull seen from the front, made by the walls that no part of the solid
-        stands out from."""
+        interrupt them, it is the largest cross-section that has upright walls all round, and `info.levels` says between
+        which heights the part has that outline. Without such a cross-section, because a side slopes or is round, it is the
+        convex hull seen from the front, made by the walls that no part of the solid stands out from."""
         m = axes(-Z)
         upright = [f for f in self.left if footprint(f, m)]
         zs = {f: self.depth_range(f, Z) for f in upright}
@@ -371,6 +379,15 @@ class Milled:
             if closed and np.allclose(extent(loop, 0.0)[1], (self.hi - self.lo)[:2], atol=1e-3):
                 self.outline(ordered(loop), [f.wall for f in loop], self.hi[2], self.hi[2] - self.lo[2])
                 return
+        found = self.cross_sections(upright)
+        if found:
+            loop, top, low = max(found, key=lambda k: (round(area(k[0]), 3), k[1] - k[2]))
+            # the same walls again beyond a slot that runs round the side, or at another height
+            walls = list(dict.fromkeys([f.wall for f in loop] + [w for w in upright if any(self.along(w, f, m) for f in loop)]))
+            ends = min(zs[f][0] for f in walls), max(zs[f][1] for f in walls)
+            whole = all(same(f.span(Z)[0], low) and same(f.span(Z)[1], top) for f in walls)
+            self.outline(loop, walls, ends[1], ends[1] - ends[0], **({} if whole else {"info": {"levels": clean([top, low])}}))
+            return
         sides = {}
         angle = lambda n: round(math.atan2(n[1], n[0]) % (2 * math.pi), 5) % 6.28318
         for f in upright:
@@ -409,10 +426,105 @@ class Milled:
         n = len(order)
         return n > 2 and all((turn[(i + 1) % n] - turn[i]) % (2 * math.pi) - half[i] - half[(i + 1) % n] < math.pi - 1e-3 for i in range(n))
 
-    def outline(self, loop, walls, top, depth):
+    def cross_sections(self, upright):
+        """[(outline, top, low)]: closed outlines made of upright walls only, each with the heights between which it holds."""
+        m, out = axes(-Z), []
+        levels = sorted({round(k, 4) for f in upright for k in f.span(Z)}, reverse=True)
+        for top, low in zip(levels, levels[1:]):
+            if top - low < 0.05:
+                continue
+            z = (top + low) / 2
+            cut = BRepAlgoAPI_Section(self.shape, gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), True)
+            feet = []
+            for e in explore(cut.Shape(), TopAbs_EDGE):
+                e = Edge((), "", *curve(TopoDS.Edge(e)))
+                p = e.points[len(e.points) // 2] if e.circle else e.points.mean(0)
+                feet += edge_foot(e, m, next((f for f in upright if (f.kind == "cylinder") == bool(e.circle) and self.on_wall(f, p)), None)) or [None]
+            feet = [f for f in feet if f]                # None: a round or free surface is cut on the slant, and leaves a gap
+            for closed, loop in chain(feet):
+                if not closed or any(f.wall is None for f in loop):
+                    continue
+                loop = ordered(merged(ordered(loop)))
+                if air_left(loop[0], m):
+                    continue                             # the wall of an opening
+                last = next((k for k in out if len(k[0]) == len(loop) and same(k[2], top) and
+                             all(np.linalg.norm(f.a - g.a) < 1e-3 for f, g in zip(k[0], loop))), None)
+                if last:
+                    last[2] = low
+                else:
+                    out.append([loop, top, low])
+        return out
+
+    @staticmethod
+    def along(wall, foot, m):
+        """True when a wall stands on a part of an outline, whatever its height."""
+        own = footprint(wall, m)[0]
+        if wall.kind == "cylinder":
+            return bool(foot.sweep) and np.linalg.norm(own.centre - foot.centre) < 1e-3 and same(own.radius, foot.radius, 1e-3) and wall.outward == foot.wall.outward
+        if foot.sweep or wall.normal @ foot.wall.normal < 1 - 1e-9 or not same(wall.level(), foot.wall.level(), 1e-3):
+            return False
+        t = (foot.b - foot.a) / np.linalg.norm(foot.b - foot.a)
+        a, b = sorted((own.a @ t, own.b @ t))
+        return a > foot.a @ t - 1e-3 and b < foot.b @ t + 1e-3
+
+    @staticmethod
+    def on_wall(f, p):
+        """True when a point of a cross-section lies on this upright wall."""
+        z = f.span(Z)
+        if not z[0] < p[2] < z[1]:
+            return False
+        if f.kind == "cylinder":
+            r = (p - f.origin)[:2]
+            return same(np.linalg.norm(r), f.radius, 1e-3) and (f.full or r @ f.middle[:2] * (1 if f.outward else -1) > f.radius * math.cos(f.sweep / 2) - 1e-3)
+        t = np.array([-f.normal[1], f.normal[0], 0])
+        lo, hi = f.span(t)
+        return same(p @ f.normal, f.level(), 1e-3) and lo - 1e-3 < p @ t < hi + 1e-3
+
+    def other_outlines(self):
+        """Upright outside walls that no step, slot or boss has taken, where the part has another outline than the main one.
+        The contour is the run of these walls only; info.levels has its heights."""
+        m = axes(-Z)
+        upright = [f for f in self.faces if footprint(f, m)]
+        if not any(f in self.left for f in upright):
+            return
+        for loop, top, low in sorted(self.cross_sections(upright), key=lambda k: -area(k[0])):
+            mine = [f for f in loop if f.wall in self.left]
+            if len(mine) < 2:                            # one wall by itself is a face, not an outline
+                continue
+            runs = sorted((run if not air_left(run[0], m) else [f.reverse() for f in run[::-1]] for _, run in chain(mine)), key=length, reverse=True)
+            walls = list(dict.fromkeys(f.wall for f in mine))
+            centre, size, _ = extent([f for r in runs for f in r], 0.0)
+            closed = len(mine) == len(loop)
+            info = {"levels": clean([top, low])}
+            if len(runs) > 1:
+                info["runs"] = [records(r, m, top) for r in runs]
+            self.add(walls, type="outer_profile", size=clean(np.maximum(size, 1e-3)), corner_r=clean(corner_r(loop)), depth=clean(top - low),
+                     at=[clean([*centre, top])], dir=clean(-Z), contour={"closed": closed, "segments": records(loop if closed else runs[0], m, top)}, info=info)
+
+    def check_contours(self):
+        """A closed contour is handed on only if a tool could follow it: simple, nowhere without width, and, for an
+        outline, as large as the walls it stands for."""
+        by_id = {f.id: f for f in self.faces}
+        for f in self.made:
+            path = f.get("contour")
+            if not path or not path["closed"]:
+                continue
+            m = axes(np.array(f["dir"], float))
+            loop = from_records(path["segments"], m)
+            wrong = fault(loop) or next((k for i in path.get("islands", []) for k in [fault(from_records(i, m))] if k), None)
+            feet = [x for i in f["faces"] for x in footprint(by_id[i], m)] if f["type"] == "outer_profile" else []
+            if feet and not wrong:
+                (c0, s0, _), (c1, s1, _) = extent(loop, 0.0), extent(feet, 0.0)
+                if (c0 - s0 / 2 < c1 - s1 / 2 - 0.02).any() or (c0 + s0 / 2 > c1 + s1 / 2 + 0.02).any():
+                    wrong = "is larger than its walls"
+            if wrong:
+                del f["contour"]
+                self.notes.append(f"the contour of the {f['type']} with {', '.join(f['faces'][:6])} {wrong}, so it is left out")
+
+    def outline(self, loop, walls, top, depth, **more):
         centre, size, _ = extent(loop, 0.0)
         self.add(walls, type="outer_profile", size=clean(size), corner_r=clean(corner_r(loop)), depth=clean(depth),
-                 at=[clean([*centre, top])], dir=clean(-Z), contour={"closed": True, "segments": records(loop, axes(-Z), top)})
+                 at=[clean([*centre, top])], dir=clean(-Z), contour={"closed": True, "segments": records(loop, axes(-Z), top)}, **more)
 
     # ---- floors that are open at a side ----
 

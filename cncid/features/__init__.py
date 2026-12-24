@@ -58,7 +58,7 @@ def recognise(part):
         made, profile, outer = turned.find(faces, used, part.shape, is_air)
         found += made
         used.update((i, f["type"]) for f in made for i in f["faces"])
-    milled = Milled(faces, used, round_part, part.data["envelope"], outer, is_air, is_clear)
+    milled = Milled(faces, used, round_part, part.data["envelope"], outer, is_air, is_clear, part.shape)
     milled.run()
     left = {f.id for f in milled.left}
     cut = holes.find(faces, round_part, is_air, is_clear, partial=left) if left else []

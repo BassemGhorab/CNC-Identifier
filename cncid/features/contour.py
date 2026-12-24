@@ -3,12 +3,14 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
+from shapely.geometry import Polygon
 
 from ..contracts import frames
 from .graph import clean, parallel, square
 
 JOIN = 1e-3         # mm; footprints of neighbouring walls meet within this
 TURN = 2 * math.pi
+THIN = 0.01         # mm: a neck of a contour twice as wide as this is no material
 
 
 @dataclass(eq=False)
@@ -37,9 +39,8 @@ class Foot:
         else:
             lo, size = t0, self.sweep
         inside = [lo + size * i / 8 for i in range(1, 8)]
-        inside += [lo + s for s in ((tilt + k * math.pi / 2 - lo) % TURN for k in range(4)) if s < size]
-        if self.sweep < 0:
-            inside.reverse()
+        inside += [lo + s for s in ((tilt + k * math.pi / 2 - lo) % TURN for k in range(4)) if 1e-6 < s < size - 1e-6]
+        inside.sort(reverse=self.sweep < 0)
         arc = [self.centre + self.radius * np.array([math.cos(t), math.sin(t)]) for t in inside]
         return np.array([self.a, *arc, self.b])
 
@@ -98,6 +99,59 @@ def chain(feet):
                 run.insert(0 if front else len(run), s if near(s.b if front else s.a, here) else s.reverse())
         out.append((len(run) > 1 and near(run[0].a, run[-1].b), run))
     return out
+
+
+def merged(loop):
+    """A closed loop with pieces of one line or arc joined, and arcs of more than half a turn cut in two again."""
+    def join(f, g):
+        if f.wall is not g.wall or bool(f.sweep) != bool(g.sweep):
+            return None
+        if f.sweep:
+            same_arc = np.linalg.norm(f.centre - g.centre) < JOIN and abs(f.radius - g.radius) < JOIN and f.sweep * g.sweep > 0
+            return Foot(f.a, g.b, f.centre, f.sweep + g.sweep, f.wall) if same_arc else None
+        u, v = f.b - f.a, g.b - g.a
+        return Foot(f.a, g.b, wall=f.wall) if abs(u[0] * v[1] - u[1] * v[0]) < 1e-6 * np.linalg.norm(u) * np.linalg.norm(v) and u @ v > 0 else None
+
+    out = []
+    for f in loop:
+        both = join(out[-1], f) if out else None
+        out[-1:] = [both] if both else [*out[-1:], f]
+    if len(out) > 1 and join(out[-1], out[0]):
+        out[0] = join(out.pop(), out[0])
+    halves = []
+    for f in out:
+        if abs(f.sweep) > math.pi + 1e-6:
+            t = math.atan2(*(f.a - f.centre)[::-1]) + f.sweep / 2
+            mid = f.centre + f.radius * np.array([math.cos(t), math.sin(t)])
+            halves += [Foot(f.a, mid, f.centre, f.sweep / 2, f.wall), Foot(mid, f.b, f.centre, f.sweep / 2, f.wall)]
+        else:
+            halves.append(f)
+    return halves
+
+
+def from_records(segments, m):
+    """Contour segments in PART coordinates back as [Foot] in the tool's x and y."""
+    out = []
+    for s in segments:
+        a, b = (m[:2] @ np.array(s[k], float) for k in ("from", "to"))
+        if s["kind"] == "line":
+            out.append(Foot(a, b))
+            continue
+        c = m[:2] @ np.array(s["centre"], float)
+        turn = (math.atan2(*(b - c)[::-1]) - math.atan2(*(a - c)[::-1])) % TURN
+        out.append(Foot(a, b, c, turn if s["ccw"] else turn - TURN))
+    return out
+
+
+def fault(loop):
+    """What is wrong with a closed contour: it crosses or touches itself, or part of it encloses nothing. None if sound."""
+    ring = Polygon(np.vstack([f.points()[:-1] for f in loop]))
+    if not ring.is_valid:
+        return "crosses itself"
+    core = ring.buffer(-THIN)
+    if core.is_empty or core.geom_type != "Polygon" or ring.difference(core.buffer(2 * THIN)).area > THIN:
+        return "has parts without width"
+    return None
 
 
 def area(loop):

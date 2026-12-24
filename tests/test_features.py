@@ -15,7 +15,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "samples")]
 import build as samples  # noqa: E402
 import cad  # noqa: E402
 from cncid import contracts as c  # noqa: E402
-from cncid.features import recognise  # noqa: E402
+from cncid.features import contour, recognise  # noqa: E402
 from OCP.Bnd import Bnd_Box  # noqa: E402
 from OCP.BRepBndLib import BRepBndLib  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Curve  # noqa: E402
@@ -604,6 +604,31 @@ def test_round_bars_lying_in_the_plane_are_seen_from_both_sides():
     assert any(x["type"] == "flat_face" and x["at"][0][2] == -9 for x in r["features"])
     _, f = only(cad.cut(cad.fuse(cad.box(-40, 40, -30, 30, -20, -10), rod(16, -40, 80)), cad.box(-60, 60, -60, 60, -40, -20)))
     assert (f[0]["type"], f[0]["z"], f[0]["dir"], "info" in f[0]) == ("freeform_surface", [-1, -10], [0, 0, -1], False)    # half-round rib
+
+
+def test_outline_of_a_web_narrower_than_its_boss():
+    """The hull of this lever is a rectangle that no wall of the web lies on. Its outline is that of the largest section."""
+    web = cad.box(-35, 35, -6, 6, -16, -4)
+    r, f = look(cad.fuse(web, cad.drill(20, (25, 0, -0.5), DOWN, 19.5)))
+    (out,) = [x for x in r["features"] if x["type"] == "outer_profile"]
+    assert not f and not r["unrecognised"] and "warnings" not in r
+    assert out["size"] == [70, 20] and out["info"]["levels"] == [-4, -16] and len(out["contour"]["segments"]) == 8
+    assert {abs(p["from"][1]) for p in out["contour"]["segments"]} == {6} and len(out["faces"]) == 7
+
+
+def outline(*points):
+    pts = [np.array(p, float) for p in points]
+    return [contour.Foot(a, b) for a, b in zip(pts, pts[1:] + pts[:1])]
+
+
+def test_only_sound_contours_are_handed_on(monkeypatch):
+    assert contour.fault(outline((0, 0), (20, 0), (20, 10), (0, 10))) is None
+    assert contour.fault(outline((0, 0), (20, 0), (0, 10), (20, 10))) == "crosses itself"
+    assert contour.fault(outline((0, 0), (10, 0), (10, 5), (30, 5), (30, 5.01), (10, 5.01), (10, 10), (0, 10))) == "has parts without width"
+    monkeypatch.setattr(contour, "fault", lambda loop: "crosses itself")
+    monkeypatch.setattr("cncid.features.milled.fault", contour.fault)
+    r = recognise(make_part("own", truth_shape("M01_mounting_plate"), False))
+    assert not any("contour" in f for f in r["features"]) and sum("left out" in w for w in r["warnings"]) == 2
 
 
 def test_domes_dishes_side_grooves_and_lying_levers():

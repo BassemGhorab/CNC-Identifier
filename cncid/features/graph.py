@@ -307,7 +307,8 @@ def _bend(edge, shapes):
     return "convex" if side < 0 else "concave"
 
 
-def _curve(e):
+def curve(e):
+    """(points, circle, sweep) of a B-rep edge, as Edge wants them."""
     c = BRepAdaptor_Curve(e)
     a, b = c.FirstParameter(), c.LastParameter()
     kind = str(c.GetType()).split("_")[-1].split(":")[0].lower()
@@ -390,7 +391,7 @@ def build(part):
         if len(owners) == 1:
             continue                                     # the seam of a closed face
         (f1, s1, e1), (f2, s2, e2) = owners[:2]
-        edge = Edge((f1, f2), _bend(e1, [(s1, e1), (s2, e2)]), *_curve(e1))
+        edge = Edge((f1, f2), _bend(e1, [(s1, e1), (s2, e2)]), *curve(e1))
         f1.edges.append(edge)
         f2.edges.append(edge)
     return _unite(faces)
