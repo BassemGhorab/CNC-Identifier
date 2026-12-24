@@ -324,6 +324,16 @@ class Groove:
             self.round = min((r for g, r in arcs if g < floor + 1e-3), default=None)
         self.width = 2 * self.round if self.round else min([x for x in (f.get("width"), flat) if x], default=None)
 
+    def misses(self, width, nose):
+        """What the width of an insert leaves standing in hollows, in mm, beyond what its nose leaves anyway."""
+        if self.z is None or self.round:
+            return 0.0
+        step = max(0.05, float(self.z[-1]) / 2000)
+        u = np.arange(step / 2, float(self.z[-1]), step)
+        h = np.maximum(np.interp(u - 1e-4, self.z, self.h), np.interp(u + 1e-4, self.z, self.h))
+        slim = min(width, 2 * nose + 4 * step)
+        return float(np.max(_left(h, step, width, nose) - _left(h, step, slim, nose)))
+
     def fits(self, width, nose):
         """Can an insert with rounded corners stand on the deepest floor without cutting into the walls?"""
         if self.z is None or self.round:
@@ -340,6 +350,20 @@ class Groove:
             if np.all(h[inside] <= rise + 0.01):
                 return True
         return False
+
+
+def _left(h, step, width, nose):
+    """Height of the material that an insert leaves on a profile, given in the middle of every step, when it goes as deep as it can."""
+    n = max(1, int(width / step + 1e-6))
+    edge = (np.minimum(np.arange(n), np.arange(n)[::-1]) + 0.5) * step
+    rise = nose - np.sqrt(np.maximum(0, nose ** 2 - np.maximum(0, nose - edge) ** 2))
+    if n > len(h):
+        return np.full(len(h), np.inf)
+    deep = np.max(np.lib.stride_tricks.sliding_window_view(h, n) - rise, 1)                    # how deep it gets at every place
+    over = np.full((n, len(h)), np.inf)
+    for j in range(n):
+        over[j, j:j + len(deep)] = deep + rise[j]
+    return over.min(0) - h
 
 
 def _runs(flags):

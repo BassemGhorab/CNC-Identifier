@@ -956,3 +956,30 @@ def test_ceiling_of_a_groove_is_no_wall():
     op = {"type": "chamfer_mill", "dia": 9, "top": -9, "bottom": -9.5, "info": {"angle": 90, "hole_dia": 8}}
     ceiling = {"id": "f2", "surface": "plane", "area": 1, "box": [[-30, -30, -8], [30, 30, -8]], "origin": [0, 0, -8], "normal": [0, 0, -1]}
     assert not select(*milled(hole, op, faces=[ceiling]))["refused"]
+
+
+def test_narrow_groove_takes_the_next_narrower_insert_with_the_reach():
+    points = [(20, -10), (12, -10), (12, -40), (20, -40)]
+    seen = []
+    for info in ({}, {"narrow": True}):
+        part, features, plan = turned([(20, 0), *points, (20, -60)], op="od_groove", info={"reach": 8, **info})
+        for s in features["turned_profile"]["outer"][1:-1]:
+            s["feature"] = "F2"
+        features["features"].append({"id": "F2", "type": "od_groove", "faces": ["f2"]})
+        plan["operations"][-1].update(features=["F2"], z_range=[-10, -40])
+        tool = select(part, features, plan)["tools"][0]
+        assert tool["max_depth"] >= 8
+        seen.append(tool["width"])
+    assert seen == [5, 4]
+
+
+def test_narrow_turning_takes_a_more_pointed_insert():
+    usual, slim = (select(*turned([(20, 0), (20, -60)], info=i))["tools"][0]["insert_angle"] for i in ({}, {"narrow": True}))
+    assert (usual, slim) == (55, 35)
+
+
+def test_groove_insert_reaches_every_hollow():
+    """Two floors: a wide one, and at the same depth a hollow of 3.4 mm with a slope beside it. The insert has to reach both."""
+    points = [(20, -10), (12, -10), (12, -30), (14, -30), (14, -36), (12, -39.4), (12, -42.8), (20, -42.8)]
+    assert 3 <= groove_in(points)["tools"][0]["width"] <= 4
+    assert groove_in([(20, -10), (12, -10), (12, -30), (20, -30)])["tools"][0]["width"] == 5

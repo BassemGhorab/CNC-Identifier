@@ -20,7 +20,8 @@ RULES. Every part can be made on a mill-turn machine with standard tools in two 
  5. Holes at most 8 x diameter deep, and a drill that sticks out 8 x diameter + 10 mm brings its holder past every wall.
  6. Bores: 12 mm or more when stepped or flat-bottomed, each step at most 4 x its diameter from its mouth. Smaller or deeper
     ones are plain drilled holes, at most 8 x diameter, or go right through, at most 8 x diameter. Inner grooves lie within
-    20 mm of the mouth in bores under 20 mm, else within 2.5 x diameter and 60 mm.
+    20 mm of the mouth in bores under 20 mm, else within 2.5 x diameter and 60 mm. A radial hole that opens into a bore stays
+    its radius plus 1 mm clear of the bore's floors, steps, chamfers and grooves.
  7. Shafts are at most 10 x their largest diameter long. A recess between larger diameters is 6 mm or wider and at most 15 mm
     and 2 x its width deep. Outside grooves are 1.1 mm or wider, at most 2 x their width deep (belt grooves: DIN 2211), and
     6 mm from a shoulder of more than 2 mm. The shoulder beside an undercut stands at most 15 mm above the undercut's floor.
@@ -1298,6 +1299,11 @@ def milled_on_turned(body, rng, contour, length, kind):
         if into:
             if t > r - 1 or t > 8 * d or len(h) < 2 or h[1][0] - t < 1.3 * d:
                 raise Miss("no bore under the land")
+            reach, k2 = d / 2 + 1, math.ceil((d + 2) / 0.4)     # rule 6: a plain bore all along the mouth, no floor, step or groove
+            for q in (radial_frame(r, a0 + 360 * i / n, z - reach + 2 * reach * j / k2) for i in range(n) for j in range(k2 + 1)):
+                g = body.solid.hits(q.at(0, 0, -0.01), neg(q.n))
+                if not g or abs(g[0][0] + 0.01 - t) > 1e-3:
+                    raise Miss("the hole meets a floor, step or groove of the bore")
             end = -t - 0.3 * (h[1][0] - t)
             pts, depth, name = [(0, 1), (d / 2, 1), (d / 2, end), (0, end)], t, "radial holes into the bore"
         else:

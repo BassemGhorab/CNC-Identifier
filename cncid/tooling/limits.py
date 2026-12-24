@@ -11,6 +11,7 @@ from .catalogue import cutting_data
 CLOSE_FOOT = 0.1            # a corner radius this much above the floor's leaves 0.04 mm, less than the Verifier's 0.05
 FOOT = 0.5                  # corner radius a rest cut may leave at the foot of a wall if no square cutter reaches it
 ROOM = 1.0                  # mm between the holder and the material it stands over
+MISSES = 0.05               # mm: what a grooving insert may leave in a hollow only because it is wide
 SHARP_NOSE = 0.4            # largest fillet that may stay in a turned corner drawn sharp, CONTRACTS.md section 8
 RINGS = 0.9                 # largest tool for a milled bore, as a share of the bore: it has to go down on a helix
 SHAPES = {"rough": {"CNMG": 1.0, "CCMT": 1.0, "DNMG": 0.45, "DCMT": 0.6, "VNMG": 0.2},
@@ -439,7 +440,8 @@ class Job:
                 return 1 / t["width"]                                       # wastes least material
             if self.round:                                                  # well inside the floor radius, so that it can follow it
                 return math.exp(-2 * abs(math.log(t["width"] / (0.6 * self.round)))) * self._room(t)
-            return t["width"] * (0.6 if "DEEP" in t["catalogue"] else 1) * self._room(t)
+            misses = max((g.misses(t["width"], t["nose_r"]) for g in self.grooves), default=0) > MISSES
+            return t["width"] ** 1.5 * (0.6 if "DEEP" in t["catalogue"] else 1) * self._room(t) * (0.05 if misses else 1)
         if t["kind"].startswith("thread"):
             return self._room(t)
         if t["kind"] in ("drill", "spot_drill"):

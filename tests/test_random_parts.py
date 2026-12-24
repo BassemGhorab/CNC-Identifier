@@ -1,5 +1,6 @@
 """The generator of random parts itself: repeatable, and every part one valid solid. It does not run the program."""
 import math
+import random
 
 import pytest
 import random_parts as rp
@@ -32,3 +33,17 @@ def test_a_sharp_pocket_corner_is_refused():
 def test_reasons_that_differ_in_numbers_only_are_one_group():
     a = rp.normalised("D6.8 drill works 69 mm deep and 71.5 mm is needed")
     assert a == rp.normalised("D5 drill works 52 mm deep and 60 mm is needed") and "drill works" in a
+
+
+def test_a_radial_hole_keeps_clear_of_the_floor_of_its_bore():
+    """A hole that met the floor would end on a flat in solid material, which no drill makes."""
+    c = rp.Contour([(20, 0), (20, -40), (0, -40), (0, -20), (10, -20), (10, 0)])
+    solid, made = rp.turned(c.points), 0
+    for i in range(12):
+        body = rp.Body(solid)
+        if rp.milled_on_turned(body, random.Random(i), c, 40, "radial holes into the bore"):
+            made += 1
+            faces = [rp._surface(rp.as_face(f)) for f in explore(body.solid.shape, TopAbs_FACE)]
+            assert not [f for f in faces if f[0] == "plane" and abs(f[1][2]) < 0.5]
+            assert all(f[2][2] - f[3] >= -19.01 for f in faces if f[0] == "cylinder" and abs(f[1][2]) < 0.5)
+    assert made >= 6

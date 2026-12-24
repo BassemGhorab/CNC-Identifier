@@ -64,7 +64,13 @@ def _longer(tools, first, share):
 
 
 def _narrower(tools, first, job):
-    """One tool that is slimmer than the first choice: the slimmest cone; of cutters the best one of half the size, else the slimmest."""
+    """One tool that is slimmer than the first choice: the next narrower grooving insert, the best of the more pointed turning
+    inserts, the slimmest cone or drill, and of other cutters the best one of half the size, else the slimmest."""
+    for key in ("width", "insert_angle") if first["kind"].startswith(("groove", "turn")) else ():
+        if key in first:
+            better = [t for t in tools if t[key] < first[key] - 1e-6]
+            most = max((t["width"] for t in better), default=0) if key == "width" else 0
+            return [max((t for t in better if t.get("width", 0) >= most), key=lambda t: (job.score(t), t["catalogue"]))] if better else []
     size = lambda t: (t.get("dia", 0), t.get("holder_dia", 0), -t.get("stickout", 0), t["catalogue"])                      # noqa: E731
     better = [t for t in tools if size(t)[:2] < size(first)[:2]]
     if job.type not in ("chamfer_mill", "drill", "ream", "tap", "spot_drill"):
@@ -155,7 +161,7 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
             reason += "; already in use, so no extra tool"
         if op.get("info", {}).get("long") or op.get("info", {}).get("narrow"):
             reason += "; " + " and ".join(v for k, v in (("long", "a long one, to keep the holder clear of the part"),
-                                                         ("narrow", "a slim one, to pass between the walls")) if op["info"].get(k))
+                                                         ("narrow", "a slim one, to get where the first choice could not")) if op["info"].get(k))
         elif first and cid != max(scores[op["id"]], key=scores[op["id"]].get):
             reason += "; not the stiffest that fits, but it also serves another operation"
         assignments.append({"op": op["id"], "t": numbers[cid], **speed.cut(job, entry), "reason": reason,
