@@ -263,6 +263,49 @@ def test_round_or_not(name, tmp_path):
         assert np.abs([f["box"] for f in d["faces"]]).reshape(-1, 3)[:, :2].max() <= e["radius"] + 1e-5
 
 
+# Parts that are not round and must not stand on their end, or whose undersides hide from the ends. (shape, half the right axis)
+def _jaw(length):
+    """A long block with a slot along it and two holes in each end."""
+    end = length / 2
+    return lambda: cut(box(-22.5, 22.5, -end, end, -32, 0), box(-5, 5, -end - 1, end + 1, -8, 1),
+                       *[drill(6.8, (x, s * end, -16), (0, -s, 0), 20, 118) for x in (-14, 14) for s in (-1, 1)])
+
+
+def _ends_only(length):
+    """A square bar with holes in its ends and nothing else."""
+    return lambda: cut(box(-20, 20, -15, 15, -length, 0), *[drill(5, (x, 0, 0), DOWN, 15, 118) for x in (-12, 0, 12)],
+                       drill(8, (0, 0, -length), (0, 0, 1), 20, 118))
+
+
+def _cleat():
+    horns = prism([(-20, -50), (20, -50), (20, -30, "r", 6), (85, -22, "r", 5), (85, -6, "r", 5), (20, 0), (-20, 0), (-85, -6, "r", 5),
+                   (-85, -22, "r", 5), (-20, -30, "r", 6)], (0, 24, 0), (1, 0, 0), (0, -1, 0), 48)
+    return cut(fuse(horns, box(-50, 50, -24, 24, -62, -50)), *[drill(9, (x, y, -50), DOWN, 13) for x in (-40, 40) for y in (-14, 14)])
+
+
+LYING = {
+    "long jaw": (_jaw(200), (0, 0, 1), False),
+    "bar with work at its ends only": (_ends_only(130), (0, 1, 0), False),
+    "short bar with work at its ends only": (_ends_only(75), (0, 0, 1), True),                  # low enough to stand
+    "tall housing": (lambda: cut(box(-50, 50, -60, 60, -140, 0, r=6), box(-42, 42, -52, 52, -60, 1, r=8)), (0, 0, 1), True),
+    "block with a tilted pocket": (lambda: cut(box(-50, 50, -35, 35, -50, 0), box(-51, 51, -6, 6, -12, 1), prism(
+        [(-15, -12), (15, -12), (15, 12), (-15, 12)], (50, 0, 0), (0, 1, 0), (math.sin(0.5), 0, math.cos(0.5)), -30)), (0, 0, 1), False),
+    "cleat": (_cleat, (0, 1, 0), False),                                                        # one outline from both ends
+}
+
+
+@pytest.mark.parametrize("name", LYING)
+def test_lying_down_and_undercuts(name, tmp_path):
+    make, axis, stands = LYING[name]
+    t, m = tumbled(9)
+    d = geometry.load(write(clean(make()), tmp_path / "p.stp", t)).data
+    low, high = d["envelope"]["min"], d["envelope"]["max"]
+    assert abs(m[:, :3] @ axis @ np.array(d["file_from_part"])[:, 2]) == pytest.approx(1, abs=1e-6), d["orientation"]
+    assert (high[2] - low[2] > high[0] - low[0]) == stands
+    if name.startswith("long"):                                         # the second choice lies as well
+        assert abs(np.array(d["orientation"]["runner_up"]["axis_in_file"]) @ m[:, 1]) < 1e-6
+
+
 def test_axis_override():
     path = ROOT / "samples/parts/M02_bearing_block.stp"
     for text, want in (("X", (1, 0, 0)), ("-Z", (0, 0, -1)), ("0, 1, 1", (0, 1, 1)), ("0.0005,1,0", (0, 1, 0))):

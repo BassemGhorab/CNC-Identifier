@@ -169,7 +169,9 @@ class Mesh:
         self.points, self.nodes, self.owner = np.vstack(points), np.vstack(tris), np.array(owner)
         self.corners = self.points[self.nodes]
         self.centres = self.corners.mean(axis=1)
-        self.areas = np.linalg.norm(np.cross(self.corners[:, 1] - self.corners[:, 0], self.corners[:, 2] - self.corners[:, 0]), axis=1) / 2
+        n = np.cross(self.corners[:, 1] - self.corners[:, 0], self.corners[:, 2] - self.corners[:, 0])
+        length = np.linalg.norm(n, axis=1)
+        self.areas, self.normals = length / 2, n / np.maximum(length, 1e-12)[:, None]
         self.empty = len(faces) - len(set(owner))       # faces that cover nothing
         self.tris = _merged(self.points)[self.nodes]    # corners shared between faces have the same number here
 

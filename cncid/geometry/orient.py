@@ -11,6 +11,8 @@ from .measure import box_of, gap_around, moved, reach, surface_points
 PARALLEL = 1e-4             # radians: directions closer than this are the same one
 NEAR = 0.02                 # scores closer than this are a tie
 WEAK = 0.25
+UNDERCUT = 6                # score lost per share of the surface that slopes out of sight: 5 % outweigh a few holes
+TALL = 120                  # mm: a part higher than this lies down already when it is twice as high as wide
 AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}
 
 
@@ -208,9 +210,11 @@ def rank(solid, views):
 
     score = share of the things to machine that open this way + half the share of the waste within reach from this side (half,
     because the waste of a step or a through profile opens to several sides and says less than a hole, which opens to one),
-    then the footprint and at last the length, both only as strong as a tie-break needs."""
+    then the footprint and at last the length, both only as strong as a tie-break needs. Undercuts take away from it: holes
+    can be drilled from the side in any case, but a sloping underside is hard to cut from there."""
     seen = [look(solid, *v) for v in views]
-    spare, least = min(s[1] for s in seen) - solid.volume, 1e-3 * solid.volume
+    smallest = min(s[1] for s in seen)
+    spare, least = smallest - solid.volume, 1e-3 * solid.volume
     waste = max(spare, least)
     everything = {}
     for k, s in enumerate(seen):
@@ -221,17 +225,22 @@ def rank(solid, views):
     total = sum(everything.values()) or 1.0
     foot, length = max(s[2] for s in seen), max(s[3] for s in seen)
     out = []
-    for (z, x, _), (sides, _, area, extent, drilled) in zip(views, seen):
+    for (z, x, around), (sides, stock, area, extent, drilled) in zip(views, seen):
+        hollow = 0.0 if around else undercut(solid, z)              # the same for both ends, so no help on a round part
         for sign in (1, -1):
             items, hidden = sides[sign]
             # Air below the part when it stands tilted counts as out of reach: a tilted direction pays for its larger stock.
+            # One that needs a larger block and still reaches no waste is never first: a tilted pocket must not tip the part.
             reach = max(0.0, 1 - hidden / waste)
+            useless = reach == 0 and stock > 1.01 * smallest
             score = sum(c ** WEAK for c in items.values()) / total + reach / 2 + 0.05 * area / foot + 0.005 * extent / length
+            score -= UNDERCUT * hollow + useless
             holes = drilled[sign]
             levels = sum(name[0] == "floor" for name in items)
             text = [f"{holes} hole{'s' * (holes != 1)}"] * bool(holes) + [f"{levels} floor level{'s' * (levels != 1)}"] * bool(levels)
             text = "opening this way: " + (", ".join(text + ["a free-form surface"] * (items.get(("form",), 0) > 0.5)) or "nothing")
-            out.append((score, z * sign, x, text + (f"; {reach:.0%} of the waste is within reach" if spare > least else "")))
+            out.append((score, z * sign, x, text + (f"; {reach:.0%} of the waste is within reach" if spare > least else "")
+                        + (f"; {hollow:.0%} of the surface is undercut" if hollow > 0.01 else "")))
     return sorted(out, key=lambda e: -e[0])
 
 
@@ -248,7 +257,33 @@ def directions(solid):
         else:
             axes.append([area, v])                                  # the largest face of a direction defines it
     axes.sort(key=lambda e: -e[0])
-    return [(z, footprint(solid, z)[0], None) for _, z in axes[:12]]
+    views = [(z, footprint(solid, z)[0], None) for _, z in axes[:12]]
+    return [v for v in views if not _stands(solid, *v[:2])] or views
+
+
+def undercut(solid, z):
+    """Share of the surface that slopes or curves and is seen from neither end: a tool along z cannot cut it, and one from the
+    side has to follow its shape. Level and upright faces do not count (an end mill from the side cuts them), nor holes."""
+    m = solid.mesh
+    drilled = {i for h in solid.holes for i in h[3]}
+    up = m.normals @ z
+    use = (np.abs(up) > 0.03) & (np.abs(up) < 0.999) & ~np.isin(m.owner, list(drilled))
+    if not use.any():
+        return 0.0
+    f, c, n = frame(z, across(z)), m.corners[use], m.normals[use]
+    # Long triangles are partly hidden: each is asked at the middles of its four quarters, just off the surface.
+    w = np.array([[2, 2, 2], [4, 1, 1], [1, 4, 1], [1, 1, 4]]) / 6
+    p = (np.einsum("qk,tkj->tqj", w, c) + 0.02 * n[:, None]).reshape(-1, 3) @ f.T
+    top, low, _ = m.along(f, p[:, :2])
+    hidden = (top > p[:, 2] + 0.01) & (low < p[:, 2] - 0.01)
+    return float((hidden.reshape(-1, 4).mean(axis=1) * m.areas[use]).sum() / m.areas.sum())
+
+
+def _stands(solid, z, x):
+    """A bar on its end: no vice holds it well, and its outline would need cutters as long as the bar. It lies down instead;
+    what opens to its ends is then machined from the side."""
+    wide, deep, high = np.ptp(solid.mesh.points @ frame(z, x).T, axis=0)
+    return high > (2 if high > TALL else 3) * max(wide, deep)
 
 
 def _spread(solid):
@@ -403,7 +438,7 @@ def orient(solid, axis=None):
     others = [e for e in ranked if e is not won]
     if user is not None:
         return f, o, radius, {"method": "user", "confidence": 1.0, "reason": f"axis given by the user; {what + '; ' if what else ''}{won[3]}"}
-    margin = (won[0] - others[0][0]) / won[0] if others else 1.0    # of the winner over the next best direction
+    margin = (won[0] - others[0][0]) / max(won[0], 0.3) if others else 1.0    # of the winner over the next best direction
     tie = len(level) > 1
     note = ""
     if tie and alike == len(level):                                 # the choice makes no difference
@@ -416,7 +451,7 @@ def orient(solid, axis=None):
                 "reason": f"{what}; front end: {won[3]}"}
     else:
         info = {"method": "feature_score", "confidence": min(0.95, 0.5 + 1.5 * max(margin, 0)), "reason": won[3]}
-        if tie and "nothing" in won[3]:
+        if tie and all("nothing" in e[3] for e in ranked):
             info.update(method="longest_axis", reason="no feature tells the sides apart; the largest side, then the longest axis")
     info["reason"] += note
     if others:
