@@ -42,7 +42,13 @@ def report(r):
     lines += [f"  op {x['op']}: {x['kind']} at {x['at']}" for x in ver["collisions"][:10]]
     lines += [f"  {f['id']}: {f.get('note', 'failed')}" for f in ver["features"] if not f["passed"]]
     lines += [f"  warning: {w}" for d in (part, feats, ver) for w in d.get("warnings", [])]
-    lines += ["", *(f"WROTE     {p}" for p in r["gcode"])] if r["gcode"] else ["", "NO G-CODE WRITTEN: the simulation failed (--force writes it anyway)"]
+    if not r["gcode"]:
+        lines += ["", "NO G-CODE WRITTEN: the simulation failed (--force writes it anyway)"]
+    else:
+        if not ver["passed"]:
+            lines += ["", "INCOMPLETE: the programs are free of gouges and collisions but leave the material listed above." if ver["safe"]
+                      else "FORCED: the simulation failed. Do not run these programs."]
+        lines += ["", *(f"WROTE     {p}" for p in r["gcode"])]
     return "\n".join(lines)
 
 
@@ -52,17 +58,18 @@ def main(argv=None):
     p.add_argument("-o", "--out", type=Path, help="output folder (default: out/<name of the .stp>)")
     p.add_argument("--material", default="aluminium")
     p.add_argument("--axis", help="override the main axis, in the file's coordinates: X, -Z, or 0,1,1")
+    p.add_argument("--tap", action="store_true", help="also cut the threads that a hole's diameter suggests")
     p.add_argument("--force", action="store_true", help="write G-code even if the simulation fails")
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--axis" in argv[:-1]:                               # argparse would take the -Z of "--axis -Z" for an option
         i = argv.index("--axis")
         argv[i:i + 2] = [f"--axis={argv[i + 1]}"]
     a = p.parse_args(argv)
-    result = pipeline.run(a.stp, a.out or Path("out") / a.stp.stem, material=a.material, axis=a.axis, force=a.force)
+    result = pipeline.run(a.stp, a.out or Path("out") / a.stp.stem, material=a.material, axis=a.axis, force=a.force, tap=a.tap)
     text = report(result)
     ((a.out or Path("out") / a.stp.stem) / "report.txt").write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0 if result["verify"]["passed"] else 1
+    return 0 if result["verify"]["passed"] else 2 if result["verify"]["safe"] else 1
 
 
 if __name__ == "__main__":

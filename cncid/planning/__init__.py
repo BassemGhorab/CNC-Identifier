@@ -25,7 +25,7 @@ def classify(part, features):
     return "turning", "Every feature turns about the Z axis."
 
 
-def make_plan(part, features, material="aluminium"):
+def make_plan(part, features, material="aluminium", tap=False):
     c.check("part", part), c.check("features", features)
     process, reason = classify(part, features)
     body = (milling if process == "milling" else turning).plan(part, features)

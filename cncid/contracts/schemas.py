@@ -69,7 +69,7 @@ FEATURES = obj(
 
 OPS = ("face_turn", "od_rough", "od_finish", "od_groove", "od_thread", "id_rough", "id_finish", "id_groove", "id_thread",
        "cutoff", "face_mill", "contour_rough", "contour_finish", "pocket_rough", "pocket_finish", "slot_mill",
-       "chamfer_mill", "bore_mill", "spot_drill", "drill", "ream", "tap")
+       "area_rough", "area_finish", "t_slot_mill", "surface_finish", "waterline_finish", "chamfer_mill", "bore_mill", "spot_drill", "drill", "ream", "tap")
 STOCK = obj({"form": enum("round_bar", "tube", "plate", "block")},
             {"dia": POS, "bore": POS, "z": RZ, "min": VEC, "max": VEC, "info": INFO})
 OPERATION = obj(
@@ -104,7 +104,7 @@ TOOLS = obj(
     {"info": INFO})
 
 VERIFY = obj(
-    {"contract": enum("verify/1"), "part": STR, "passed": BOOL, "tolerance": POS,
+    {"contract": enum("verify/1"), "part": STR, "passed": BOOL, "safe": BOOL, "tolerance": POS,
      "uncut": obj({"volume": NONNEG, "max": NONNEG}), "gouge": obj({"volume": NONNEG, "max": NONNEG}),
      "collisions": arr(obj({"op": OP_ID, "record": {"type": "integer"}, "kind": STR, "at": VEC}, {"info": INFO})),
      "features": arr(obj({"id": FEATURE_ID, "passed": BOOL, "uncut": NONNEG, "gouge": NONNEG}, {"note": STR}))},

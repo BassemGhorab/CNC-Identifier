@@ -232,7 +232,7 @@ def main():
             rec.append({"rec": "op", "n": n, "name": o["name"], "type": o["type"], "mode": o["mode"], "setup": o["setup"], "features": o["features"], "t": a["t"],
                         "plane": o["plane"], "feed_unit": a["feed_unit"], **{k: a[k] for k in ("rpm", "css", "max_rpm") if k in a}})
             rec += [record(x) for x in m] + [{"rec": "end_op"}]
-        ver = c.check("verify", {"contract": "verify/1", "part": ident, "passed": True, "tolerance": 0.02 if ident[0] == "T" else 0.05,
+        ver = c.check("verify", {"contract": "verify/1", "part": ident, "passed": True, "safe": True, "tolerance": 0.02 if ident[0] == "T" else 0.05,
                                  "uncut": {"volume": 0, "max": 0}, "gouge": {"volume": 0, "max": 0}, "collisions": [],
                                  "features": [{"id": f["id"], "passed": True, "uncut": 0, "gouge": 0} for f in feats["features"]],
                                  "info": {"note": "shows the format of a good result; it was not computed"}})

@@ -2,6 +2,7 @@
  "contract": "verify/1",
  "part": "T01_motor_shaft",
  "passed": true,
+ "safe": true,
  "tolerance": 0.02,
  "uncut": {
   "volume": 0,

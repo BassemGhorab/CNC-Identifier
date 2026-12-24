@@ -2,6 +2,7 @@
  "contract": "verify/1",
  "part": "M01_mounting_plate",
  "passed": true,
+ "safe": true,
  "tolerance": 0.05,
  "uncut": {
   "volume": 0,

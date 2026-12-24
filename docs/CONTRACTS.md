@@ -18,7 +18,7 @@ Only the Lead changes a contract. Every schema object that has an `info` field a
 
 `Part` = `part.json` in `.data`, the solid in `.shape`, `.faces["f1"]`; everything else is plain dicts. `op`, `assignment`
 and `tool` are one entry each of `plan.operations`, `tools.assignments` and `tools.tools`; `job` holds `part`, `features`,
-`plan` and `tools`. `moves` are only `rapid`, `line`, `arc` and `cycle` records: `cncid/pipeline.py` adds the headers.
+`plan`, `tools` and `solid` (the `Part`, for stages that need the real geometry). `moves` are only `rapid`, `line`, `arc` and `cycle` records: `cncid/pipeline.py` adds the headers.
 
 ## 2. Frames (`cncid/contracts/frames.py`; use it, do not rewrite it)
 
@@ -100,9 +100,49 @@ One JSON record per line: `program`, every `setup`, every `tool`, then operation
 ## 8. verify.json
 
 `max` values are distances in mm from the finished surface. `passed` is true only without gouges, collisions and uncut
-material above `tolerance`. Pipeline rule: **no G-code is written when `passed` is false**, unless forced.
+material above `tolerance`. `safe` is true when there is no gouge, no
+collision and nothing that could not be checked, whatever material is left.
+
+Pipeline rule: `passed` writes `<part>_OP10.NC`; `safe` only writes `<part>_INCOMPLETE_OP10.NC` and the report lists what is
+left; neither writes nothing, unless forced (`_FAILED`).
 
 **Sharp inner corners.** A design corner drawn with no radius cannot be cut sharp: an insert leaves its nose radius. Such a
 corner is accepted when what remains is a fillet of **0.4 mm radius or less**, and every one is listed in `corners` and
 shown to the user. It is an assumption about the drawing, not a pass by tolerance: anything larger, or any uncut material
 that is not such a corner fillet, fails as usual. A corner that the design gives a radius gets no allowance.
+
+## 9. Rules for complete parts (stages C and D)
+
+**Setups.** The target is a mill-turn machine: B tilts the tool from 0 to 90 degrees and C turns the part. Side, radial and
+angled features are cut in setup 1 or 2 in a tilted plane, `frames.plane_for(direction in the SETUP frame)`; there is no
+extra setup for them. A direction that needs more than B90 in one setup is within B90 in the other. Two setups at most.
+`setups` in the samples' manifest counts setups on a 3-axis machine and is not a target.
+
+**Order on turned parts.** Face, rough outside, drill, bore, finish outside, grooves, then milling and drilling with the
+live tool, all in the setup where the zone is free. On-axis holes are drilled with the rotating tool (`mode: "mill"`,
+`drill`, at X0 Y0). Bores: drill the largest suitable size, then `id_rough`, `id_finish`; a bore too small for a boring bar
+is drilled to size and only its chamfers are bored.
+
+**Area milling.** `area_rough` and `area_finish` clear, from `top` to `bottom` in the op's plane, all stock that is not
+under the finished part: at height z the tool must stay clear of the part's shadow, the outline of everything of the
+finished solid above z, taken from `job["solid"]`. They cover outer profiles with steps, open slots, open pockets, bosses,
+flats and ears in one go, and every flat floor is met exactly. `leave` as usual. `info.limit` = `[xmin, ymin, xmax, ymax]`
+in the plane frame, when given, bounds where material is removed (the cutter may overhang into air, never into material
+outside it). Closed pockets and plain outlines may keep their own operations.
+
+**Free-form.** `area_rough` in levels, `surface_finish` with a ball mill over the surface, `waterline_finish` with an end
+mill where a ball cannot reach the foot of a steep wall.
+
+**T-slot.** The neck as an open slot, then `t_slot_mill`, entered from the open end.
+
+**What no tool can do.** A sharp vertical corner in a pocket is milled with a sensible small cutter; the assignment carries
+`info.leaves_corner_r`, and the part ends `safe` but not `passed`.
+
+**Tapping.** `make_plan(..., tap=True)` adds a `tap` operation after the drill of every hole with a `thread_hint`.
+
+**Tilted planes and the grip.** Tool, shank and holder must stay above `holding.z`. For a tool at B90 that is its radius,
+so the plan leaves at least 32 mm between the axis of a side feature and the grip, or the feature's half-width plus 10 mm
+where that is more, by using longer stock.
+
+**Rapids.** Controls may move the axes at their own rates, so a rapid must also be free of material when both axes first move
+at the same rate and the longer one then finishes alone. The Verifier checks the straight line and that dogleg.
