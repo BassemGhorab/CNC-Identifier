@@ -59,6 +59,7 @@ heights along the tool axis in the **PLANE** frame.
   Outlines, pockets and end faces are sized as if their edges were sharp.
 - A ring groove in a face is a `pocket` with an island; `turned_profile` passes over it.
 - A keyway open at the end has `closed: false`. A channel with several wall runs lists them in `info.runs`.
+- A through hole countersunk at both ends has the far one in `info.back`: `csink_dia`, `csink_angle`, `at`, `dir`.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 

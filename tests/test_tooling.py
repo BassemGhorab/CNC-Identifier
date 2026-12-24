@@ -269,6 +269,42 @@ def test_flat_bottomed_blind_hole_gets_a_cutter_that_fits(dia, depth, material):
     assert dia / 2 <= tool["dia"] <= 0.9 * dia and tool["corner_r"] == 0 and tool["info"]["reach"] >= depth
 
 
+@pytest.mark.parametrize("material", ["aluminium", "steel"])
+def test_round_floor_of_a_bore_gets_the_same_corner_radius(material):
+    hole = {"type": "hole", "dia": 30, "depth": 20, "through": False}
+    op = {"type": "bore_mill", "dia": 30, "bottom": -20}
+    tool = select(*milled(hole, {**op, "info": {"floor_r": 2}}, material=material))["tools"][0]
+    assert tool["kind"] == "bull_mill" and tool["corner_r"] == 2 and tool["dia"] <= 27 and tool["info"]["reach"] >= 20
+    assert select(*milled(hole, op, material=material))["tools"][0]["kind"] == "end_mill"
+    refusal = select(*milled(hole, {**op, "info": {"floor_r": 1.7}}, material=material))["refused"][0]
+    assert "floor has 1.7 mm" in refusal["reason"] and refusal["closest"].startswith("BULL")
+
+
+def rounding(material, contour, depth=1, below=10):
+    f = {"type": "fillet", "corner_r": depth, "depth": depth, "contour": contour, "info": {"material": material}}
+    return select(*milled(f, {"type": "surface_finish", "name": "ROUNDING", "bottom": -depth - below}))
+
+
+def test_rounded_outside_edge_gets_a_middle_ball():
+    for r in (0, 1, 8):                                                     # sharp or round outside corners do not matter
+        result = rounding("left", rounded(60, 40, r))
+        assert result["tools"][0]["kind"] == "ball_mill" and 6 <= result["tools"][0]["dia"] <= 12
+        assert "leaves_corner_r" not in result["assignments"][0].get("info", {})
+
+
+@pytest.mark.parametrize("r, biggest", [(6, 12), (3.5, 6), (2, 4)])
+def test_rounded_pocket_rim_limits_the_ball(r, biggest):
+    dia = rounding("right", rounded(60, 40, r))["tools"][0]["dia"]
+    assert dia / 2 <= r and biggest / 2 < dia <= biggest
+
+
+def test_a_ball_needs_only_its_radius_below_the_rounding():
+    assert rounding("left", rounded(60, 40, 5), depth=2, below=3)["tools"][0]["dia"] <= 6
+    assert "beside the edge" in rounding("left", rounded(60, 40, 5), below=1)["refused"][0]["reason"]
+    small = rounding("right", rounded(60, 40, 2), below=30)                 # 31 mm deep for the op, 3 mm for the ball
+    assert small["tools"][0]["dia"] <= 4
+
+
 def test_island_leaves_a_narrow_gap():
     part, features, plan = pocket(60, 60, 8, 10)
     features["features"][0]["contour"]["islands"] = [rounded(46, 46, 2)["segments"]]       # 7 mm all round
@@ -354,6 +390,19 @@ def test_falling_profile_needs_a_slimmer_insert():
         assert tool["insert_angle"] == 35 and 180 - 35 - tool["lead_angle"] >= angle
     refusal = select(*turned([(20, 0), (20, -20), (15, -20), (15, -60)]))["refused"][0]
     assert "falls by 90" in refusal["reason"] and refusal["closest"].startswith("VNMG")
+
+
+def test_countersink_is_sized_by_the_operation():
+    """The hole's own countersink is the front one, 8 mm; the operation cuts the one at the back, 16 mm."""
+    hole = {"type": "hole", "dia": 6, "depth": 20, "through": True, "csink_dia": 8, "csink_angle": 90, "info": {"back": {"csink_dia": 16}}}
+    op = {"type": "chamfer_mill", "name": "COUNTERSINK", "dia": 16, "bottom": -5, "info": {"angle": 90, "hole_dia": 6}}
+    tool, a = by_op(select(*milled(hole, op)))[1]
+    assert (tool["dia"] - tool["tip_dia"]) / 2 >= 5 and tool["tip_dia"] < 6 and a["depth_of_cut"] == 5
+    del hole["csink_dia"], hole["csink_angle"]
+    assert select(*milled(hole, op))["tools"][0] == tool
+    assert "120 degrees" in select(*milled(hole, {**op, "info": {"angle": 120, "hole_dia": 6}}))["refused"][0]["reason"]
+    tiny = select(*milled(hole, {**op, "dia": 2.4, "bottom": -0.6, "info": {"angle": 90, "hole_dia": 1.2}}))
+    assert "does not go into the 1.2 mm hole" in tiny["refused"][0]["reason"]
 
 
 def test_the_second_setup_feeds_the_other_way():

@@ -199,6 +199,8 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
                     hole["floor_r"] = corner.minor or corner.radius
                     depth = (own[floor].origin - o) @ d if floor is not None else (corner.origin - o) @ d + corner.radius
         hole["depth"] = depth - mouth
+        if end.kind == "open" and end.path:              # one drilling, but this countersink is cut from the other side
+            hole["back"] = {**cone(end.path), "at": o + depth * d}
         if i == 0 and sinks:
             hole["faces"] += sinks
             hole.update(cone(sinks))
@@ -249,7 +251,8 @@ def _group(holes, about_z, axes):
     for h in holes:
         dims = tuple((k, round(float(h[k]), 4)) for k in sizes if k in h)
         parent = round(h["parent"]["dia"], 4) if "parent" in h else None
-        key = (dims, h["through"], h.get("interrupted"), h.get("on_axis"), parent, tuple(np.round(h["dir"], 5) + 0.0), round(h["at"] @ h["dir"], 3))
+        back = tuple(round(float(h["back"][k]), 4) for k in ("csink_dia", "csink_angle")) if "back" in h else None
+        key = (dims, back, h["through"], h.get("interrupted"), h.get("on_axis"), parent, tuple(np.round(h["dir"], 5) + 0.0), round(h["at"] @ h["dir"], 3))
         groups.setdefault(key, []).append(h)
     if about_z:                                          # two bolt circles of equal holes are two features
         for key, found in list(groups.items()):
@@ -265,7 +268,11 @@ def _group(holes, about_z, axes):
         f = {"type": "hole", "faces": [f.id for g in same_holes for f in g["faces"]], "dia": clean(h["dia"]), "depth": clean(h["depth"]),
              "through": h["through"]}
         f.update({k: clean(h[k]) for k in sizes[2:] if k in h})
-        f.update(at=sorted(clean(g["at"]) for g in same_holes), count=len(same_holes), dir=clean(h["dir"]))
+        same_holes = sorted(same_holes, key=lambda g: clean(g["at"]))
+        f.update(at=[clean(g["at"]) for g in same_holes], count=len(same_holes), dir=clean(h["dir"]))
+        if "back" in h:                                  # in the order of `at`
+            f["info"] = {"back": {"csink_dia": clean(h["back"]["csink_dia"]), "csink_angle": clean(h["back"]["csink_angle"]),
+                                  "at": [clean(g["back"]["at"]) for g in same_holes], "dir": clean(-h["dir"])}}
         f.update({k: True for k in ("on_axis", "interrupted") if h.get(k)})
         pitch = _circle([g["at"] for g in same_holes], h["dir"], about_z, axes)
         if pitch:

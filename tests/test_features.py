@@ -407,6 +407,7 @@ def test_countersinks_and_floors_with_holes():
     pick = lambda f, *k: tuple(f.get(x) for x in k)
     _, (h,) = only(block(six, cone((0, 0, 0), 6, 3, 3), cone((0, 0, -20), 5, 3, 2, (0, 0, 1))))
     assert pick(h, "dia", "depth", "csink_dia", "csink_angle") == (6, 20, 12, 90)
+    assert h["info"]["back"] == {"csink_dia": 10, "csink_angle": 90, "at": [[0, 0, -20]], "dir": [0, 0, 1]}
     _, (h,) = only(block(six, wide, cone((0, 0, -5), 5, 3, 2)))
     assert pick(h, "cbore_dia", "cbore_depth", "csink_dia") == (14, 5, 10)
     _, (h,) = only(block(six, wide, cone((0, 0, 0), 8, 7, 1)))

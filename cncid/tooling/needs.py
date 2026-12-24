@@ -86,7 +86,8 @@ def outlines(f, view):
     """The Outline of every copy of a feature; none if it has no contour or its contour also runs along open sides."""
     found = f.get("info", {}).get("contours") or [f["contour"]] if f.get("contour") else []
     is_open = f.get("open") or f["type"] in ("step", "t_slot") or f.get("closed") is False
-    return [Outline(k, view, f.get("dir"), f["type"] in ("outer_profile", "boss")) for k in found if not (k["closed"] and is_open)]
+    outside = f["type"] in ("outer_profile", "boss") or f["type"] in ("chamfer", "fillet") and f.get("info", {}).get("material") == "left"
+    return [Outline(k, view, f.get("dir"), outside) for k in found if not (k["closed"] and is_open)]
 
 
 def _points(face, step=3.0):

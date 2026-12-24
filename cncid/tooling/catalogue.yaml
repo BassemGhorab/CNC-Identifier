@@ -239,9 +239,14 @@ families:
     name: "D{dia}_BULLMILL_R{corner_r}"
     common: {kind: bull_mill, flutes: 4}
     fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
-    rows: [[6, 6, 5.7, 57, 13, 20, [0.5, 1]], [8, 8, 7.7, 63, 19, 26, [0.5, 1, 1.5, 2]], [10, 10, 9.5, 72, 22, 30, [0.5, 0.8, 1, 1.5, 2]],
-           [12, 12, 11.5, 83, 26, 36, [0.5, 0.8, 1, 1.5, 2]], [16, 16, 15.5, 92, 32, 42, [1, 1.5, 2]],
-           [20, 20, 19.5, 104, 38, 52, [1, 2]]]                      # D20: that these radii are stocked is UNVERIFIED
+    rows: [[6, 6, 5.7, 57, 13, 20, [0.5, 1, 2]], [8, 8, 7.7, 63, 19, 26, [0.5, 1, 1.5, 2]], [10, 10, 9.5, 72, 22, 30, [0.5, 0.8, 1, 1.5, 2]],
+           [12, 12, 11.5, 83, 26, 36, [0.5, 0.8, 1, 1.5, 2]], [16, 16, 15.5, 92, 32, 42, [0.5, 1, 1.5, 2, 3]],
+           [20, 20, 19.5, 104, 38, 52, [0.5, 1, 2, 3]]]
+  - id: "BULL_D{dia}_R{corner_r}_Z3"
+    name: "D{dia}_BULLMILL_R{corner_r}_Z3"
+    common: {kind: bull_mill, flutes: 3, for: [aluminium]}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
+    rows: [[12, 12, 11.5, 83, 26, 36, [2.5, 3, 4]], [16, 16, 15.5, 92, 32, 42, [2.5, 4]]]
   # balls have no ground neck either: reach = flutes
   - id: "BALL_D{dia}"
     name: "D{dia}_BALLMILL"
