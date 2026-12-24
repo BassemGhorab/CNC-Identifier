@@ -3,10 +3,12 @@
 Every feature is worked out in the frame of its own tool (contour.axes): x and y across, z towards the tool. `size` is
 always [along x, along y] of that frame, which for a tool from the front is [X, Y] of the part.
 """
+import itertools
 import math
 
 import numpy as np
 
+from . import envelope
 from .contour import Foot, air_left, area, axes, chain, corner_r, edge_foot, extent, footprint, length, ordered, records
 from .graph import TOL, axis_gap, clean, entry, loops, parallel, same, square
 from .holes import drill_direction
@@ -26,9 +28,10 @@ class Milled:
         self.left = [f for f in faces if f.id not in used]
         self.holes = {i for i, kind in used.items() if kind == "hole"}
         self.lo, self.hi = np.array(envelope["min"], float), np.array(envelope["max"], float)
-        self.cloud = np.vstack([f.points for f in faces if f.edges])
+        self.cloud = np.vstack([f.points for f in faces])
         self.notes = []                                  # said to the user about faces that stay unrecognised
         self.made, self.standing = [], set()             # standing: faces of bosses
+        self.closed_off = set()                          # faces known to need a tool of another kind
         self.breaks, self.behind = {}, {}                # chamfer or rounding -> True; face -> [face across a broken edge]
 
     def run(self):
@@ -47,8 +50,9 @@ class Milled:
             self.roundings()
         self.slits()
         self.tilted()
-        self.freeform()
         self.lone_floors()
+
+    def result(self):
         return self.group(), [f.id for f in self.left], self.notes
 
     # ---- helpers ----
@@ -193,11 +197,14 @@ class Milled:
                 self.flat_face([f], "front" if f.normal[2] > 0.5 else "back" if f.normal[2] < -0.5 else None)
 
     def open_above(self, f):
-        """True when a tool square to a plane reaches it: tried at points between its boundary points."""
-        n, p = f.normal, f.points
-        tries = [q for i in (3, 5, 7) for q in (p + np.roll(p, len(p) // i, axis=0))[:: max(1, len(p) // 6)] / 2]
-        inside = [q for q in tries if not self.is_air(q - 0.05 * n) and self.is_air(q + 0.05 * n)]
-        return bool(inside) and all(self.clear(q, -n) for q in inside)
+        """True when a tool square to a plane reaches all of it."""
+        return self.seen(f, -f.normal).all()
+
+    def seen(self, f, d):
+        """For every sample of a face: does a straight tool that comes along d get to it? Where the surface runs along d
+        the side of the tool cuts it."""
+        p, n = f.samples()
+        return np.array([-0.02 < v @ -d and self.clear(q + 0.02 * v, d) for q, v in zip(p, n)], bool)
 
     # ---- floors and what stands round them ----
 
@@ -421,13 +428,20 @@ class Milled:
             n = floor.normal
             (walls, blends, floor_r, _), _ = self.sides(floor)
             m = axes(-n)
-            if not walls or not all(footprint(w, m) or w.kind == "freeform" for w in walls):
-                continue                                 # a tilted wall: no rule for dovetails
-            walls = [w for w in walls if w.kind != "freeform"]
+            leaning = [w for w in walls if not footprint(w, m) and w.kind != "freeform"]
+            if leaning:
+                if any(w.kind == "plane" and w.normal @ n < -1e-3 for w in walls):
+                    self.closed_off |= {f.id for f in walls + [floor]}
+                    self.notes.append(f"{', '.join(f.id for f in walls + [floor])}: an undercut, the walls lean over the floor as in a dovetail; "
+                                      "no straight tool reaches it")
+                    continue
+            walls = [w for w in walls if w.kind != "freeform" and w not in leaning]
             roofed = lambda w: any(g.kind == "plane" and g.normal @ n < -1 + 1e-9 for bend, g in self.near(w) if bend == "concave")
             if any(g in walls and not (e.bend == "tangent" and w.outward and g.outward) for w in walls for e, g in w.meets("concave", "tangent")):
                 if not any(roofed(w) for w in walls):    # walls that turn an inside corner
                     self.open_pocket(floor, walls, blends, floor_r)
+                continue
+            if leaning:                                  # a slot or step with one sloping side has no plain width
                 continue
             lines = {}                                   # walls in one plane act as one wall
             for w in walls:
@@ -495,8 +509,10 @@ class Milled:
         walls with one end between them are a slot, on a shaft a keyway, that runs out at one side."""
         n = floor.normal
         m = axes(-n)
-        runs = chain([f for w in walls for f in footprint(w, m)])
-        if any(closed for closed, _ in runs):
+        # a wall may run on past the floor, as the base of a rib does: where they meet directly, their edge is the run
+        meet = {w: [x for e, g in floor.meets("concave") if g is w for x in edge_foot(e, m, w)] for w in walls}
+        runs = chain([f for w in walls for f in meet[w] or footprint(w, m)])
+        if all(len(r) == 1 for _, r in runs) or any(closed for closed, _ in runs):
             return
         runs = sorted((run if air_left(run[0], m) else [f.reverse() for f in run[::-1]] for _, run in runs), key=length, reverse=True)
         run, turn = runs[0], extent(runs[0])[2]
@@ -529,6 +545,8 @@ class Milled:
 
     def slot(self, floor, a, b, blends, floor_r):
         n = floor.normal
+        if tuple(np.round(a[0].normal, 5) + 0.0) < tuple(np.round(b[0].normal, 5) + 0.0):
+            a, b = b, a                                  # the same sense for every piece of one slot
         across, along = a[0].normal, np.cross(n, a[0].normal)
         width = -a[0].level() - b[0].level()
         mid = (a[0].level() - b[0].level()) / 2
@@ -554,6 +572,7 @@ class Milled:
         top, m = self.top_of(own, n), axes(-n)
         place = lambda lo, hi: mid * across + (lo + hi) / 2 * along + top * n
         if not self.clear(place(lo, hi), -n):
+            self.closed_off |= {f.id for f in own + [floor]}
             self.notes.append(f"the slot {clean(width)} wide at {', '.join(f.id for f in own + [floor])} opens where no rotating tool can come from, such as "
                               "a keyway in a bore; it needs a broach")
             return
@@ -626,7 +645,8 @@ class Milled:
     def turned_radius(self, lo, hi):
         """Largest radius of the turned envelope between two heights."""
         cut = [s for s in self.profile if min(s.p[1], s.q[1]) < hi - TOL and max(s.p[1], s.q[1]) > lo + TOL]
-        return max((max(s.p[0], s.q[0]) for s in cut), default=0.0)
+        ball = lambda s: s.centre and envelope.bulge(s) and min(s.p[1], s.q[1]) < s.centre[1] < max(s.p[1], s.q[1])
+        return max((s.centre[0] + math.dist(s.centre, s.p) if ball(s) else max(s.p[0], s.q[0]) for s in cut), default=0.0)
 
     def flats(self):
         """Planes along the axis of a round part, cut into the turned envelope: a single flat, or a square or hexagon."""
@@ -665,21 +685,104 @@ class Milled:
             self.add([f], type="angled_face", angle=clean(math.degrees(math.acos(min(1.0, abs(f.normal[2]))))),
                      normal=clean(f.normal), size=clean(size), at=[clean(at)], count=1, dir=clean(-f.normal))
 
-    def freeform(self):
-        """Freeform faces that touch each other are one surface. It is named, not described: the solid itself is the data."""
-        todo = [f for f in self.left if f.kind == "freeform"]
+    # ---- the rest: faces that no rule names, but that a tool can see ----
+
+    def rest(self, left):
+        """Curved faces are given as surfaces to be followed, planes as faces, each with the directions from which a
+        straight tool sees them. What no tool sees stays unrecognised, and the reason is noted."""
+        self.left = [f for f in self.left if f.id in left]
+        hidden = []
+        for f in self.planes(lambda f: True):
+            if f.id not in self.closed_off and not self.plane(f):
+                hidden.append(f)
+        todo = [f for f in self.left if f.kind != "plane"]
+        ways = {f: self.directions(f) for f in todo}
         while todo:
             patch = [todo.pop(0)]
-            for f in patch:
+            if not ways[patch[0]]:
+                hidden.append(patch[0])
+                continue
+            for f in patch:                              # neighbours seen from the same directions are one surface
                 for _, g in f.meets():
-                    if g in todo:
+                    if g in todo and repr(ways[g]) == repr(ways[f]):
                         todo.remove(g)
                         patch.append(g)
-            up = np.vstack([f.normals for f in patch])[:, 2]
-            d = -Z if up.min() > -1e-3 else Z if up.max() < 1e-3 else None
-            spans = [f.span(Z) for f in patch]
-            self.add(patch, type="freeform_surface", z=[clean(max(s[1] for s in spans)), clean(min(s[0] for s in spans))], count=1,
-                     **({} if d is None else {"dir": clean(d)}))
+            self.surface(patch, ways[patch[0]])
+        if hidden:
+            names = ", ".join(i for f in hidden for i in f.ids)
+            self.notes.append(f"{names}: an undercut, no straight tool reaches all of it from any direction")
+
+    def plane(self, f):
+        """A plane seen square on, or else along itself as the wall of something that ends at a floor or lies along Z."""
+        n = f.normal
+        if self.open_above(f):
+            if parallel(n, Z):
+                self.flat_face([f], "front" if n[2] > 0 else "back")
+            else:
+                self.face_seen(f, -n)
+            return True
+        lines = [s * e.line for e, _ in f.meets() if e.line is not None for s in (1, -1)]
+        for d in [d for d in (-Z, Z) if square(n, d)] + lines:
+            foot = [e for e, _ in f.meets("concave", "tangent") if square(e.points[-1] - e.points[0], d) and same(max(e.points @ d), f.span(d)[1])]
+            if square(n, d) and (foot or abs(d[2]) > 0.99 and not self.round) and self.seen(f, d).all():
+                self.face_seen(f, d, wall=True)
+                return True
+        return False
+
+    def face_seen(self, f, d, wall=False):
+        m = axes(-f.normal)
+        box = np.array([f.span(a) for a in m[:2]])
+        self.add([f], type="angled_face", angle=clean(math.degrees(math.acos(min(1.0, abs(f.normal[2]))))), normal=clean(f.normal),
+                 size=clean(np.ptp(box, axis=1)), at=[clean(m.T @ np.array([*box.mean(1), f.level()]))], count=1, dir=clean(d),
+                 **({"info": {"wall": True}} if wall else {}))
+
+    def directions(self, f):
+        """The fewest tool directions that together see a whole face: front, back, then the sides; [] if they cannot."""
+        p, n = f.samples()
+        if not len(p):
+            return []
+        sides = [np.array(d, float) for d in ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0))]
+        flat = n.mean(0) * [1, 1, 0]
+        if np.linalg.norm(flat) > 1e-3:                  # and square to the face itself, when it looks to some side
+            sides.append(-flat / np.linalg.norm(flat))
+        # from the front or back a wall counts as seen; from a side the face must look at the tool, not run along it
+        facing = lambda d: (n @ -d)[n @ -d > 0].sum() > 0.3 * (n @ -d > -0.02).sum()
+        views = [(d, self.seen(f, d)) for d in (-Z, Z, *(d for d in sides if facing(d)))]
+        whole = next((d for d, v in views if v.all()), None)
+        if whole is not None:
+            return [whole]
+        views = [(d, v) for d, v in views if v.any()]    # front and back together come before any pair with a side
+        for count in (2, 3):
+            for some in itertools.combinations(views, count):
+                if np.any([v for _, v in some], axis=0).all():
+                    return [d for d, _ in some]
+        return []
+
+    def deepest(self, patch, d):
+        """How far along d a tool sees a surface: up to where it turns away, which for a round bar is its middle."""
+        far = []
+        for f in patch:
+            p, n = f.samples(15)
+            seen = p[(n @ -d) > -0.02] @ d
+            if not len(seen):
+                continue
+            end = max(float(seen.max()), f.span(d)[1])
+            centred = f.kind in ("sphere", "torus") or f.kind == "cylinder" and square(f.axis, d)
+            if f.outward and centred and ((n @ -d) < -0.02).any():
+                end = float(f.origin @ d)
+            elif ((n @ -d) < -0.02).any():
+                end = float(seen.max())
+            far.append(end)
+        return max(far) if far else 0.0
+
+    def surface(self, patch, ways):
+        ends = [f.height() for f in patch]
+        top, low = max(e[1] for e in ends), min(e[0] for e in ends)
+        more = {}
+        if len(ways) > 1:                                # levels along Z are heights in the part, others distances along d
+            levels = [self.deepest(patch, d) * (d[2] if abs(d[2]) > 0.99 else 1) for d in ways]
+            more["info"] = {"dirs": [clean(d) for d in ways], "levels": clean(levels)}
+        self.add(patch, type="freeform_surface", z=[clean(top), clean(low)], count=1, dir=clean(ways[0]), **more)
 
     # ---- equal features ----
 

@@ -21,7 +21,7 @@ from OCP.BRepBndLib import BRepBndLib  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Curve  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert, BRepBuilderAPI_Transform  # noqa: E402
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet  # noqa: E402
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone  # noqa: E402
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere  # noqa: E402
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf  # noqa: E402
 from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideAngle, ShapeUpgrade_ShapeDivideClosed  # noqa: E402
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE  # noqa: E402
@@ -336,7 +336,7 @@ def test_what_no_rule_explains_is_said_so():
     """A dovetail slot: its tilted walls have no rule, so neither they nor its floor may get a name."""
     tail = cad.prism([(-8, 1), (-8, 0), (-14, -10), (14, -10), (8, 0), (8, 1)], (0, 60, 0), (1, 0, 0), (0, -1, 0), 120)
     r, f = look(block(tail))
-    assert not f and len(r["unrecognised"]) == 3 and "fit no rule" in r["warnings"][0]
+    assert not f and len(r["unrecognised"]) == 3 and "not recognised" in r["warnings"][0]
 
 
 # ---- edges, bosses, holes and shafts as they come in real parts ----
@@ -440,6 +440,19 @@ def test_slots_windows_and_channels():
     assert {(x["depth"], x.get("through")) for x in f} == {(5, None), (15, True)}
 
 
+def test_rib_with_a_sloping_top_between_two_pockets():
+    """The rib meets the floor with its slope, and the floor runs on past the ends of its walls."""
+    angle = cad.fuse(cad.box(-50, 50, -35, 35, -52, -40), cad.box(-50, -36, -35, 35, -41, 0))
+    rib = cad.prism([(-37, 0), (-36, 0), (40, -40), (40, -41), (-37, -41)], (0, 5, 0), (1, 0, 0), (0, -1, 0), 10)
+    for r in (0, 6):
+        body = cad.clean(cad.fuse(angle, rib))
+        if r:
+            body = edges(body, r, lambda x, y, z: abs(x + 36) < 1e-6 and abs(abs(y) - 5) < 1e-6)
+        _, f = only(body)
+        assert [x["type"] for x in f] == ["pocket", "angled_face"] and len(f[0]["info"]["runs"]) == 2
+        assert (f[0]["corner_r"], f[0]["depth"], f[0]["at"][0][2]) == (r, 40, 0) and close(f[1]["angle"], math.degrees(math.atan2(40, 76)))
+
+
 def test_pads_and_bosses():
     base = cad.box(-50, 50, -30, 30, -20, -10)
     _, (pad,) = only(cad.fuse(base, cad.box(-20, 20, -10, 10, -11, 0, r=4)))
@@ -479,6 +492,15 @@ def test_centre_holes_tapers_and_bores_from_both_sides():
     assert [s["to"] for s in r["turned_profile"]["inner"]] == [[10, -20], [8, -20], [8, -38], [18, -38], [18, -50]]
 
 
+def test_long_flat_roundings_of_a_handle_are_turned():
+    """An arc whose centre lies beyond the axis has no name as a torus in any file, and always comes as a free surface."""
+    r, f = only(cad.turned([(0, 0), (12, 0, "r", 9), (12, -25, "r", 20), (8, -45, "r", 20), (14, -70, "r", 20), (14, -95), (0, -95)]), True)
+    assert {x["type"] for x in f} == {"od_step", "od_taper", "od_groove", "od_fillet"} and not any("info" in x and "bridged" in x["info"] for x in f)
+    arcs = [s for s in r["turned_profile"]["outer"] if s["kind"] == "arc"]
+    assert [round(math.dist(s["from"], s["centre"]), 4) for s in arcs] == [9, 20, 20, 20] and [s["centre"][0] < 0 for s in arcs] == [False, True, False, True]
+    assert [s["ccw"] for s in arcs] == [True, True, False, True]
+
+
 def test_ring_grooves_in_faces_are_milled_and_the_profile_passes_over():
     r, f = only(cad.turned([(0, 0), (10, 0), (10, -20), (20, -20), (20, -25), (25, -25), (25, -20), (40, -20), (40, -50), (0, -50)]), True)
     assert (f[2]["type"], f[2]["depth"], len(f[2]["contour"]["islands"])) == ("pocket", 5, 1)
@@ -496,6 +518,106 @@ def test_keyway_in_a_bore_is_left_to_a_broach():
     hub = cad.cut(cad.turned([(10, 0), (30, 0), (30, -20), (10, -20)]), cad.box(0, 13, -3, 3, -21, 1))
     r, f = look(hub, True)
     assert [x["type"] for x in f] == ["od_step", "bore"] and len(r["unrecognised"]) == 3 and "broach" in r["warnings"][1]
+
+
+# ---- round surfaces milled away, and faces that no rule names ----
+
+def prism_end(shape, sides, across, top, low):
+    """Mill a square, hexagon ... of this size across the flats between two heights."""
+    for k in range(sides):
+        a = 2 * math.pi * k / sides
+        n = (math.cos(a), math.sin(a), 0.0)
+        half = (top - low) / 2
+        shape = cad.cut(shape, cad.prism([(-half, -60), (half, -60), (half, 60), (-half, 60)], (n[0] * across / 2, n[1] * across / 2, (top + low) / 2),
+                                         (0, 0, 1), n, 60))
+    return shape
+
+
+def envelope_of(r):
+    return [tuple(r["turned_profile"]["outer"][0]["from"])] + [tuple(s["to"]) for s in r["turned_profile"]["outer"]]
+
+
+STEPPED = [(0, 0), (10, 0), (10, -20), (20, -20, "c", 2), (20, -50), (12, -50, "r", 2), (12, -80), (0, -80)]
+
+
+@pytest.mark.parametrize("sides", [4, 6])
+def test_square_and_hexagon_anywhere_on_a_shaft(sides):
+    shaft = cad.turned([(0, 0), (15, 0, "c", 1), (15, -80, "c", 1), (0, -80)])
+    corner = round(8 / math.cos(math.pi / sides), 6)
+    for top, low in ((1, -20), (-60, -81)):              # at an end the bar is turned down to the corners first
+        r, f = only(prism_end(shaft, sides, 16, top, low), True)
+        bridge = next(x for x in f if x.get("info", {}).get("bridged"))
+        assert close(bridge["dia"], 2 * corner) and bridge["interrupted"] and any(close(p[0], corner) for p in envelope_of(r))
+        assert (f[-1]["type"], f[-1]["count"], f[-1]["across_flats"]) == ("flat", sides, 16)
+    r, f = only(prism_end(shaft, sides, 16, -30, -50), True)     # in the middle the round stays until it is milled
+    assert {p[0] for p in envelope_of(r)} == {0, 14, 15} and close(f[-1]["depth"], 7)
+    r, f = only(prism_end(cad.turned(STEPPED), sides, 13, -10, -60), True)       # across a step and a fillet
+    assert max(p[0] for p in envelope_of(r)) == 12 and f[-1]["count"] == sides
+
+
+def test_square_whose_corners_lie_in_the_chamfer():
+    """Only four slivers of the chamfer are left of the round end."""
+    shaft = cad.turned([(0, 0), (12, 0, "c", 1), (12, -24), (15, -24, "c", 1), (15, -34), (0, -34)])
+    r, f = only(prism_end(shaft, 4, 16, 1, -18), True)
+    k = round(8 * math.sqrt(2), 6)
+    assert envelope_of(r)[:5] == [(0, 0), (11, 0), (k, round(11 - k, 6)), (k, -18), (12, -18)]
+
+
+def test_crossing_flats_and_a_window_through_a_bore():
+    shaft = cad.turned(BAR)
+    r, f = only(cad.cut(shaft, cad.box(-40, 40, 2, 40, -30, -10), cad.box(-40, 40, -40, -2, -45, -25)), True)
+    assert [x["type"] for x in f] == ["od_step", "flat", "flat"] and {p[0] for p in envelope_of(r)} == {0, 19, 20}
+    tube = cad.turned([(8, 0), (20, 0), (20, -60), (8, -60)])
+    r, f = only(cad.cut(tube, cad.box(-9, 9, -40, 40, -40, -20)), True)
+    assert f[1]["type"] == "bore" and f[1]["through"] and {s["to"][0] for s in r["turned_profile"]["inner"]} == {8}
+
+
+def test_envelope_without_any_chain_of_coaxial_faces(monkeypatch):
+    """The fallback finds by cutting the solid what the coaxial faces say where they do chain up."""
+    from cncid.features import turned
+    rounds = [i for i in MANIFEST if is_round(i)]
+    want = [found_in(i)["turned_profile"] for i in rounds]
+    monkeypatch.setattr(turned, "_exact", lambda *a: None)
+    for ident, profile in zip(rounds, want):
+        r = recognise(make_part(ident, truth_shape(ident), True))
+        for side in ("outer", "inner"):
+            a, b = ([s["to"] for s in x[side]] for x in (profile, r["turned_profile"]))
+            assert len(a) == len(b) and (not a or np.allclose(a, b, atol=1e-4)), (ident, side)
+
+
+def test_fork_with_rounded_ends_has_a_plain_round_envelope():
+    """Nothing is left of the front face, and right at the front the arms reach a hair less far out than the bar."""
+    fork = cad.turned([(0, 0), (22, 0), (22, -62), (15, -76), (15, -95), (0, -95)])
+    round_off = cad.cut(cad.box(-30, 30, -30, 30, -22, 5), cad.drill(44, (0, -31, -22), (0, 1, 0), 62))
+    r, f = only(cad.cut(fork, round_off, cad.box(-30, 30, -8, 8, -42, 1), cad.box(-30, 30, 18, 30, -40, 1), cad.box(-30, 30, -30, -18, -40, 1)), True)
+    assert {p[0] for p in envelope_of(r)} == {0, 15, 22} and f[0]["z"] == [0, -62]
+    assert [x["type"] for x in f if x["type"] not in ("od_step", "od_taper")] == ["slot", "flat", "freeform_surface", "freeform_surface"]
+
+
+def test_round_bars_lying_in_the_plane_are_seen_from_both_sides():
+    both = {"dirs": [[0, 0, -1], [0, 0, 1]]}
+    rod = lambda d, x, size: cad.drill(d, (x + 0.5, 0, -9), (1, 0, 0), size - 0.5)
+    leaf = cad.fuse(cad.box(-40, 40, 0, 50, -18, -9), rod(18, -40, 80))
+    r, f = only(cad.cut(leaf, cad.box(-14, 14, -20, 12, -30, 10)))
+    knuckles = [x for x in f if x["type"] == "freeform_surface"]
+    assert len(knuckles) == 2 and all(x["info"] == {**both, "levels": [-9, -9]} and x["z"] == [0, -18] and x["dir"] == [0, 0, -1] for x in knuckles)
+    assert any(x["type"] == "flat_face" and x["at"][0][2] == -9 for x in r["features"])
+    _, f = only(cad.cut(cad.fuse(cad.box(-40, 40, -30, 30, -20, -10), rod(16, -40, 80)), cad.box(-60, 60, -60, 60, -40, -20)))
+    assert (f[0]["type"], f[0]["z"], f[0]["dir"], "info" in f[0]) == ("freeform_surface", [-1, -10], [0, 0, -1], False)    # half-round rib
+
+
+def test_domes_dishes_side_grooves_and_lying_levers():
+    ball = lambda z, r: cad.cut(BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, z), r).Shape())
+    _, (f,) = only(cad.cut(cad.fuse(cad.box(-40, 40, -30, 30, -30, -20), ball(-20, 20)), cad.box(-60, 60, -60, 60, -60, -30)))
+    assert (f["type"], f["z"], f["dir"]) == ("freeform_surface", [0, -20], [0, 0, -1])
+    _, (f,) = only(block(ball(10, 20)))
+    assert (f["type"], f["z"]) == ("freeform_surface", [0, -10])
+    _, (f,) = only(block(cad.drill(8, (-51, -30, -10), (1, 0, 0), 102)))
+    assert (f["type"], f["dir"]) == ("freeform_surface", [0, 1, 0])       # half round, open to the side
+    r, f = only(cad.fuse(cad.box(-30, 30, -10, 10, -12, 0), *[cad.drill(20, (x, 0, -0.5), DOWN, 11.5) for x in (-30, 30)]))
+    assert not f and next(x for x in r["features"] if x["type"] == "outer_profile")["corner_r"] == 10
+    _, (pin,) = only(cad.fuse(cad.box(-40, 40, -30, 30, -30, 0), cad.drill(12, (39.5, 0, -15), (1, 0, 0), 16)))
+    assert (pin["type"], pin["dia"], pin["dir"]) == ("boss", 12, [-1, 0, 0])
 
 
 # ---- the same solid as other CAD systems write it ----

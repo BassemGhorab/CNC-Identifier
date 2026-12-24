@@ -60,6 +60,10 @@ heights along the tool axis in the **PLANE** frame.
 - A ring groove in a face is a `pocket` with an island; `turned_profile` passes over it.
 - A keyway open at the end has `closed: false`. A channel with several wall runs lists them in `info.runs`.
 - A through hole countersunk at both ends has the far one in `info.back`: `csink_dia`, `csink_angle`, `at`, `dir`.
+- `info.bridged`: an `od_step` where milling has removed all of the round; the profile runs at the largest radius left there.
+- A curved face that no rule takes is a `freeform_surface` with `dir`; `info.dirs` when it takes several directions to see
+  all of it, `info.levels` the heights in each. A flat one is a `flat_face` or `angled_face`; `info.wall` means it is cut with
+  the side of the tool. Only what no straight tool can see stays in `unrecognised`.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 

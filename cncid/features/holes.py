@@ -179,7 +179,10 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
     for i, b in enumerate(chain[:small + 1]):
         end, depth = rim(b, True)
         if end.kind == "open" and (end.path or end.lip): # broken edges on the far side: the drill still goes right through
-            depth = max((p - o) @ d for f in end.path + [end.lip] * bool(end.lip) for p in f.points)
+            depth = max((p - o) @ d for f in end.path + ([end.lip] if end.lip else []) for p in f.points)
+        if end.kind == "open" and not end.path:          # out through a round side: the crown, not the nearest sample of the edge
+            out_at = entry(o, -d, [g for g in end.beyond if g.kind == "cylinder" and g.outward])
+            depth = -out_at if out_at is not None and 0 < -out_at - depth < b.r else depth
         hole = {"faces": [*b.faces, *below], "dia": 2 * b.r, "at": at, "dir": d, "through": i == small and not ends_in_hole and end.kind != "closed"}
         if below:
             hole.update(cone(below))

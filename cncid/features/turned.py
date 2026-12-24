@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import envelope
 from .graph import TOL, clean, loops, parallel, same
 
 Z = np.array([0, 0, 1.0])
@@ -71,15 +72,26 @@ def _segment(face, hole_faces):
     if face.kind == "freeform" or np.linalg.norm(face.origin[:2]) > TOL or face.kind != "sphere" and not parallel(face.axis, Z):
         return None
     zc = float(face.origin[2])
+    if not face.edges:                                   # a whole ball or ring
+        r = clean(face.radius if face.kind == "torus" else 0.0)
+        size = face.minor or face.radius
+        return Seg([face], face.kind, (r, clean(zc + size)), (r, clean(zc - size)), (r, clean(zc)), tags={"bulge": True})
     if len(rings) < 2:
         lo, hi = face.span(Z)
         if face.kind == "cylinder":
             rings = [(clean(face.radius), clean(lo)), (clean(face.radius), clean(hi))]
         elif face.kind == "sphere" and rings:
-            end = zc + math.copysign(face.radius, face.middle[2] * (1 if face.outward else -1))
-            rings.append((0.0, clean(end)))
-        elif face.kind == "cone" and rings:
-            rings.append((0.0, clean(zc - face.radius / math.tan(face.half_angle) * face.axis[2])))
+            above = face.samples(5)[0][:, 2].mean() > rings[0][1]    # which of the two caps that the ring cuts off
+            rings.append((0.0, clean(zc + (face.radius if above else -face.radius))))
+        elif face.kind == "cone":
+            at = lambda z: clean(face.radius + (z - zc) * face.axis[2] * math.tan(face.half_angle))
+            if rings and all(e.circle for e in face.edges):
+                rings.append((0.0, clean(zc - face.radius / math.tan(face.half_angle) * face.axis[2])))
+            else:                                        # only slivers are left of a ring, between flats
+                rings = [(at(lo), clean(lo)), (at(hi), clean(hi))]
+        elif face.kind == "torus":
+            side = 1 if np.hypot(*face.points[:, :2].T).mean() > face.radius else -1
+            rings = [(clean(face.radius + side * math.sqrt(max(0.0, face.minor ** 2 - (z - zc) ** 2))), clean(z)) for z in (lo, hi)]
     if len(rings) < 2:
         return None
     rings.sort(key=lambda k: (k[1], k[0]))
@@ -146,9 +158,61 @@ def _walk(segs, start, end=None, first=None, bridge=False):
     return path, here
 
 
-def _profile(faces, hole_faces):
-    """(outer, inner) chains front to back, or None when the turned faces do not form a closed half-section."""
+def _level(chain):
+    """A bridge deeper than the shoulders on both sides of it is not turned: the round stays until it is milled."""
+    k = 1
+    while k < len(chain) - 1:
+        a, s, b = chain[k - 1:k + 2]
+        if not s.faces and s.kind == "cylinder" and a.kind == b.kind == "plane" and a.p[0] > s.p[0] + TOL and b.q[0] > s.q[0] + TOL:
+            rim = min(a.p[0], b.q[0])
+            s.p, s.q = (rim, s.p[1]), (rim, s.q[1])
+            a.q, b.p = s.p, s.q
+            for t in (a, b):
+                if same(t.p[0], t.q[0]):
+                    chain.remove(t)
+        k += 1
+    return chain
+
+
+def _section(faces, segs, shape, is_air):
+    """(outer, inner) from the envelope, for parts where milling has broken the chain of coaxial faces."""
+    outward = lambda s: s.faces[0].outward if s.kind in ("cylinder", "cone") else \
+        envelope.bulge(s) == s.faces[0].outward
+    curved = [s for s in segs if s.kind != "plane"]
+    curved += [Seg(s.faces, s.kind, s.p, s.q, s.centre, tags={"bulge": False}) for s in curved if s.kind == "torus" and s.tags]
+    pieces = envelope.outside(faces, [s for s in curved if outward(s)], shape)
+    runs = envelope.bore(faces, [s for s in curved if not outward(s)], is_air)
+    top, low, taken = pieces[0].top, pieces[-1].low, set()
+
+    def flats(z, r0, r1, up=None):
+        end = same(z, top) or same(z, low)
+        up = up or (1 if r1 > r0 else -1)
+        found = [f for f in faces if f.kind == "plane" and f.id not in taken and f.normal[2] * up > 1 - 1e-9 and same(f.origin[2], z, 1e-3)
+                 and (end or any(min(r0, r1) - TOL < r < max(r0, r1) + TOL for r, _ in _rings(f)))]
+        taken.update(f.id for f in found)
+        return found
+
+    new = lambda f, kind, p, q, centre: Seg(f, kind, p, q, centre)
+    mouth = runs[0][0].r0 if runs and same(runs[0][0].top, top) else 0.0
+    tail = runs[-1][-1].r1 if runs and same(runs[-1][-1].low, low) else 0.0
+    outer = envelope.chain(pieces, (mouth, top), (tail, low), lambda z, a, b: flats(z, a, b, 1 if same(z, top) else -1 if same(z, low) else None), new)
+    inner = []
+    for run in runs:                                     # a bore narrows towards a shoulder that faces the front
+        a, b = run[0], run[-1]
+        inner += envelope.chain(run, None if same(a.top, top) else (0.0, a.top), None if same(b.low, low) else (0.0, b.low),
+                                lambda z, r0, r1: flats(z, r0, r1, 1 if r1 < r0 else -1), new)
+    return outer, inner
+
+
+def _profile(faces, hole_faces, shape, is_air):
+    """(outer, inner) chains front to back. The coaxial faces themselves if they chain up, else the envelope."""
     segs = [s for f in faces for s in [_segment(f, hole_faces)] if s]
+    copy = [Seg(list(s.faces), s.kind, s.p, s.q, s.centre, tags=s.tags) for s in segs]
+    return _exact(faces, segs) or _section(faces, _unite(copy) if copy else [], shape, is_air)
+
+
+def _exact(faces, segs):
+    """(outer, inner), or None when the turned faces do not form a closed half-section."""
     if not segs:
         return None
     segs = _unite(segs)
@@ -161,11 +225,14 @@ def _profile(faces, hole_faces):
     if not _near(stop, end):
         return None
     outer = _bridge(outer)
+    outer = outer and _level(outer)
     if outer is None or not _covers(outer, faces):
         return None
     inner, stop = _walk(segs, start, end)
     if not (inner and _near(stop, end)):
-        back, _ = _walk(segs, end)                       # blind from the back: walked mouth to floor, so turn it round
+        back, floor = _walk(segs, end)                   # blind from the back: walked mouth to floor, so turn it round
+        if inner and stop[0] > TOL or back and floor[0] > TOL:
+            return None                                  # the wall of a bore is cut away all round somewhere
         for s in back:
             s.p, s.q = s.q, s.p
         inner += back[::-1]
@@ -174,7 +241,12 @@ def _profile(faces, hole_faces):
         for s, side in ((outer[0], "p"), (outer[-1], "q")):
             if s.kind == "plane":
                 setattr(s, side, (0.0, s.p[1]))
-        return outer, []
+        inner = []
+    # an end without a face of its own, such as a ridge between two slopes, is still faced from the axis outwards
+    if outer[0].p[0] > TOL and not (inner and _near(inner[0].p, start)):
+        outer.insert(0, Seg([], "plane", (0.0, start[1]), outer[0].p))
+    if outer[-1].q[0] > TOL and not (inner and _near(inner[-1].q, end)):
+        outer.append(Seg([], "plane", outer[-1].q, (0.0, end[1])))
     return outer, inner
 
 
@@ -196,13 +268,12 @@ def _covers(outer, faces):
             side.p, side.q = (high, side.q) if first else (side.p, high)
         else:
             outer.insert(1 if first else -1, Seg([], "cylinder", *((high, rim) if first else (rim, high))))
-    p = np.vstack([f.points for f in faces if f.edges])
+    p = np.vstack([f.points for f in faces])
     room = np.zeros(len(p))
     for s in outer:
         (r0, z0), (r1, z1) = sorted([s.p, s.q], key=lambda x: x[1])
         within = (p[:, 2] > z0 - TOL) & (p[:, 2] < z1 + TOL)
-        k = np.clip((p[:, 2] - z0) / (z1 - z0), 0, 1) if z1 - z0 > TOL else np.zeros(len(p))
-        r = np.full(len(p), max(r0, r1)) if s.centre or z1 - z0 <= TOL else r0 + (r1 - r0) * k
+        r = np.array([envelope.radius(s, min(z1, max(z0, z))) for z in p[:, 2]]) if z1 - z0 > TOL else np.full(len(p), max(r0, r1))
         room = np.where(within, np.maximum(room, r), room)
     return bool((np.hypot(p[:, 0], p[:, 1]) <= room + 1e-3).all())
 
@@ -310,7 +381,7 @@ def _classify(chain, od):
 
     if od:
         for s, side, up in ((chain[0], "front", 1), (chain[-1], "back", -1)):
-            if s.kind == "plane" and s.faces[0].normal[2] * up > 0:
+            if s.kind == "plane" and s.faces and s.faces[0].normal[2] * up > 0:
                 add([s], type="face", side=side, z=[s.p[1], s.q[1]])
 
     for a, b, rim in _dips(chain, h):
@@ -330,7 +401,7 @@ def _classify(chain, od):
         corners = [c.faces[0].minor for c in own if c.kind == "torus" and not c.faces[0].outward]
         if corners:
             f["floor_r"] = clean(min(corners))
-        walls = {round(90 - abs(math.degrees(c.faces[0].half_angle)), 6) for c in own if c.kind == "cone"}
+        walls = {round(90 - abs(math.degrees(c.faces[0].half_angle)), 6) for c in own if c.kind == "cone" and c.faces}
         if walls:
             f["info"] = {"wall_angles": sorted(walls)}
         f["rim"] = parent or sign * rim
@@ -390,14 +461,13 @@ def _classify(chain, od):
                 if h(getattr(t, low)) < h(t.p if low == "q" else t.q):
                     run.append(t)
         if not any(c.faces for c in run):                # milled away all round: it is named by a shoulder beside it
-            run += [t for t in (chain[b + 1:b + 2] + chain[max(a - 1, 0):a]) if t.kind == "plane" and (not t.feature or groove(t))][:1]
-        if not any(c.faces for c in run):
-            s.feature = chain[i - 1].feature
-            i = last + 1
-            continue
+            beside = chain[b + 1:b + 2] + chain[max(a - 1, 0):a] + [chain[j] for j in range(1, n - 1) if chain[j - 1] in run or chain[j + 1] in run]
+            run += [t for t in beside if t.kind == "plane" and (not t.feature or groove(t))][:1]
         f = add(run, type="od_step" if od else "bore", dia=clean(2 * s.p[0]), z=[chain[a].p[1], chain[b].q[1]])
         if od and not _full_round([x for c in run if c.kind == "cylinder" for x in c.faces]):
             f["interrupted"] = True                      # flats or a hexagon cut through it over its whole length
+        if not all(c.faces for c in run):
+            f.update(interrupted=True, info={"bridged": True})
         i = last + 1
     if not od:
         through = all(_near(x.q, y.p) for x, y in zip(chain, chain[1:])) and min(chain[0].p[0], chain[-1].q[0]) > TOL
@@ -410,8 +480,9 @@ def _classify(chain, od):
                   if c and groove(c) and h(low) == min(h(s.p), h(s.q))]
         if not s.feature and s.kind == "plane" and beside:
             s.feature = beside[0].feature                # the far wall of a recess, though it climbs past the rim
-        if not s.feature and s.kind == "plane":          # a shoulder between tapers: its own small face
+        if not s.feature and s.kind == "plane" and s.faces:          # a shoulder between tapers: its own small face
             add([s], type="face", z=[s.p[1], s.q[1]], side="front" if s.faces[0].normal[2] > 0 else "back")
+    _settle(chain, made)
     for f in made:
         f["faces"] = [x.id for s in chain if s.feature is f for x in s.faces]
         if "rim" in f:
@@ -422,6 +493,25 @@ def _classify(chain, od):
             if f["parent"] is None:
                 del f["parent"]
     return made
+
+
+def _settle(chain, made):
+    """Every segment gets a feature, every feature a face, and no face two features. A bridge without a face of its own
+    goes with the nearest step."""
+    owner = {}
+    for s in chain:
+        for x in list(s.faces):
+            if s.feature and owner.setdefault(x.id, s.feature) is not s.feature:
+                s.faces.remove(x)                        # one face, met again beyond something that stands higher
+    for f in list(made):
+        if not any(s.faces for s in chain if s.feature is f):
+            made.remove(f)
+            for s in chain:
+                s.feature = None if s.feature is f else s.feature
+    named = [(i, s) for i, s in enumerate(chain) if s.feature]
+    for i, s in enumerate(chain):
+        if not s.feature and named:
+            s.feature = min(named, key=lambda k: (not k[1].feature["type"].endswith(("step", "taper", "bore")), abs(k[0] - i)))[1].feature
 
 
 def _records(chain, od):
@@ -439,11 +529,19 @@ def _records(chain, od):
     return out
 
 
-def find(faces, hole_faces):
-    """(features, turned_profile, warnings, segments of the outer half-section)"""
-    chains = _profile([f for f in faces if f.id not in hole_faces], hole_faces)
-    if chains is None:
-        return [], None, ["the coaxial faces do not form a closed half-section, so no turned features are given"], []
-    outer, inner = chains
-    made = _classify(outer, True) + (_classify(inner, False) if inner else [])
-    return made, {"outer": _records(outer, True), "inner": _records(inner, False)}, [], outer
+def find(faces, hole_faces, shape, is_air):
+    """(features, turned_profile, segments of the outer half-section)"""
+    outer, inner = _profile([f for f in faces if f.id not in hole_faces], hole_faces, shape, is_air)
+    made = _classify(outer, True)
+    mine = {i: f for f in made for i in f["faces"]}
+    for f in _classify(inner, False) if inner else []:   # a whole ring is outside and inside in one face
+        both = [mine[i] for i in f["faces"] if i in mine]
+        f["faces"] = [i for i in f["faces"] if i not in mine]
+        if f["faces"]:
+            made.append(f)
+        else:
+            for s in inner:
+                s.feature = both[0] if s.feature is f else s.feature
+    if not made:
+        return [], None, outer
+    return made, {"outer": _records(outer, True), "inner": _records(inner, False)}, outer

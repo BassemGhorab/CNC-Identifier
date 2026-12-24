@@ -55,12 +55,15 @@ def recognise(part):
     used = {i: "hole" for f in found for i in f["faces"]}
     profile, warnings, outer = None, [], []
     if round_part:
-        made, profile, warnings, outer = turned.find(faces, used)
+        made, profile, outer = turned.find(faces, used, part.shape, is_air)
         found += made
         used.update((i, f["type"]) for f in made for i in f["faces"])
-    made, left, notes = Milled(faces, used, round_part, part.data["envelope"], outer, is_air, is_clear).run()
-    cut = holes.find(faces, round_part, is_air, is_clear, partial=set(left)) if left else []
-    left = [i for i in left if not any(i in f["faces"] for f in cut)]
+    milled = Milled(faces, used, round_part, part.data["envelope"], outer, is_air, is_clear)
+    milled.run()
+    left = {f.id for f in milled.left}
+    cut = holes.find(faces, round_part, is_air, is_clear, partial=left) if left else []
+    milled.rest(left - {i for f in cut for i in f["faces"]})
+    made, left, notes = milled.result()
     made += cut
     found = sorted(found + made, key=_rank)
 
@@ -78,7 +81,7 @@ def recognise(part):
     if profile:
         result["turned_profile"] = {k: [{**s, "feature": ids[id(s["feature"])]} for s in v] for k, v in profile.items()}
     if left:
-        warnings.append(f"{len(left)} of {len(number)} faces fit no rule: {', '.join(result['unrecognised'])}")
+        warnings.append(f"{len(left)} of {len(number)} faces are not recognised: {', '.join(result['unrecognised'])}")
     warnings += notes
     if warnings:
         result["warnings"] = warnings

@@ -8,15 +8,18 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 import numpy as np
+from OCP.Bnd import Bnd_Box
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepClass import BRepClass_FaceClassifier
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepTools import BRepTools
 from OCP.GeomAbs import GeomAbs_Plane
-from OCP.gp import gp_Circ, gp_Cone, gp_Cylinder, gp_Lin, gp_Pln, gp_Pnt, gp_Sphere, gp_Vec
+from OCP.gp import gp_Circ, gp_Cone, gp_Cylinder, gp_Lin, gp_Pln, gp_Pnt, gp_Pnt2d, gp_Sphere, gp_Vec
 from OCP.GProp import GProp_GProps
 from OCP.ShapeAnalysis import ShapeAnalysis_CanonicalRecognition
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 
@@ -98,10 +101,37 @@ class Face:
     area: float = 0.0
     edges: list = field(default_factory=list)
     ids: tuple = ()
+    shapes: list = field(default_factory=list)       # the B-rep faces themselves
+
+    def samples(self, n=7):
+        """(points, normals out of the material) spread over the inside of the face."""
+        p, v = [], []
+        for shape in self.shapes:
+            s, rev, count = BRepAdaptor_Surface(shape), shape.Orientation() == TopAbs_REVERSED, 0
+            u0, u1, v0, v1 = BRepTools.UVBounds_s(shape)
+            for k in (n, 4 * n):                         # a narrow or ragged face may slip through the first grid
+                for i in range(k * k):
+                    uv = u0 + (u1 - u0) * (i % k + 0.5) / k, v0 + (v1 - v0) * (i // k + 0.5) / k
+                    if BRepClass_FaceClassifier(shape, gp_Pnt2d(*uv), 1e-7).State() == TopAbs_IN:
+                        normal = _normal(s, rev, *uv)
+                        if normal is not None:
+                            p.append(_vec(s.Value(*uv)))
+                            v.append(normal)
+                            count += 1
+                if count:
+                    break
+        return np.array(p).reshape(-1, 3), np.array(v).reshape(-1, 3)
+
+    def height(self):
+        """(lowest, highest) z of the face itself, also where it bulges beyond its edges."""
+        box = Bnd_Box()
+        for s in self.shapes:
+            BRepBndLib.AddOptimal_s(s, box, False, False)
+        return box.CornerMin().Z(), box.CornerMax().Z()
 
     @property
     def points(self):
-        return np.vstack([e.points for e in self.edges]) if self.edges else np.zeros((0, 3))
+        return np.vstack([e.points for e in self.edges]) if self.edges else self.samples()[0]   # a whole ball or ring has none
 
     def meets(self, *bends):
         """[(edge, face on the other side)], over the edges of the given bends or over all."""
@@ -109,7 +139,7 @@ class Face:
 
     def span(self, d):
         """Extent of the boundary along a direction."""
-        ends = [e.span(np.asarray(d, float)) for e in self.edges]
+        ends = [e.span(np.asarray(d, float)) for e in self.edges] or [(k.min(), k.max()) for k in [self.points @ d]]
         return min(e[0] for e in ends), max(e[1] for e in ends)
 
     def level(self):
@@ -121,7 +151,7 @@ class Face:
         return self.sweep > 2 * math.pi - 1e-3
 
 
-def _explore(shape, kind):
+def explore(shape, kind):
     e = TopExp_Explorer(shape, kind)
     while e.More():
         yield e.Current()
@@ -141,8 +171,11 @@ def _normal(surface, reversed_, u, v):
 
 
 def _torus(points, shape):
-    """(axis, origin, major, minor) when the points lie on a torus about the axis of one of the face's arcs, else None."""
-    for e in _explore(shape, TopAbs_EDGE):
+    """(axis, origin, major, minor) when the points lie on a torus about the axis of one of the face's arcs, else None.
+
+    A long, flat rounding of a slim shaft has its centre beyond the axis: `major` is then negative. No file format has a
+    name for that torus, so it always comes as a spline or a revolution."""
+    for e in explore(shape, TopAbs_EDGE):
         c = gp_Circ()
         if BRep_Tool.Degenerated_s(TopoDS.Edge(e)) or not ShapeAnalysis_CanonicalRecognition(e).IsCircle(FIT, c):
             continue
@@ -153,7 +186,7 @@ def _torus(points, shape):
             continue
         x, y, k = np.linalg.lstsq(np.c_[2 * rz, np.ones(len(rz))], (rz ** 2).sum(1), rcond=None)[0]
         r = math.sqrt(max(k + x * x + y * y, 0))
-        if np.abs(np.hypot(rz[:, 0] - x, rz[:, 1] - y) - r).max() < TOL and x > TOL:
+        if np.abs(np.hypot(rz[:, 0] - x, rz[:, 1] - y) - r).max() < TOL and abs(x) > TOL and r < 1e4:
             return d, o + y * d, float(x), r
     return None
 
@@ -197,7 +230,7 @@ def _face(ident, shape):
     found = [(_vec(s.Value(u, v)), n) for u, v in grid for n in [_normal(s, rev, u, v)] if n is not None]
     points, normals = np.array([p for p, _ in found]), np.array([n for _, n in found])
     kind, axis, at, radius, minor, half_angle = _surface(shape, s, points)
-    f = Face(ident, kind, axis=axis, origin=at, radius=radius, minor=minor, half_angle=half_angle, ids=(ident,))
+    f = Face(ident, kind, axis=axis, origin=at, radius=radius, minor=minor, half_angle=half_angle, ids=(ident,), shapes=[shape])
     if kind == "freeform":
         f.normals = normals
     elif kind == "plane":
@@ -318,7 +351,7 @@ def _unite(faces):
                     group.append(x)
         if len(group) > 1:
             f.ids = tuple(g.id for g in group)
-            f.area = sum(g.area for g in group)
+            f.area, f.shapes = sum(g.area for g in group), [s for g in group for s in g.shapes]
             f.edges = list(dict.fromkeys(e for g in group for e in g.edges))
             if f.turns:
                 f.turns = [t for g in group for t in g.turns]
@@ -336,12 +369,12 @@ def _unite(faces):
 
 def build(part):
     """The faces of a Part, in the order of part.json, linked by their edges."""
-    shapes = part.faces or {f"f{i}": s for i, s in enumerate(_explore(part.shape, TopAbs_FACE), 1)}
+    shapes = part.faces or {f"f{i}": s for i, s in enumerate(explore(part.shape, TopAbs_FACE), 1)}
     faces, groups, by_hash = [], [], defaultdict(list)
     for ident, shape in shapes.items():
         shape = TopoDS.Face(shape)
         faces.append(_face(ident, shape))
-        for e in _explore(shape, TopAbs_EDGE):
+        for e in explore(shape, TopAbs_EDGE):
             e = TopoDS.Edge(e)
             if BRep_Tool.Degenerated_s(e):
                 continue
