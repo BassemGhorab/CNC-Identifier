@@ -1,0 +1,31 @@
+# Raw material and allowances. Sizes are common metric sizes in mm; edit them to match what the supplier has.
+round_bar: [8, 10, 12, 14, 15, 16, 18, 20, 22, 25, 28, 30, 32, 35, 38, 40, 42, 45, 48, 50, 55, 60, 65, 70, 75, 80, 85, 90,
+            95, 100, 105, 110, 115, 120, 125, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250, 260, 280, 300]
+plate: [5, 6, 8, 10, 12, 15, 16, 18, 20, 22, 25, 28, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 100, 110, 120, 130,
+        140, 150, 160, 180, 200]
+sawn_step: 5            # length and width of a sawn blank are multiples of this
+
+turning:
+  dia_allowance: 2      # on the diameter, for the skin and run-out of the bar ...
+  dia_allowance_part: 0.01  # ... plus this share of the diameter
+  face_allowance: 2     # at each end
+  overlap: 2            # setup 1 cuts this far past the largest diameter
+  jaw_clearance: 5      # between the deepest cut and the jaws
+  jaw_margin: 1         # the jaws stay this far from shoulders, chamfers and grooves
+  min_grip: [15, 0.3]   # raw bar: at least this long, and this share of the free length
+  min_grip_finished: [8, 0.25]
+  least_grip: 3         # a finished cylinder shorter than this cannot be held at all
+  max_overhang: 4       # free length / diameter above which a tailstock is advised
+  leave: {x: 0.4, z: 0.1}
+
+milling:
+  face_allowance: 2     # on top
+  side_allowance: 3     # least, around the outline
+  overcut: 0.5          # contours and through holes go this far past the back face
+  cutter_clearance: 1   # between a cutter and the jaws
+  drill_clearance: 0.5  # between the tip of a drill and the gripped zone
+  min_grip: [6, 0.15]   # setup 1: at least this deep, and this share of the part's height
+  min_grip_finished: [3, 0.2]
+  max_grip_finished: 0.6
+  max_drill: 20         # larger holes are milled
+  leave: {wall: 0.3, floor: 0.1}

@@ -1,0 +1,71 @@
+"""What both planners share: the stock table, the list of operations and the two ends of a part."""
+import math
+from pathlib import Path
+
+import yaml
+
+from ..contracts import frames
+
+SIZES = yaml.safe_load((Path(__file__).parent / "stock.yaml").read_text(encoding="utf-8"))
+EPS = 1e-3
+
+
+def num(x):
+    return round(float(x), 4) + 0.0
+
+
+def at_least(rule, length):
+    """A [minimum, share of a length] rule of stock.yaml."""
+    return max(rule[0], rule[1] * length)
+
+
+def standard(form, need, notes):
+    """The next standard size, or a rounded-up one and a note if the table ends before it."""
+    for size in SIZES[form]:
+        if size >= need - 1e-6:
+            return size
+    size = math.ceil(need / 10) * 10
+    notes.append(f"{size} mm {form.replace('_', ' ')} is larger than the standard sizes listed; check that it can be bought.")
+    return size
+
+
+def end_of(f, length):
+    """'front' or 'back' if a flat feature is one of the two end faces of the part, else None."""
+    if f["type"] not in ("face", "flat_face"):
+        return None
+    if "normal" in f and abs(f["normal"][2]) < 0.999:
+        return None
+    z = f["z"][0] if "z" in f else f["at"][0][2] if "at" in f else None
+    if z is None:
+        return f.get("side")
+    facing = f["normal"][2] if "normal" in f else 0
+    if abs(z) < EPS and facing >= 0:
+        return "front"
+    return "back" if abs(z + length) < EPS and facing <= 0 else None
+
+
+class Side:
+    """The part seen from the end that is machined first. Local z is 0 there and falls towards the other end."""
+
+    def __init__(self, length, front_first=True):
+        self.length, self.front_first = length, front_first
+        self.first, self.second = ("front", "back") if front_first else ("back", "front")
+
+    def z(self, z):
+        """part <-> local; the same formula both ways."""
+        return num(z if self.front_first else -self.length - z)
+
+    def setup(self, n, kind, z, note):
+        front = (n == 1) == self.front_first
+        return {"id": n, "setup_from_part": frames.IDENTITY if front else frames.flip(self.length),
+                "holding": {"kind": kind, "z": [self.z(v) for v in z], "note": note}}
+
+
+class Operations(list):
+    def __init__(self, mode):
+        super().__init__()
+        self.mode = mode
+
+    def add(self, setup, kind, name, features, **more):
+        self.append({"id": len(self) + 1, "setup": setup, "type": kind, "mode": self.mode, "name": name,
+                     "features": features, "plane": {"B": 0, "C": 0}, **more})

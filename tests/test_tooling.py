@@ -1,0 +1,406 @@
+"""Tooling: the choices for the two examples, and each hard limit provoked on small made-up parts.
+
+within_limits() works the limits out again from the raw files, without any code of cncid.tooling."""
+import copy
+import math
+from pathlib import Path
+
+import pytest
+
+from cncid import contracts as c
+from cncid.tooling import catalogue, select
+
+ROOT = Path(__file__).parent.parent / "examples"
+EXAMPLES = ["T01_motor_shaft", "M01_mounting_plate"]
+
+
+def example(name):
+    return [c.load(ROOT / name / f"{k}.json") for k in ("part", "features", "plan")]
+
+
+# ---- the limits, worked out independently
+
+def _turning(tool, op, features, plan):
+    fs = {f["id"]: f for f in features["features"]}
+    mine = [fs[i] for i in op["features"]]
+    if "groove" in op["type"]:
+        assert all(tool["width"] <= f["width"] + 1e-9 for f in mine)
+        for f in mine:
+            assert tool["max_depth"] >= abs(fs[f["parent"]]["dia"] - f["dia"]) / 2
+        return
+    if op["type"] == "face_turn":
+        return
+    assert all(tool["nose_r"] <= f["corner_r"] for f in mine if f["type"].endswith("fillet"))
+    inner = op["type"].startswith("id")
+    towards_back = next(s for s in plan["setups"] if s["id"] == op["setup"])["setup_from_part"][2][2] > 0
+    free = 180 - tool["lead_angle"] - tool["insert_angle"]
+    for s in features["turned_profile"]["inner" if inner else "outer"]:
+        if s["feature"] not in op["features"] or s["kind"] != "line":
+            continue
+        a, b = (s["from"], s["to"]) if towards_back else (s["to"], s["from"])
+        away = (b[0] - a[0]) * (1 if inner else -1)                         # how far the wall runs away from the tool
+        if away > 1e-6:
+            assert math.degrees(math.atan2(away, abs(a[1] - b[1]))) <= free
+
+
+def _milling(tool, op, features):
+    mine = [f for f in features["features"] if f["id"] in op["features"]]
+    depth, wall = op["top"] - op["bottom"], op.get("leave", {}).get("wall", 0)
+    if op["type"] in ("drill", "ream"):
+        tip = tool["dia"] / 2 / math.tan(math.radians(59)) if op["type"] == "drill" else 0
+        assert tool["dia"] == pytest.approx(op["dia"])
+        assert tool["flute_len"] >= depth + tip and tool["stickout"] > depth
+        return
+    assert tool["stickout"] > depth
+    if op["type"] == "face_mill":
+        return
+    assert max(tool["flute_len"], tool["info"]["reach"]) >= depth
+    if op["type"] == "bore_mill":
+        assert tool["dia"] < op["dia"]
+    for f in mine:
+        if f["type"] == "pocket":
+            assert tool["dia"] / 2 <= f["corner_r"] + 1e-9
+            assert tool["dia"] + 2 * wall <= min(f["size"])
+            assert tool["corner_r"] == f.get("floor_r", 0)
+
+
+def within_limits(result, features, plan):
+    tools = {t["t"]: t for t in result["tools"]}
+    ops = {o["id"]: o for o in plan["operations"]}
+    for a in result["assignments"]:
+        op, tool = ops[a["op"]], tools[a["t"]]
+        _turning(tool, op, features, plan) if op["mode"] == "turn" else _milling(tool, op, features)
+        assert a["reason"] and a.get("rpm", 1) <= 8000 and a.get("max_rpm", 1) <= 2000
+        if "depth_of_cut" in a and "flute_len" in tool:
+            assert a["depth_of_cut"] <= tool["flute_len"]
+    assert [t["t"] for t in result["tools"]] == list(range(1, len(tools) + 1)) == list(dict.fromkeys(a["t"] for a in result["assignments"]))
+    assert len({t["name"] for t in result["tools"]}) == len(tools)
+
+
+def by_op(result):
+    tools = {t["t"]: t for t in result["tools"]}
+    return {a["op"]: (tools[a["t"]], a) for a in result["assignments"]}
+
+
+# ---- made-up parts
+
+def rounded(w, h, r):
+    """Counter-clockwise outline of a rectangle at Z0."""
+    x, y, segs = w / 2, h / 2, []
+    corners = [(x, -y, 1, 0), (x, y, 0, 1), (-x, y, -1, 0), (-x, -y, 0, -1)]
+    last = [-x + r, -y, 0]
+    for cx, cy, dx, dy in corners:
+        a, b = [cx - r * dx, cy - r * dy, 0], [cx - r * dy, cy + r * dx, 0]
+        segs.append({"kind": "line", "from": last, "to": a})
+        if r:
+            segs.append({"kind": "arc", "from": a, "to": b, "centre": [cx - r * (dx + dy), cy - r * (dy - dx), 0], "ccw": True})
+        last = b
+    return {"closed": True, "segments": segs}
+
+
+def milled(feature, *ops, material="aluminium", faces=()):
+    part, _, plan = example("M01_mounting_plate")
+    part = {**part, "faces": list(faces)}
+    f = {"id": "F1", "faces": ["f1"], "at": [[0, 0, 0]], "dir": [0, 0, -1], **feature}
+    plan = {**plan, "material": material, "operations": [
+        {"id": i + 1, "setup": 1, "mode": "mill", "name": o["type"].upper(), "features": ["F1"], "plane": {"B": 0, "C": 0}, "top": 0, **o}
+        for i, o in enumerate(ops)]}
+    return part, {"contract": "features/1", "part": "x", "features": [f], "unrecognised": []}, plan
+
+
+def pocket(w, h, r, depth, **more):
+    f = {"type": "pocket", "closed": True, "size": [w, h], "corner_r": r, "depth": depth, "contour": rounded(w, h, r), **more}
+    return milled(f, {"type": "pocket_rough", "bottom": -depth, "leave": {"wall": 0.3, "floor": 0.1}},
+                  {"type": "pocket_finish", "bottom": -depth})
+
+
+def turned(outer=(), inner=(), op="od_finish", features=(), **more):
+    """points: [(radius, z)...] front to back, all one feature"""
+    part, _, plan = example("T01_motor_shaft")
+    line = lambda ps: [{"kind": "line", "from": list(a), "to": list(b), "feature": "F1"} for a, b in zip(ps, ps[1:])]     # noqa: E731
+    fs = {"contract": "features/1", "part": "x", "unrecognised": [], "turned_profile": {"outer": line(outer), "inner": line(inner)},
+          "features": [{"id": "F1", "type": "bore" if inner else "od_step", "faces": ["f1"]}, *features]}
+    zs = [z for _, z in [*outer, *inner]]
+    ops = [*more.pop("before", []), {"type": op, "features": ["F1"], "z_range": [max(zs), min(zs)], **more}]
+    ops = [{"id": i + 1, "setup": 1, "mode": "turn", "name": o["type"].upper(), "plane": {"B": 0, "C": 0}, **o} for i, o in enumerate(ops)]
+    return part, fs, {**plan, "operations": ops}
+
+
+# ---- catalogue
+
+def test_catalogue_follows_the_contract():
+    tools = catalogue.tools()
+    assert len({t["catalogue"] for t in tools}) == len(tools)
+    c.check("tools", {"contract": "tools/1", "part": "x", "material": "x", "tools": [{"t": 1, **t} for t in tools], "assignments": [], "refused": []})
+    for t in tools:
+        if t["kind"] in ("end_mill", "bull_mill", "ball_mill", "drill"):
+            assert 0 < t["flute_len"] <= t["stickout"] and t["holder_dia"] >= t["shank_dia"] and t["info"]["reach"] <= t["stickout"]
+
+
+# ---- the examples
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_example_is_within_all_limits(name):
+    part, features, plan = example(name)
+    before = copy.deepcopy((part, features, plan))
+    result = select(part, features, plan)
+    assert not result["refused"]
+    within_limits(result, features, plan)
+    assert (part, features, plan) == before
+
+
+def test_shaft_gets_the_usual_three_tools():
+    part, features, plan = example("T01_motor_shaft")
+    result = select(part, features, plan)
+    assert [t["catalogue"][:4] for t in result["tools"]] == ["CNMG", "DNMG", "GROO"]
+    groove = next(f for f in features["features"] if f["type"] == "od_groove")
+    assert result["tools"][2]["width"] == groove["width"]
+    finish = [a for a, o in zip(result["assignments"], plan["operations"]) if o["type"] == "od_finish"]
+    assert "sharp inner corners" in finish[0]["info"]["notes"][0]
+
+
+def test_plate_shares_tools_and_faces_in_passes():
+    part, features, plan = example("M01_mounting_plate")
+    result = select(part, features, plan)
+    drills = {o["dia"] for o in plan["operations"] if o["type"] == "drill"}
+    assert len(result["tools"]) == 3 + len(drills)                          # face mill, a big and a small end mill, drills
+    got = by_op(result)
+    for op in plan["operations"]:
+        if op["type"] == "face_mill":
+            tool, a = got[op["id"]]
+            assert a["depth_of_cut"] <= min(2, op["top"] - op["bottom"]) and a["stepover"] < tool["dia"]
+
+
+def test_small_face_gets_the_small_face_mill():
+    flat = {"type": "flat", "size": [14, 15.6]}
+    assert select(*milled(flat, {"type": "face_mill", "bottom": -1.5}))["tools"][0]["dia"] == 40
+
+
+# ---- hard limits of milling
+
+@pytest.mark.parametrize("contour", [True, False])
+def test_sharp_pocket_is_refused(contour):
+    part, features, plan = pocket(30, 30, 0, 12)
+    if not contour:
+        del features["features"][0]["contour"]
+    result = select(part, features, plan)
+    assert not result["assignments"] and len(result["refused"]) == 2
+    for r in result["refused"]:
+        assert "sharp" in r["reason"] and r["closest"].startswith("EM_D")
+
+
+def test_sharp_corner_hidden_behind_a_wrong_corner_r():
+    part, features, plan = pocket(30, 30, 0, 5)
+    features["features"][0]["corner_r"] = 5
+    assert len(select(part, features, plan)["refused"]) == 2
+
+
+@pytest.mark.parametrize("r, biggest", [(6, 10), (4, 6), (2.5, 4), (1.6, 3)])
+def test_tighter_corners_get_a_smaller_tool(r, biggest):
+    part, features, plan = pocket(60, 40, r, 6)
+    result = select(part, features, plan)
+    within_limits(result, features, plan)
+    assert max(t["dia"] for t in result["tools"]) == biggest
+
+
+def test_exact_corner_radius_is_a_last_resort():
+    part, features, plan = pocket(60, 40, 1, 4)
+    assert [t["dia"] for t in select(part, features, plan)["tools"]] == [2]
+
+
+def test_deep_pocket_respects_reach():
+    shallow, deep = (select(*pocket(60, 40, 5.5, d)) for d in (20, 45))
+    assert shallow["tools"][0]["info"]["reach"] < 45 <= deep["tools"][0]["info"]["reach"]
+    assert deep["tools"][0]["stickout"] >= 46
+    a, b = shallow["assignments"][0], deep["assignments"][0]
+    assert b["depth_of_cut"] < a["depth_of_cut"] and b["feed"] < a["feed"]
+    refused = select(*pocket(60, 40, 2.6, 80))["refused"]
+    assert refused and "80 mm" in refused[0]["reason"] and refused[0]["closest"]
+
+
+def test_floor_radius_needs_a_matching_corner():
+    result = select(*pocket(60, 40, 6, 10, floor_r=1))
+    assert {(t["kind"], t["corner_r"]) for t in result["tools"]} == {("bull_mill", 1)}
+    assert select(*pocket(60, 40, 6, 10, floor_r=5))["tools"][0]["kind"] == "ball_mill"
+    odd = select(*pocket(60, 40, 6, 10, floor_r=0.7))
+    assert odd["tools"][0]["corner_r"] == 0.8 and "floor" in odd["refused"][0]["reason"]
+
+
+def test_no_finishing_where_roughing_was_refused():
+    part, features, plan = pocket(60, 40, 6, 100)
+    plan["operations"][1]["bottom"] = -10
+    assert "follows operation 1" in select(part, features, plan)["refused"][1]["reason"]
+
+
+def test_island_leaves_a_narrow_gap():
+    part, features, plan = pocket(60, 60, 8, 10)
+    features["features"][0]["contour"]["islands"] = [rounded(46, 46, 2)["segments"]]       # 7 mm all round
+    result = select(part, features, plan)
+    assert result["tools"][0]["dia"] == 6
+
+
+def test_pocket_cut_from_the_far_side_sees_the_same_corners():
+    part, features, plan = pocket(60, 40, 6, 10)
+    for op in plan["operations"]:
+        op["setup"] = 2
+    assert select(part, features, plan)["tools"][0]["dia"] == 10
+
+
+def test_keyway_and_open_slot():
+    keyway = {"type": "keyway", "closed": True, "width": 12, "length": 45, "corner_r": 6, "depth": 5}
+    assert select(*milled(keyway, {"type": "slot_mill", "bottom": -5}))["tools"][0]["dia"] == 10
+    slot = {"type": "slot", "open": True, "width": 26, "length": 36, "depth": 50}
+    tool = select(*milled(slot, {"type": "slot_mill", "bottom": -50}))["tools"][0]
+    assert tool["dia"] < 26 and tool["info"]["reach"] >= 50
+
+
+def test_t_slot_needs_two_tools():
+    slot = {"type": "t_slot", "neck_width": 11, "head_width": 20, "depth": 18}
+    result = select(*milled(slot, {"type": "slot_mill", "bottom": -18}, {"type": "slot_mill", "name": "T_SLOT_HEAD", "top": -9, "bottom": -18}))
+    neck, head = (by_op(result)[i][0] for i in (1, 2))
+    assert neck["kind"] == "end_mill" and neck["dia"] < 11
+    assert head["kind"] == "t_slot_cutter" and head["width"] <= 9 and (20 - head["dia"]) <= 11 - head["neck_dia"]
+
+
+def test_holder_beside_a_shoulder_needs_a_long_drill():
+    """A hole 33 mm from the axis, at the foot of an 80 mm long shaft of 20 mm radius: the holder has 13 mm of room."""
+    hole = {"type": "hole", "dia": 9, "depth": 12, "through": True, "at": [[33, 0, -80]]}
+    drill = {"type": "drill", "dia": 9, "top": -80, "bottom": -92.5}
+    shaft = {"id": "f2", "surface": "cylinder", "area": 1, "box": [[-20, -20, -80], [20, 20, 0]], "axis": [0, 0, 1], "radius": 20, "outward": True}
+    part, features, plan = milled(hole, drill, faces=[shaft])
+    part["envelope"] = {"kind": "cylinder", "min": [-45, -45, -92], "max": [45, 45, 0], "radius": 45}
+    assert select(part, features, plan)["tools"][0]["stickout"] > 92.5
+    features["features"][0]["at"] = [[43, 0, -80]]
+    assert select(part, features, plan)["tools"][0]["stickout"] < 60
+
+
+def test_drill_reamer_and_tap():
+    hole = {"type": "hole", "dia": 5, "depth": 12, "thread_hint": "M6 tap drill"}
+    result = select(*milled(hole, {"type": "drill", "dia": 5, "bottom": -14}, {"type": "tap", "bottom": -12}))
+    tap, a = by_op(result)[2]
+    assert (tap["dia"], tap["pitch"]) == (6, 1) and a["feed"] == a["rpm"] * tap["pitch"]
+    odd = select(*milled({**hole, "dia": 7.77}, {"type": "drill", "dia": 7.77, "bottom": -12}))
+    assert odd["refused"][0]["closest"].startswith("DRILL_D7.8")
+    assert select(*milled({**hole, "dia": 8}, {"type": "ream", "dia": 8, "bottom": -12}))["tools"][0]["name"] == "D8_REAMER_H7"
+    deep = select(*milled({**hole, "dia": 10}, {"type": "drill", "dia": 10, "bottom": -85}))
+    assert deep["tools"][0]["flute_len"] > 85 and deep["assignments"][0]["peck"] <= 10
+
+
+def test_chamfers():
+    edge = {"type": "chamfer", "width": 1, "angle": 45}
+    tool = select(*milled(edge, {"type": "chamfer_mill", "bottom": -1}))["tools"][0]
+    assert tool["point_angle"] == 90 and (tool["dia"] - tool["tip_dia"]) / 2 >= 1
+    assert "degree" in select(*milled({**edge, "angle": 30}, {"type": "chamfer_mill", "bottom": -1}))["refused"][0]["reason"]
+
+
+# ---- hard limits of turning
+
+def test_falling_profile_needs_a_slimmer_insert():
+    def insert(angle, op="od_finish"):
+        drop = 10 * math.tan(math.radians(angle))
+        return select(*turned([(20, 0), (20, -20), (20 - drop, -30), (20 - drop, -60)], op=op))
+    assert insert(0)["tools"][0]["insert_angle"] == 55
+    assert insert(30)["tools"][0]["insert_angle"] == 55 == insert(30, "od_rough")["tools"][0]["insert_angle"]
+    for angle in (45, 60):
+        tool = insert(angle)["tools"][0]
+        assert tool["insert_angle"] == 35 and 180 - 35 - tool["lead_angle"] >= angle
+    refusal = select(*turned([(20, 0), (20, -20), (15, -20), (15, -60)]))["refused"][0]
+    assert "falls by 90" in refusal["reason"] and refusal["closest"].startswith("VNMG")
+
+
+def test_the_second_setup_feeds_the_other_way():
+    part, features, plan = turned([(10, 0), (10, -20), (16, -30), (16, -60)])                  # rises by 31 degrees in setup 1
+    assert select(part, features, plan)["tools"][0]["insert_angle"] == 55
+    plan["operations"][0]["setup"] = 2
+    features["turned_profile"]["outer"][1]["from"], features["turned_profile"]["outer"][0]["to"] = [6, -20], [6, -20]     # 45 degrees
+    assert select(part, features, plan)["tools"][0]["insert_angle"] == 35
+
+
+def test_nose_radius_stays_below_the_smallest_fillet():
+    part, features, plan = example("T01_motor_shaft")
+    for f in features["features"]:
+        if f["type"] == "od_fillet":
+            f["corner_r"] = 0.5
+    for s in features["turned_profile"]["outer"]:                          # the same fillets, half as big
+        if s["kind"] == "arc":
+            front = s["from"][1] - s["to"][1]
+            s.update({"from": [15, -69.5], "to": [15.5, -70], "centre": [15.5, -69.5]} if s["from"][0] == 15 else
+                     {"from": [15.5, -110], "to": [15, -110.5], "centre": [15.5, -110.5]})
+            assert front > 0
+    result = select(part, features, plan)
+    within_limits(result, features, plan)
+    assert {t["nose_r"] for t in result["tools"] if t["kind"] == "turn_od"} == {0.4}
+
+
+def test_groove_width_and_depth():
+    groove = {"id": "F2", "type": "od_groove", "faces": ["f2"], "dia": 30, "width": 3.4, "z": [-20, -23.4], "parent": "F3"}
+    step = {"id": "F3", "type": "od_step", "faces": ["f3"], "dia": 36}
+    part, features, plan = turned([(18, 0), (18, -60)], op="od_groove", features=[groove, step])
+    plan["operations"][0]["features"] = ["F2"]
+    assert select(part, features, plan)["tools"][0]["width"] == 3
+    groove["dia"] = 16                                                      # 10 mm deep
+    assert select(part, features, plan)["tools"][0]["max_depth"] >= 10
+    groove["width"] = 0.8
+    assert "0.8 mm" in select(part, features, plan)["refused"][0]["reason"]
+
+
+def test_boring_bar_goes_into_the_drilled_hole():
+    bore = [(21, 0), (21, -16), (17.5, -16), (17.5, -45)]
+
+    def bars(dia, depth=45):
+        before = [{"type": "drill", "features": ["F1"], "dia": dia, "top": 0, "bottom": -depth}]
+        profile = [(r, z * depth / 45) for r, z in bore]
+        return select(*turned(inner=profile, op="id_rough", before=before))
+    for dia in (12, 20, 30):
+        bar = by_op(bars(dia))[2][0]
+        assert bar["min_bore"] <= dia and bar["stickout"] >= 45 and bar["tip"] == [1, -1]
+    assert by_op(bars(30))[2][0]["shank_dia"] > by_op(bars(12))[2][0]["shank_dia"]
+    assert "reaches" in select(*turned(inner=[(21, 0), (21, -200)], op="id_rough", before=[
+        {"type": "drill", "features": ["F1"], "dia": 30, "top": 0, "bottom": -100}]))["refused"][0]["reason"]
+    assert "no hole" in select(*turned(inner=bore, op="id_rough"))["refused"][0]["reason"]
+
+
+# ---- speeds
+
+def test_material_changes_speeds():
+    part, features, plan = example("M01_mounting_plate")
+    rpm = [select(part, features, {**plan, "material": m})["assignments"][1]["rpm"] for m in ("aluminium", "steel", "stainless")]
+    assert rpm == sorted(rpm, reverse=True) and rpm[0] > rpm[2]
+    part, features, plan = example("T01_motor_shaft")
+    css = [select(part, features, {**plan, "material": m})["assignments"][1]["css"] for m in ("aluminium", "steel", "stainless")]
+    assert css == sorted(css, reverse=True) and css[0] > css[2]
+
+
+def test_unknown_material_names_the_known_ones():
+    part, features, plan = example("T01_motor_shaft")
+    with pytest.raises(ValueError, match="cheese.*aluminium, stainless, steel"):
+        select(part, features, {**plan, "material": "cheese"})
+
+
+def test_spindle_limits():
+    part, features, plan = pocket(20, 20, 1.6, 4)
+    assert max(a["rpm"] for a in select(part, features, plan)["assignments"]) == 8000
+    assert max(a["rpm"] for a in select(part, features, plan, max_mill_rpm=5000)["assignments"]) == 5000
+    shaft = select(*example("T01_motor_shaft"), max_turn_rpm=1500)
+    assert {a["max_rpm"] for a in shaft["assignments"]} == {1500}
+
+
+def test_speeds_are_plausible_beside_the_shop_programs():
+    """Order of magnitude only: the material of those programs is not known."""
+    drill = select(*milled({"type": "hole", "dia": 8.5, "depth": 20}, {"type": "drill", "dia": 8.5, "bottom": -20}))["assignments"][0]
+    assert 0.5 < drill["rpm"] / 2696 < 2 and 0.5 < drill["feed"] / 323.5 < 2
+
+
+def test_tilted_pocket():
+    """The 8 x 24 pocket of a 45 degree face: its size and corners must be read in the tilted plane."""
+    part, features, plan = pocket(24, 8, 2.5, 4)
+    a = math.sqrt(0.5)
+    turn = lambda p: [round(a * p[0] + a * p[2] + 70, 6), p[1], round(a * p[2] - a * p[0] - 5, 6)]      # noqa: E731
+    f = features["features"][0]
+    f.update(at=[turn([0, 0, 0])], dir=[-a, 0, -a])
+    for s in f["contour"]["segments"]:
+        s.update({k: turn(s[k]) for k in ("from", "to", "centre") if k in s})
+    top = (70 - 5) * a
+    for op in plan["operations"]:
+        op.update(plane={"B": 45, "C": 0}, top=top, bottom=top - 4)
+    assert [t["dia"] for t in select(part, features, plan)["tools"]] == [4]

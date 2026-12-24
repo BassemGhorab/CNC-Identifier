@@ -173,14 +173,14 @@ def plate():
     op = lambda i, s, kind, f, top, bottom, **k: {"id": i, "setup": s, "type": kind, "mode": "mill", "name": kind.upper(), "features": f, "plane": flat,
                                                   "top": top, "bottom": bottom, **k}
     plan = {"contract": "plan/1", "part": ident, "process": "milling", "reason": "no round envelope", "material": "aluminium",
-            "stock": {"form": "plate", "min": [-80, -55, -28], "max": [80, 55, 2]},
-            "setups": [{"id": 1, "setup_from_part": c.frames.IDENTITY, "holding": {"kind": "vice", "z": [-21.5, -28], "note": "6.5 mm of extra stock"}},
+            "stock": {"form": "plate", "min": [-80, -55, -33], "max": [80, 55, 2]},
+            "setups": [{"id": 1, "setup_from_part": c.frames.IDENTITY, "holding": {"kind": "vice", "z": [-24, -33], "note": "9 mm of extra stock, below the drill tips"}},
                        {"id": 2, "setup_from_part": c.frames.flip(20), "holding": {"kind": "vice", "z": [-2, -12], "note": "finished long sides"}}],
             "operations": [
                 op(1, 1, "face_mill", ["F1"], 2, 0), op(2, 1, "contour_rough", ["F2"], 0, -20.5, leave={"wall": 0.3, "floor": 0}),
                 op(3, 1, "contour_finish", ["F2"], 0, -20.5), op(4, 1, "pocket_rough", ["F3"], 0, -10, leave={"wall": 0.3, "floor": 0.1}),
                 op(5, 1, "pocket_finish", ["F3"], 0, -10), op(6, 1, "drill", ["F4"], 0, -20.5, dia=9), op(7, 1, "bore_mill", ["F4"], 0, -8.6, dia=15),
-                op(8, 1, "drill", ["F5"], 0, -15, dia=8), op(9, 2, "face_mill", ["F6"], 8, 0)],
+                op(8, 1, "drill", ["F5"], 0, -15, dia=8), op(9, 2, "face_mill", ["F6"], 13, 0)],
             "not_planned": [], "assumptions": ["material is aluminium", "held in a vice, turned over by hand for setup 2"]}
     tools = {"contract": "tools/1", "part": ident, "material": "aluminium", "tools": [
         {"t": 1, "catalogue": "FACE_D50_R0.8", "name": "D50_FACEMILL_R0.8", "kind": "face_mill", "dia": 50, "corner_r": 0.8, "flutes": 5, "flute_len": 8},

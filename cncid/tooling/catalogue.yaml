@@ -1,0 +1,256 @@
+# Standard off-the-shelf tools. Sizes only: ids are ours, not a vendor's.
+#
+# Every family is a table: `common` holds for all rows, `fields` names the columns. catalogue.py turns a row into a tool.
+# Dimension letters: l1 overall, l2 cutting length, l3 usable length to the end of the neck; all mm.
+#
+# Where the numbers come from ("checked" = read in the document, not remembered):
+#   [W] WERKOE catalogue 2021 (HSS drills, reamers, countersinks)       checked
+#   [G] Guehring milling cutters 2017 (solid carbide end mills)          checked
+#   [Z] ZPS-FN T-slot cutters, DIN 851 page                              checked
+#   [T] Tungaloy internal toolholders 2023-24 (boring bars, min bore)    checked
+#   [K] Kyocera grooving chapter (edge widths, depths, min bore)         checked
+#   UNVERIFIED = from memory or our own choice; check against the tool in the drawer before relying on it.
+
+# Length of a DIN 6535 shank that sits in the holder. Follows from l1 - l3 of all the [G] end mills.
+shank_length: {3: 28, 4: 28, 5: 28, 6: 36, 8: 36, 10: 40, 12: 45, 14: 45, 16: 48, 18: 48, 20: 50, 25: 56, 32: 60}
+
+# [shank up to, outside diameter of the nut]: ER16 ER20 ER25 ER32 ER40. UNVERIFIED, from memory
+holders: [[10, 28], [13, 34], [16, 42], [20, 50], [100, 63]]
+
+families:
+
+  # ---- turning, outside. 95 / 93 degree holders as PCLN, PDJN, MVJN; 72.5 as MVVN. Insert codes are ISO 1832.
+  # edge_len is the two digits in the code. The free angle is 180 - lead_angle - insert_angle.
+  - id: "{shape}{size}{nn}"
+    name: "OD_{use}_{shape}"
+    common: {kind: turn_od, tip: [-1, -1]}
+    fields: [shape, size, insert_angle, lead_angle, edge_len, holder, uses, noses]
+    rows:
+      - [CNMG, "1204", 80, 95, 12, "PCLN 95 deg", [rough, face], [0.4, 0.8, 1.2]]
+      - [DNMG, "1104", 55, 93, 11, "PDJN 93 deg", [rough, finish], [0.4, 0.8, 1.2]]
+      - [VNMG, "1604", 35, 93, 16, "MVJN 93 deg", [rough, finish], [0.4, 0.8, 1.2]]
+  - id: "{shape}{size}{nn}_NEUTRAL"
+    name: "OD_{use}_{shape}_NEUTRAL"
+    common: {kind: turn_od, tip: [-1, -1]}
+    fields: [shape, size, insert_angle, lead_angle, edge_len, holder, uses, noses]
+    rows:
+      - [VNMG, "1604", 35, 72.5, 16, "MVVN 72.5 deg", [rough, finish], [0.4, 0.8, 1.2]]
+
+  # ---- boring bars [T]: shank, min bore. Overhang: 4 x shank for steel, 6 x for carbide (handbook rule)
+  - id: "{shape}{size}{nn}_{bar}{shank_dia}"
+    name: "ID_{use}_{shape}"
+    common: {kind: turn_id, tip: [1, -1], uses: [rough, finish]}
+    fields: [shape, size, insert_angle, lead_angle, edge_len, noses, bar, shank, min_bore]
+    rows:
+      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], A, 8, 10]
+      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], A, 10, 12]
+      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], A, 12, 14]
+      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], A, 16, 18]
+      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], A, 20, 22]
+      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], A, 25, 27]
+      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], E, 8, 10]
+      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], E, 10, 12]
+      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], E, 12, 14]
+      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], E, 16, 18]
+      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], E, 20, 22]
+      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], E, 25, 27]
+      - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 10, 13]
+      - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 12, 16]
+      - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 16, 20]
+      - [DCMT, 11T3, 55, 93, 11, [0.4, 0.8], A, 20, 27]
+      - [DCMT, 11T3, 55, 93, 11, [0.4, 0.8], A, 25, 32]
+
+  # ---- grooving outside. Widths and depths [K] type GBA; 1.1 to 2.65 are circlip widths (DIN 471 / 472).
+  # 2.15 is not in [K], its depth is that of its neighbours: UNVERIFIED. So is nose_r 0.1 ([K] has 0.05 to 0.4).
+  - id: "GROOVE_OD_W{width}"
+    name: "OD_GROOVE_W{width}"
+    common: {kind: groove_od, tip: [-1, -1], nose_r: 0.1}
+    fields: [width, max_depth]
+    rows: [[1, 2], [1.1, 2], [1.3, 2], [1.5, 2], [1.6, 2.5], [1.85, 3.5], [2, 3.5], [2.15, 3.5], [2.5, 4], [2.65, 4], [3, 5], [4, 5], [5, 5]]
+  # Deep grooving, molded inserts: [K] gives 17 to 30 mm for widths 2 to 6; depth per width and nose_r UNVERIFIED
+  - id: "GROOVE_OD_W{width}_DEEP"
+    name: "OD_GROOVE_W{width}_DEEP"
+    common: {kind: groove_od, tip: [-1, -1], nose_r: 0.3}
+    fields: [width, max_depth]
+    rows: [[2, 17], [3, 20], [4, 25], [5, 25]]
+
+  # ---- grooving inside. Min bore, shank and depth [K] type GIV; that each width is sold for each bar is UNVERIFIED
+  - id: "GROOVE_ID_W{width}_B{min_bore}"
+    name: "ID_GROOVE_W{width}"
+    common: {kind: groove_id, tip: [1, -1], nose_r: 0.1}
+    fields: [min_bore, shank, reach, max_depth, widths]
+    rows:
+      - [12, 16, 20, 2, [1, 1.1, 1.3, 1.5, 1.6, 1.85, 2, 2.15, 2.5, 2.65, 3]]
+      - [20, 16, 64, 2.8, [1.6, 1.85, 2, 2.15, 2.5, 2.65, 3, 4]]
+      - [25, 20, 80, 4.5, [3, 4, 5]]
+
+  # ---- threading, 60 degree partial profile (16ER/IR AG60, 11IR A60). Pitch ranges, nose and min bore UNVERIFIED
+  - id: "THREAD_{side}_{size}"
+    name: "{side}_THREAD_60DEG"
+    common: {insert_angle: 60}
+    fields: [side, kind, size, pitches, nose_r, tip, min_bore, shank, reach]
+    rows:
+      - [OD, thread_od, 16ER_AG60, [0.5, 3], 0.05, [-1, -1], null, null, null]
+      - [ID, thread_id, 11IR_A60, [0.5, 1.5], 0.05, [1, -1], 13, 10, 40]
+      - [ID, thread_id, 16IR_AG60, [0.5, 3], 0.05, [1, -1], 20, 16, 64]
+
+  # ---- cut-off. Depth inside the [K] range of 17 to 30 for these widths, per width UNVERIFIED
+  - id: "CUTOFF_W{width}"
+    name: "CUTOFF_W{width}"
+    common: {kind: cutoff, tip: [-1, -1], nose_r: 0.2}
+    fields: [width, max_depth]
+    rows: [[2, 17], [3, 25], [4, 30]]
+
+  # ---- drills [W]. Rows are [from, to, l1, l2]; `sizes` lists what is stocked. stickout is taken as l2, which is on the
+  # safe side for clearance. DIN 1897 stub is stiffest, DIN 338 usual, DIN 340 long, DIN 345 with taper shank above 20.
+  - id: "DRILL_D{dia}_STUB"
+    name: "D{dia}_DRILL_STUB"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 1897}
+    fields: [from, to, l1, flute_len]
+    sizes: small
+    rows:
+      [[1, 1, 26, 6], [1.1, 1.1, 28, 7], [1.2, 1.3, 30, 8], [1.4, 1.5, 32, 9], [1.6, 1.7, 34, 10], [1.8, 1.9, 36, 11],
+       [2, 2.1, 38, 12], [2.2, 2.3, 40, 13], [2.4, 2.6, 43, 14], [2.7, 3, 46, 16], [3.1, 3.3, 49, 18], [3.4, 3.7, 52, 20],
+       [3.8, 4.2, 55, 22], [4.3, 4.7, 58, 24], [4.8, 5.3, 62, 26], [5.4, 6, 66, 28], [6.1, 6.7, 70, 31], [6.8, 7.5, 74, 34],
+       [7.6, 8.5, 79, 37], [8.6, 9.5, 84, 40], [9.6, 10.5, 89, 43], [11, 11.5, 95, 47], [12, 13, 102, 51]]
+  - id: "DRILL_D{dia}"
+    name: "D{dia}_DRILL"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 338}
+    fields: [from, to, l1, flute_len]
+    sizes: small
+    rows:
+      [[1, 1, 34, 12], [1.1, 1.1, 36, 14], [1.2, 1.3, 38, 16], [1.4, 1.5, 40, 18], [1.6, 1.7, 43, 20], [1.8, 1.9, 46, 22],
+       [2, 2.1, 49, 24], [2.2, 2.3, 53, 27], [2.4, 2.6, 57, 30], [2.7, 3, 61, 33], [3.1, 3.3, 65, 36], [3.4, 3.7, 70, 39],
+       [3.8, 4.2, 75, 43], [4.3, 4.7, 80, 47], [4.8, 5.3, 86, 52], [5.4, 6, 93, 57], [6.1, 6.7, 101, 63], [6.8, 7.5, 109, 69],
+       [7.6, 8.5, 117, 75], [8.6, 9.5, 125, 81], [9.6, 10.5, 133, 87], [11, 11.8, 142, 94], [12, 13, 151, 101],
+       [13.5, 14, 160, 108], [14.5, 15, 169, 114], [15.5, 16, 178, 120], [16.5, 17, 184, 125], [17.5, 18, 191, 130],
+       [18.5, 19, 198, 135], [19.5, 20, 205, 140]]
+  - id: "DRILL_D{dia}_LONG"
+    name: "D{dia}_DRILL_LONG"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 340}
+    fields: [from, to, l1, flute_len]
+    sizes: small
+    rows:
+      [[1, 1, 56, 33], [1.1, 1.1, 60, 37], [1.2, 1.3, 65, 41], [1.4, 1.5, 70, 45], [1.6, 1.7, 76, 50], [1.8, 1.9, 80, 53],
+       [2, 2.1, 85, 56], [2.2, 2.3, 90, 59], [2.4, 2.6, 95, 62], [2.7, 3, 100, 66], [3.1, 3.3, 106, 69], [3.4, 3.7, 112, 73],
+       [3.8, 4.2, 119, 78], [4.3, 4.7, 126, 82], [4.8, 5.3, 132, 87], [5.4, 6, 139, 91], [6.1, 6.7, 148, 97], [6.8, 7.5, 156, 102],
+       [7.6, 8.5, 165, 109], [8.6, 9.5, 175, 115], [9.6, 10.5, 184, 121], [11, 11.5, 195, 128], [12, 13, 205, 134],
+       [13.5, 14, 214, 140], [15, 15, 220, 144], [16, 16, 227, 149]]
+  - id: "DRILL_D{dia}_TAPER"
+    name: "D{dia}_DRILL_TAPER_SHANK"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 345}
+    fields: [from, to, l1, flute_len]
+    sizes: large
+    rows:
+      [[20.5, 21, 243, 145], [21.5, 22, 248, 150], [22.5, 23, 253, 155], [23.5, 23.5, 276, 155], [24, 25, 281, 160],
+       [25.5, 26.5, 286, 165], [27, 28, 291, 170], [28.5, 30, 296, 175], [30.5, 31.5, 301, 180], [32, 33.5, 334, 185],
+       [34, 35.5, 339, 190], [36, 37.5, 344, 195], [38, 40, 349, 200]]
+  # 90 degree NC spot drills: lengths UNVERIFIED
+  - id: "SPOT_D{dia}"
+    name: "D{dia}_SPOT_DRILL"
+    common: {kind: spot_drill, point_angle: 90, tip_dia: 0, flutes: 2}
+    fields: [dia, l1, flute_len]
+    rows: [[6, 66, 20], [8, 79, 25], [10, 89, 25], [12, 102, 30], [16, 115, 35], [20, 131, 40]]
+
+  # ---- machine reamers H7, DIN 212 [W]; 40 mm of the shank taken as held (UNVERIFIED)
+  - id: "REAMER_D{dia}H7"
+    name: "D{dia}_REAMER_H7"
+    common: {kind: reamer, flutes: 6}
+    fields: [dia, l1, flute_len]
+    rows: [[2, 49, 11], [2.5, 57, 14], [3, 61, 15], [4, 75, 19], [5, 86, 23], [6, 93, 26], [7, 109, 31], [8, 117, 33], [9, 125, 36],
+           [10, 133, 38], [11, 142, 41], [12, 151, 44], [13, 151, 44], [14, 160, 47], [15, 162, 50], [16, 170, 52], [18, 182, 56], [20, 195, 60]]
+
+  # ---- machine taps, ISO coarse. Pitches ISO 261 and tap drills DIN 336 from memory but not in doubt.
+  # Shanks and lengths as DIN 371 (to M10) / DIN 376: UNVERIFIED, from memory
+  - id: "TAP_M{dia}"
+    name: "M{dia}_TAP"
+    common: {kind: tap}
+    fields: [dia, pitch, tap_drill, shank_dia, l1, flute_len, reach]
+    rows: [[2, 0.4, 1.6, 2.8, 45, 8, 12], [2.5, 0.45, 2.05, 2.8, 50, 9, 14], [3, 0.5, 2.5, 3.5, 56, 10, 18], [4, 0.7, 3.3, 4.5, 63, 12, 21],
+           [5, 0.8, 4.2, 6, 70, 14, 25], [6, 1, 5, 6, 80, 16, 30], [8, 1.25, 6.8, 8, 90, 18, 35], [10, 1.5, 8.5, 10, 100, 20, 39],
+           [12, 1.75, 10.2, 9, 110, 23, 70], [14, 2, 12, 11, 110, 25, 65], [16, 2, 14, 12, 110, 25, 65], [20, 2.5, 17.5, 16, 140, 30, 90]]
+
+  # ---- flat end mills, solid carbide, centre cutting, DIN 6527 long [G]: 3 flutes for aluminium, 4 for the rest
+  - id: "EM_D{dia}"
+    name: "D{dia}_ENDMILL"
+    common: {kind: end_mill, flutes: 3, corner_r: 0, for: [aluminium]}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
+    rows: &din6527 [[3, 6, 2.8, 57, 8, 15], [4, 6, 3.8, 57, 11, 18], [5, 6, 4.8, 57, 13, 18], [6, 6, 5.7, 57, 13, 20], [8, 8, 7.7, 63, 19, 26],
+                    [10, 10, 9.5, 72, 22, 30], [12, 12, 11.5, 83, 26, 36], [16, 16, 15.5, 92, 32, 42], [20, 20, 19.5, 104, 38, 52]]
+  - id: "EM_D{dia}_Z4"
+    name: "D{dia}_ENDMILL_Z4"
+    common: {kind: end_mill, flutes: 4, corner_r: 0, for: [steel, stainless]}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
+    rows: *din6527
+  - id: "EM_D{dia}_Z4"
+    name: "D{dia}_ENDMILL_Z4"
+    common: {kind: end_mill, flutes: 4, corner_r: 0}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, rare]
+    rows: [[2, 6, null, 57, 7, 7, false], [25, 25, 24, 121, 45, 63, true]]
+  # extra long: 4 x D of cutting length, and slim ones with a plain shank for small sizes [G]
+  - id: "EM_D{dia}_XL"
+    name: "D{dia}_ENDMILL_XL"
+    common: {kind: end_mill, flutes: 3, corner_r: 0, long: true, for: [aluminium]}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
+    rows: [[6, 6, null, 65, 24, 29], [8, 8, null, 75, 32, 39], [10, 10, null, 100, 40, 60], [12, 12, null, 100, 48, 55],
+           [16, 16, null, 125, 64, 77], [20, 20, null, 150, 80, 100]]
+  - id: "EM_D{dia}_Z4_XL"
+    name: "D{dia}_ENDMILL_Z4_XL"
+    common: {kind: end_mill, flutes: 4, corner_r: 0, long: true, for: [steel, stainless]}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
+    rows: [[6, 6, 5.7, 65, 24, 28], [8, 8, 7.7, 75, 32, 38], [10, 10, 9.5, 100, 40, 58], [12, 12, 11.5, 100, 48, 53],
+           [16, 16, 15.5, 125, 64, 75], [20, 20, 19.5, 150, 80, 98]]
+  - id: "EM_D{dia}_Z4_XL"
+    name: "D{dia}_ENDMILL_Z4_XL"
+    common: {kind: end_mill, flutes: 4, corner_r: 0, long: true}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, rare]
+    rows: [[3, 3, null, 75, 20, 47, false], [4, 4, null, 75, 25, 47, false], [5, 5, null, 75, 30, 47, false], [25, 25, 24, 175, 100, 117, true]]
+
+  # ---- bull-nose and ball, DIN 6527 long [G]
+  - id: "BULL_D{dia}_R{corner_r}"
+    name: "D{dia}_BULLMILL_R{corner_r}"
+    common: {kind: bull_mill, flutes: 4}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
+    rows: [[6, 6, 5.7, 57, 13, 20, [0.5, 1]], [8, 8, 7.7, 63, 19, 26, [0.5, 1, 1.5, 2]], [10, 10, 9.5, 72, 22, 30, [0.5, 0.8, 1, 1.5, 2]],
+           [12, 12, 11.5, 83, 26, 36, [0.5, 0.8, 1, 1.5, 2]], [16, 16, 15.5, 92, 32, 42, [1, 1.5, 2]],
+           [20, 20, 19.5, 104, 38, 52, [1, 2]]]                      # D20: that these radii are stocked is UNVERIFIED
+  - id: "BALL_D{dia}"
+    name: "D{dia}_BALLMILL"
+    common: {kind: ball_mill, flutes: 4}
+    fields: [dia, shank_dia, l1, flute_len, reach]
+    rows: [[3, 6, 57, 8, 8], [4, 6, 57, 11, 11], [5, 6, 57, 13, 13], [6, 6, 57, 13, 21], [8, 8, 63, 19, 27], [10, 10, 72, 22, 32],
+           [12, 12, 83, 26, 38], [16, 16, 92, 32, 44], [20, 20, 104, 38, 54]]
+
+  # ---- indexable face mills, 90 degrees. Diameters are ISO 6462; teeth, insert depth, height and arbor are UNVERIFIED
+  - id: "FACE_D{dia}_R{corner_r}"
+    name: "D{dia}_FACEMILL_R{corner_r}"
+    common: {kind: face_mill, corner_r: 0.8}
+    fields: [dia, flutes, flute_len, stickout, holder_dia]
+    rows: [[40, 4, 8, 40, 38], [50, 5, 8, 40, 48], [63, 6, 8, 40, 48], [80, 7, 8, 50, 60]]
+
+  # ---- chamfer mills 90 degrees, solid carbide [G]
+  - id: "CHAMFER_D{dia}_90"
+    name: "D{dia}_CHAMFER_90"
+    common: {kind: chamfer_mill, point_angle: 90, flutes: 6}
+    fields: [dia, shank_dia, tip_dia, l1, flute_len]
+    rows: [[6, 6, 1.5, 57, 2.25], [8, 8, 2, 63, 3], [10, 10, 3, 72, 3.5], [12, 12, 3, 83, 4.5], [16, 16, 4, 92, 6], [20, 20, 6, 92, 7]]
+  # countersinks 90 degrees, DIN 335 C [W]
+  - id: "CSINK_D{dia}_90"
+    name: "D{dia}_COUNTERSINK_90"
+    common: {kind: chamfer_mill, point_angle: 90, flutes: 3, plunge_only: true}
+    fields: [dia, tip_dia, l1, shank_dia]
+    rows: [[6.3, 1.5, 45, 5], [8.3, 2, 50, 6], [10.4, 2.5, 50, 6], [12.4, 2.8, 56, 8], [16.5, 3.2, 60, 10], [20.5, 3.5, 63, 10], [25, 3.8, 67, 10], [31, 4.2, 71, 12]]
+
+  # ---- T-slot cutters, DIN 851 [Z], plus the 19 and 22 in-between sizes. `slot` = nominal DIN 650 slot; reach = l3
+  - id: "TSLOT_D{dia}_W{width}"
+    name: "D{dia}_TSLOT_W{width}"
+    common: {kind: t_slot_cutter}
+    fields: [dia, width, shank_dia, l1, reach, neck_dia, flutes, slot]
+    rows: [[11, 4, 10, 53.5, 13.5, 4, 6, 5], [12.5, 6, 10, 57, 17, 5, 6, 6], [16, 8, 10, 62, 22, 7, 6, 8], [18, 8, 12, 70, 25, 8, 6, 10],
+           [19, 9, 12, 71, 26, 8, 6, 8], [21, 9, 12, 74, 29, 10, 6, 12], [22, 10, 12, 75, 30, 10, 6, 10], [25, 11, 16, 82, 34, 12, 8, 14],
+           [32, 14, 16, 90, 42, 15, 8, 18], [40, 18, 25, 108, 52, 19, 10, 22], [50, 22, 32, 124, 64, 25, 10, 28]]
+
+# Stocked drill sizes: every 0.1 up to 10.5, then 0.5 with the usual tap and clearance sizes
+drill_sizes:
+  small: {steps: [[1, 10.5, 0.1], [11, 20, 0.5]], extra: [10.2, 11.2, 11.8]}
+  large: {steps: [[20.5, 40, 0.5]], extra: []}

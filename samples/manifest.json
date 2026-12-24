@@ -606,10 +606,10 @@
       0,
       -1
      ],
-     "depth": 25,
+     "depth": 26,
      "count": 3,
      "through": true,
-     "note": "port to gallery, below the 11.8 hole"
+     "note": "port to gallery, below the 11.8 hole; to where its wall ends"
     },
     {
      "type": "hole",
@@ -626,10 +626,10 @@
       1,
       0
      ],
-     "depth": 25,
+     "depth": 26,
      "count": 1,
      "through": true,
-     "note": "side port to gallery"
+     "note": "side port to gallery; to where its wall ends"
     },
     {
      "type": "hole",

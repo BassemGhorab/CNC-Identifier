@@ -1,0 +1,78 @@
+"""Turns the tables of catalogue.yaml into tools: the fields of the contract, everything else in `info`."""
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
+
+from .. import contracts as c
+
+HERE = Path(__file__).parent
+FIELDS = {**c.schemas.TOOL_FIELDS[0], **c.schemas.TOOL_FIELDS[1]}
+LISTS = {"noses": "nose_r", "corners": "corner_r", "widths": "width"}       # one row, several tools
+
+
+def _read(name):
+    return yaml.safe_load((HERE / name).read_text(encoding="utf-8"))
+
+
+@lru_cache
+def cutting_data():
+    return _read("cutting_data.yaml")
+
+
+def _sizes(rule):
+    dias = [round(a + i * step, 2) for a, b, step in rule["steps"] for i in range(round((b - a) / step) + 1)]
+    return sorted({*dias, *rule["extra"]})
+
+
+def _rows(family, sizes):
+    for row in family["rows"]:
+        base = {**family["common"], **dict(zip(family["fields"], row, strict=True))}
+        if "sizes" in family:
+            lo, hi = base.pop("from"), base.pop("to")
+            yield from ({**base, "dia": d} for d in sizes[family["sizes"]] if lo <= d <= hi)
+            continue
+        many = next((k for k in LISTS if k in base), None)
+        yield from ({**base, LISTS[many]: v} for v in base.pop(many)) if many else [base]
+
+
+def _length(t, shank):
+    """Fill in how far the tool sticks out of the holder, how deep it can work (`reach`) and the holder's diameter."""
+    kind, l1 = t["kind"], t.pop("l1", None)
+    if kind == "drill":
+        t.update(stickout=t["flute_len"], reach=round(t["flute_len"] - 1.5 * t["dia"], 2))      # room for the chips
+    elif kind in ("turn_id", "groove_id", "thread_id"):
+        t.setdefault("reach", t["shank"] * (6 if t.get("bar") == "E" else 4))
+        t["stickout"] = t["reach"]
+    elif l1:
+        held = 40 if kind in ("reamer", "tap") else shank.get(t.get("shank_dia"), 40)
+        t["stickout"] = l1 - held
+        t.setdefault("reach", t["stickout"])
+        t["reach"] = min(t["reach"], t["stickout"])
+    if kind == "face_mill":
+        t["reach"] = t["stickout"]
+    if kind == "ball_mill":
+        t["corner_r"] = t["dia"] / 2
+    if "shank" in t:
+        t["shank_dia"] = t.pop("shank")
+    if "stickout" in t and "min_bore" not in t and kind != "face_mill":
+        t.setdefault("shank_dia", t["dia"])
+
+
+@lru_cache
+def tools():
+    data, out = _read("catalogue.yaml"), []
+    sizes = {k: _sizes(v) for k, v in data["drill_sizes"].items()}
+    for family in data["families"]:
+        for t in _rows(family, sizes):
+            t = {k: v for k, v in t.items() if v is not None}
+            _length(t, data["shank_length"])
+            if "stickout" in t and "min_bore" not in t and "holder_dia" not in t:
+                t["holder_dia"] = next(d for shank, d in data["holders"] if t["shank_dia"] <= shank)
+            if "shape" in t:
+                t["insert"] = f"{t['shape']} {t['size'][:2]} {t['size'][2:]} {round(t['nose_r'] * 10):02d}"
+            words = {k: f"{v:g}" if isinstance(v, (int, float)) else v for k, v in t.items()}
+            words.update(nn=f"{round(t.get('nose_r', 0) * 10):02d}", use="{use}")
+            tool = {k: t.pop(k) for k in list(t) if k in FIELDS}
+            out.append({"catalogue": family["id"].format(**words), "name": family["name"].format(**words), **tool, "info": t})
+    return out

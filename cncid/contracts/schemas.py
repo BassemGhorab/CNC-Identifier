@@ -108,13 +108,13 @@ VERIFY = obj(
      "uncut": obj({"volume": NONNEG, "max": NONNEG}), "gouge": obj({"volume": NONNEG, "max": NONNEG}),
      "collisions": arr(obj({"op": OP_ID, "record": {"type": "integer"}, "kind": STR, "at": VEC}, {"info": INFO})),
      "features": arr(obj({"id": FEATURE_ID, "passed": BOOL, "uncut": NONNEG, "gouge": NONNEG}, {"note": STR}))},
-    {"warnings": arr(STR), "info": INFO})
+    {"corners": arr(obj({"feature": FEATURE_ID, "radius": POS, "at": VEC})), "warnings": arr(STR), "info": INFO})
 
 # the neutral toolpath, one record per line
 P = {"p": VEC}
 RECORDS = {
     "program": obj({"rec": STR, "contract": enum("cnci/1"), "part": STR, "units": enum("mm"), "stock": STOCK}, {"info": INFO}),
-    "setup": obj({"rec": STR, "id": OP_ID, "setup_from_part": MATRIX, "spindle": enum("main")}, {"info": INFO}),
+    "setup": obj({"rec": STR, "id": OP_ID, "setup_from_part": MATRIX, "spindle": enum("main")}, {"holding_z": RZ, "info": INFO}),
     "tool": obj({"rec": STR, **TOOL_FIELDS[0]}, TOOL_FIELDS[1]),
     "op": obj({"rec": STR, "n": OP_ID, "name": STR, "type": enum(*OPS), "mode": enum("turn", "mill"), "setup": OP_ID,
                "features": arr(FEATURE_ID, least=1), "t": OP_ID, "plane": PLANE, "feed_unit": enum("mm/rev", "mm/min")},

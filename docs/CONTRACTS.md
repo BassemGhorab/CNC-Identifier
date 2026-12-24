@@ -46,21 +46,30 @@ heights along the tool axis in the **PLANE** frame.
 - `depth` of a hole is the full-diameter depth from the mouth; a drilled tip is `tip` (its included angle) and not in `depth`.
 - `z` = `[front, back]` of a turned feature. An `od_step` runs from the shoulder in front to its own shoulder.
 - A shoulder face belongs to the smaller step it ends. Groove walls belong to the groove.
-- `turned_profile`: the finished half-section as `[radius, z]`, front to back, `outer` from the axis at the front to the
-  axis (or the bore) at the back; `inner` from the front of the bore to its back; `[]` if there is none. Grooves included.
+- `turned_profile`: the finished half-section as `[radius, z]`, front to back, `outer` from the axis (or
+  the edge of the bore) at the front to the same at the back; `inner` from the front of the bore to its back; `[]` if there is none. Grooves included.
 - `contour` of a milled feature: at the mouth, in PART coordinates, counter-clockwise **seen from the tool**.
+- `depth` of a hole that breaks into another one ends where the last of its wall ends, not where it first breaks through.
+- `size` = `[x, y]` in the frame of the plane whose tool cuts along `dir`.
+- Stacked holes measure `depth` from the shared outer mouth and carry `parent`.
+- Grouped features: `contour` belongs to `at[0]`; `info.contours` has one per position.
+- Steps and open pockets: `contour` is the open run of walls, with the removed material on its left.
+- `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 
 ## 5. plan.json
 
 - `leave` is material left for finishing: `x` per side for turning (a radius value), `wall` / `floor` for milling.
 - Every feature is in an operation or in `not_planned` with a reason. One operation uses one tool.
-- `holding.z` is the gripped zone, PART frame. No tool may enter it.
+- `holding.z` is the gripped zone, PART frame. No part of a tool may enter it, a drill's tip
+  included, not even in the middle of the stock. The plan must hold low enough for the tip of every through drill to break out.
 
 ## 6. tools.json
 
 - One assignment or one refusal per operation. A refusal names the reason and the closest tool.
 - `rpm` for constant speed; `css` (m/min) with `max_rpm` for constant surface speed.
+- `info.reach`: how deep the tool may work: longer than `flute_len` for a necked mill, shorter for a drill (room for the
+  chips). Missing = `flute_len`.
 - `lead_angle`: between the feed direction and the main cutting edge. With `insert_angle` it gives the free angle behind
   the nose: `180 - lead_angle - insert_angle`. A descending profile steeper than that needs another tool.
 
@@ -76,6 +85,8 @@ One JSON record per line: `program`, every `setup`, every `tool`, then operation
   rapid to each position at `clear`, feeds to `bottom`, and returns to `clear`.
 - `f` is in the `feed_unit` of its `op`.
 
+- `setup.holding_z`: the gripped zone from the plan, PART frame. The Verifier fails a tool that enters it.
+
 **The programmed point**
 
 | Tool | Point |
@@ -89,3 +100,8 @@ One JSON record per line: `program`, every `setup`, every `tool`, then operation
 
 `max` values are distances in mm from the finished surface. `passed` is true only without gouges, collisions and uncut
 material above `tolerance`. Pipeline rule: **no G-code is written when `passed` is false**, unless forced.
+
+**Sharp inner corners.** A design corner drawn with no radius cannot be cut sharp: an insert leaves its nose radius. Such a
+corner is accepted when what remains is a fillet of **0.4 mm radius or less**, and every one is listed in `corners` and
+shown to the user. It is an assumption about the drawing, not a pass by tolerance: anything larger, or any uncut material
+that is not such a corner fillet, fails as usual. A corner that the design gives a radius gets no allowance.

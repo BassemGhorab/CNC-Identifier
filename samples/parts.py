@@ -101,8 +101,8 @@ def manifold_block():
         trap="intersecting holes: the cylinders are interrupted and share edges",
         features=[hole(10, (-50, 0, -30), (1, 0, 0), 85, through=False, tip=118, note="gallery"),
                   hole(11.8, ports, (0, 0, -1), 15, through=False, tip=118, note="G1/4 tap drill"),
-                  hole(6, ports, (0, 0, -1), 25, through=True, note="port to gallery, below the 11.8 hole"),
-                  hole(6, (0, -30, -30), (0, 1, 0), 25, through=True, note="side port to gallery"),
+                  hole(6, ports, (0, 0, -1), 26, through=True, note="port to gallery, below the 11.8 hole; to where its wall ends"),
+                  hole(6, (0, -30, -30), (0, 1, 0), 26, through=True, note="side port to gallery; to where its wall ends"),
                   hole(6.6, mounts, (0, 0, -1), 50, through=True, note="M6 clearance")])
 
 

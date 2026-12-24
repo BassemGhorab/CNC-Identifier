@@ -11,7 +11,8 @@ def toolpath(part, features, plan, tools):
     """Assemble the neutral toolpath: headers here, the moves of each operation from the Turning or Milling stage."""
     from .toolpath import milling, turning
     records = [{"rec": "program", "contract": "cnci/1", "part": part["id"], "units": "mm", "stock": plan["stock"]}]
-    records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main"} for s in plan["setups"]]
+    records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main",
+                 "holding_z": s["holding"]["z"]} for s in plan["setups"]]
     records += [{"rec": "tool", **t} for t in tools["tools"]]
     by_op = {a["op"]: a for a in tools["assignments"]}
     by_t = {t["t"]: t for t in tools["tools"]}
