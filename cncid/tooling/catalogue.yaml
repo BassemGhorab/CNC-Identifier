@@ -178,7 +178,9 @@ families:
            [10, 133, 38], [11, 142, 41], [12, 151, 44], [13, 151, 44], [14, 160, 47], [15, 162, 50], [16, 170, 52], [18, 182, 56], [20, 195, 60]]
 
   # ---- machine taps, ISO coarse. Pitches ISO 261 and tap drills DIN 336 from memory but not in doubt.
-  # Shanks and lengths as DIN 371 (to M10) / DIN 376: UNVERIFIED, from memory
+  # Overall lengths and shanks of M4 to M12 agree with catalogue tables of DIN 371 (to M10) / DIN 376; thread lengths there
+  # are a little longer (M10: 24). UNVERIFIED, from memory: `reach` and the thinner neck behind the thread, taken as 0.88 of
+  # the tap drill in catalogue.py. Check the neck of the real tap before tapping deeper than its thread is long.
   - id: "TAP_M{dia}"
     name: "M{dia}_TAP"
     common: {kind: tap}

@@ -47,6 +47,8 @@ def _length(t, shank):
         t.setdefault("reach", t["shank"] * (6 if t.get("bar") == "E" else 4))
         t["stickout"] = t["reach"]
     elif l1:
+        if kind == "tap":                                                   # the neck behind the thread, thinner than the hole:
+            t["neck_dia"] = min(t["shank_dia"], round(0.88 * t["tap_drill"], 1))                # UNVERIFIED share, see the yaml
         held = 40 if kind in ("reamer", "tap") else shank.get(t.get("shank_dia"), 40)
         t["stickout"] = l1 - held
         t.setdefault("reach", t["flute_len"] if kind.endswith("mill") and "flute_len" in t else t["stickout"])

@@ -204,6 +204,8 @@ def cutter(t):
     r, cr, kind, flute = t["dia"] / 2, t.get("corner_r", 0.0), t["kind"], t.get("flute_len", t.get("width", 1e9))
     if kind == "ball_mill":
         cr = r
+    if kind == "tap":                                           # the thread is meant to go into the wall; its core is not
+        r -= 0.5413 * t["pitch"]
 
     def cut(h):
         q = np.full(h.shape, r)
