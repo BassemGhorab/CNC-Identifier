@@ -1,0 +1,327 @@
+"""Area milling: clear everything that is not under the finished part, level by level.
+
+At a height z the cutter must keep clear of three things: the shadow of the finished part above z, the material outside the
+limit of the operation, and the holding zone. Together they are the walls. What is left of the stock outside them is cut
+with rings at growing distances from the walls, from far to near, so that open places are entered from outside."""
+import math
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Point, Polygon, box
+
+from ...contracts import frames
+from . import curves
+from .curves import Seg
+from .regions import enter, leads, ramp
+from .scene import AIR
+from .solid import FIT, outlines, polygons, thick
+
+SKIN = 2e-3
+STAIR = 1.2         # height of the stairs, square to the surface, that roughing leaves on a free-form surface
+PAST_END = 0.5      # how far a tilted tool cuts past the end of the part, into the stock that holds it
+
+
+class Level:
+    """Everything needed to clear one height."""
+
+    def __init__(self, s, z, d0, step, flat):
+        self.s, self.z, self.d0, self.step, self.ways = s, z, d0, step, {}
+        there = s.stock.above(z + 2 * SKIN)
+        self.rings, self.left = [], Polygon()
+        if there.is_empty:
+            return
+        x0, y0, x1, y1 = there.bounds
+        room = box(x0, y0, x1, y1).buffer(3 * d0 + 10, join_style="mitre")
+        shadow = s.view.shadow(z + SKIN / 4)
+        limit = box(*s.limit) if s.limit else room
+        beside = thick(there.difference(limit).difference(shadow.buffer(0.01)))
+        self.blocked = shapely.union_all([shadow, beside, _holding(s, z, room)], grid_size=1e-6)
+        self.blocked = shapely.union_all([p for p in polygons(self.blocked) if p.area > 1e-3] or [Polygon()])
+        centres = room.difference(self.blocked.buffer(d0 - 1e-3, 32))
+        # places too small for a helix, and round holes, which have their own operations
+        small = [p for p in polygons(centres) if (_size(p) < 0.2 * s.tool["dia"] or _is_hole(s, p, d0))
+                 and p.buffer(s.r).within(there.union(shadow).buffer(0.05))]
+        centres = centres.difference(shapely.union_all(small).buffer(1e-4)) if small else centres
+        self.reached = centres.buffer(flat, 32)
+        wanted = there.intersection(limit).difference(shadow)
+        self.left = thick(wanted.intersection(self.reached))
+        if self.left.is_empty:
+            return
+        self.walls = curves.Boundary(outlines(self.blocked, 0.015 if d0 > s.r + 0.05 else FIT)) if not self.blocked.is_empty else None
+        self.small = small
+        for exact in (True, False):
+            self.rings, self.swept = [], []
+            self._make_rings(flat, room, exact)
+            cut = shapely.union_all([curves.line_string(p).buffer(flat) for loops in self.rings for p in loops])
+            missed = thick(self.left.difference(cut), 0.05)
+            if missed.area < 0.05:
+                return                                              # later operations may rely on this material being gone
+        x, y = missed.representative_point().coords[0]
+        raise ValueError(f"operation {s.op['id']}: no complete path was found at height {z:.3f}, near X{x:.1f} Y{y:.1f} of its plane")
+
+    def _make_rings(self, flat, room, exact):
+        """rings[k] at d0 + k * step; swept[k] is what ring k and all rings further out have cleared. The exact offset can
+        lose a loop where the outline has tiny flaws; then rings of short chords, put back together to arcs, take over."""
+        if self.walls is None:                                      # nothing to keep clear of: inwards from the outline
+            self.walls, inner = _far_away(), self.left.convex_hull.buffer(self.s.r - self.step, join_style="mitre")
+            while not inner.is_empty:
+                self.rings.insert(0, outlines(inner))
+                inner = inner.buffer(-self.step, join_style="mitre")
+            gone = Polygon()
+            for loops in reversed(self.rings):
+                gone = shapely.union_all([gone, *(curves.line_string(p).buffer(flat - 0.01) for p in loops)])
+                self.swept.insert(0, gone)
+            return
+        while True:
+            d = self.d0 + len(self.rings) * self.step
+            far = self.left.difference(self.blocked.buffer(d - self.s.r, 32))
+            if self.rings and thick(far, 0.005).is_empty:
+                break
+            loops = self.walls.offset(d) if exact else outlines(self.blocked.buffer(d, 128))
+            loops = [p for p in loops if not self._in_small(p)]
+            if not loops:
+                break
+            self.rings.append(loops)
+            self.swept.append(room.difference(self.blocked.buffer(d, 32)).buffer(flat - 0.01, 32))
+
+    def _in_small(self, loop):
+        p = Point(loop[0].a.real, loop[0].a.imag)
+        return any(q.distance(p) < 0.01 for q in self.small)
+
+    def material(self, k):
+        """What is still there when ring k begins."""
+        return self.left.difference(self.swept[k + 1]) if k + 1 < len(self.swept) else self.left
+
+    def above(self, shape, last):
+        """Top of the material under the cutter when its centre is anywhere on `shape`."""
+        return self.s.stock.height(shape.buffer(self.s.r), self.z)
+
+
+def _far_away():
+    a, b, c = 1e5 + 0j, 1e5 + 1j, 1e5 + 1 + 0j
+    return curves.Boundary([[Seg(a, b), Seg(b, c), Seg(c, a)]])
+
+
+def _is_hole(s, p, d0):
+    """Is this just the room of the cutter's centre inside a drilled or bored hole along the tool?"""
+    x0, y0, x1, y1 = p.bounds
+    if abs((x1 - x0) - (y1 - y0)) > 0.1:
+        return False
+    for f in s.features.values():
+        if f["type"] not in ("hole", "bore") or "dir" in f and abs(frames.vector(s.m, f["dir"])[2]) < 0.9999:
+            continue
+        if f["type"] == "bore" and abs(s.m[2, 2]) < 0.9999:
+            continue
+        sizes = [f[k] - 2 * d0 for k in ("dia", "cbore_dia") if k in f]
+        if any(abs(x1 - x0 - size) < 0.1 for size in sizes):
+            for at in f.get("at", [[0, 0, 0]]):
+                x, y = frames.point(s.m, at)[:2]
+                if math.hypot((x0 + x1) / 2 - x, (y0 + y1) / 2 - y) < 0.05:
+                    return True
+    return False
+
+
+def _size(p):
+    x0, y0, x1, y1 = p.bounds
+    return max(x1 - x0, y1 - y0)
+
+
+def _holding(s, z, room):
+    """Walls that a tilted tool meets below the part: the gripped zone, and the stock between it and the end of the part."""
+    row, top, hang = s.grip
+    lean = math.hypot(row[0], row[1])
+    if lean < 1e-6:
+        return Polygon()
+    end = s.view.all.reshape(-1, 3) @ row[:3] + row[3]
+    level, u = max(top + hang - s.r * lean, float(end.min()) - PAST_END), np.array(row[:2]) / lean
+    p = -u * (row[2] * z + row[3] - level) / lean                   # nearest point of the line at that level
+    w = np.array([-u[1], u[0]]) * 9e3
+    return Polygon([p - w, p + w, p + w - u * 9e3, p - w - u * 9e3]).intersection(room.buffer(50))
+
+
+def clear_area(s, path):
+    """area_rough, area_finish, and every other shape that has no closed contour of its own."""
+    if s.view is None:
+        raise ValueError(f"operation {s.op['id']}: area milling needs the solid of the part")
+    leave, flat = s.op.get("leave", {}), s.r - s.tool.get("corner_r", 0)
+    if flat <= 0:
+        raise NotImplementedError(f"operation {s.op['id']}: clearing with a ball mill is not supported")
+    step = min(s.a.get("stepover", 0.8 * flat), 0.95 * flat)
+    finish = not s.op["type"].endswith("rough")
+    done = False
+    slope = 0 if finish else _slope(s)
+    for z in _heights(s, leave.get("floor", 0), slope):
+        level = Level(s, z, s.r + leave.get("wall", 0), step, flat)
+        if level.left.is_empty or not level.rings:
+            continue
+        _clear(path, level, finish)
+        s.removed(z, level.reached.buffer(-0.005))
+        done = True
+    if not done:
+        raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']} mm cutter finds nothing it can remove")
+
+
+def _slope(s):
+    """Largest step on a free-form surface that leaves no more than STAIR of material for the ball mill; 0 if there is none."""
+    ids = [int(f[1:]) for i in s.op["features"] if s.features[i]["type"] == "freeform_surface" for f in s.features[i]["faces"]]
+    own = np.isin(s.view.face, ids)
+    return STAIR / max(0.2, s.view.normal[own, 2].max()) if own.any() else 0
+
+
+def _heights(s, floor, fine):
+    """Every flat floor exactly, and steps of at most depth_of_cut between. After each step the stairs that it has left on a
+    free-form surface are cut into smaller ones, from below."""
+    stops = [z + floor for z in s.view.floors(s.limit) if s.bottom + 1e-4 < z and z + floor < s.top - 1e-4] + [s.bottom + floor]
+    out, last = [], s.top
+    for z in stops:
+        if last - z > 1e-4:
+            for level in s.levels(z, last):
+                out.append(level)
+                out += s.levels(level, last, fine)[-2::-1] if fine else []
+                last = level
+    return out
+
+
+def _clear(path, level, finish):
+    """Rings from far to near. A ring that has no part in air follows the one before it, or starts with its own way in."""
+    todo = []
+    for k, loops in enumerate(level.rings):
+        rest = level.material(k)
+        for loop in loops:
+            runs = stretches(level, loop, rest)
+            if runs != []:
+                todo.append((k, loop, runs, curves.line_string(loop), rest))
+    chained = False
+    while todo:
+        free = [t for t in todo if not any(u[0] == t[0] + 1 and u[3].distance(t[3]) < 1.05 * level.step for u in todo)]
+        wall = lambda t: finish and t[0] == 0
+        best = None
+        for t in free if chained else []:
+            if t[2] is None and not wall(t):
+                i, u = curves.nearest(t[1], path.p)
+                link = Seg(path.p, complex(t[1][i].at(u)))
+                if link.length < 3 * level.step and (link.length < 1e-3 or level.walls.free(link, level.d0)):
+                    if best is None or link.length < best[0]:
+                        best = link.length, t, curves.rotate(t[1], i, u)
+        if best:
+            _, t, loop = best
+            path.line(loop[0].a)
+            path.loop(loop)
+        else:
+            t = max(free, key=lambda t: (t[0], -t[3].distance(Point(path.p.real, path.p.imag)) if path.p is not None else 0))
+            k, loop, runs, _, rest = t
+            later = [u[3].buffer(level.s.r) for u in todo if u[0] > k]          # rings further out that are still to come
+            if later:
+                rest = shapely.union_all([rest, *later]).intersection(level.left)
+                runs = stretches(level, loop, rest)
+            if runs is None:
+                _closed(path, level, loop, k, rest, wall(t))
+            else:
+                here = path.p or 0
+                while runs:
+                    run = min(runs, key=lambda r: abs(r[0].a - here))
+                    runs = [r for r in runs if r is not run]
+                    _open(path, level, run, rest, wall(t))
+                    here = path.p
+        chained = t[2] is None
+        todo = [u for u in todo if u is not t]
+
+
+def gap(level, pts, rest):
+    """Distance of the edge of the cutter from the material in `rest`."""
+    pts = np.atleast_1d(pts)
+    return shapely.distance(rest, shapely.points(pts.real, pts.imag)) - level.s.r
+
+
+def stretches(level, loop, rest):
+    """The parts of a loop that cut, each from air to air; None when no part of the loop is in air."""
+    cells, near = [], rest.buffer(level.s.r + AIR)
+    for s in loop:
+        n = max(1, math.ceil(s.length))
+        if near.is_empty or (n > 1 and s.c is None and not near.intersects(LineString([(s.a.real, s.a.imag), (s.b.real, s.b.imag)]))):
+            cells.append((s, False, False))
+            continue
+        g = gap(level, s.at(np.arange(n + 1) / n), rest)
+        cells += [(s.part(i / n, (i + 1) / n), min(g[i], g[i + 1]) < AIR, min(g[i], g[i + 1]) < -0.01) for i in range(n)]
+    if not any(c for _, _, c in cells):
+        return []
+    if all(c for _, c, _ in cells):
+        return None
+    first = next(i for i, (_, c, _) in enumerate(cells) if not c)
+    runs = [[]]
+    for s, close, cut in cells[first:] + cells[:first]:
+        if close:
+            runs[-1].append((s, cut))
+        elif runs[-1]:
+            runs.append([])
+    return [curves.merge([s for s, _ in r]) for r in runs if any(c for _, c in r)]
+
+
+def _open(path, level, run, rest, wall):
+    """From air to air. Along a finished wall the cutter comes and goes on a small arc instead of straight down beside it."""
+    z, into, out = level.z, None, None
+    if wall:
+        for size in (level.s.r / 2, level.s.r / 4, 1.0):
+            a, b, v, w = run[0].a, run[-1].b, run[0].tangent(0), run[-1].tangent(1)
+            c, d = a + 1j * v * size, b + 1j * w * size
+            i, o = Seg(c - v * size, a, c), Seg(b, d + w * size, d)
+            if into is None and level.walls.free(i, level.d0) and gap(level, i.a, rest)[0] > AIR / 2:
+                into = i
+            if out is None and level.walls.free(o, level.d0):
+                out = o
+    segs = [*([into] if into else []), *run, *([out] if out else [])]
+    link = Seg(path.p, segs[0].a) if path.p is not None and path.z == z else None
+    if link and (link.length < 1e-3 or link.length < 3 * level.s.tool["dia"] and level.walls.free(link, level.d0)):
+        path.line(segs[0].a)
+    else:
+        path.down(segs[0].a, z, z)
+    path.loop(segs)
+
+
+def _closed(path, level, loop, k, rest, wall):
+    """A ring that cuts all the way round: from a place beside it that is already clear, else on a helix or a ramp."""
+    d, z = level.d0 + k * level.step, level.z
+    way = _way(level, loop, d, rest)
+    if way:
+        a, segs, b = way
+        link = Seg(path.p, a) if path.p is not None and path.z == z else None
+        if link and link.length < 3 * level.s.tool["dia"] and (link.length < 1e-3 or level.walls.free(link, level.d0)):
+            path.line(a)
+        else:
+            path.down(a, z, z)
+        path.line(segs[0].a)
+        path.loop(segs)
+        path.line(b)
+        return
+    last = level.s.top
+    if curves.polygon(loop).exterior.is_ccw:
+        loop = enter(path, level, loop, d, z, last, level.rings[k])
+    else:
+        loop = ramp(path, level, loop, z, last)
+    path.loop(loop)
+
+
+def _way(level, loop, d, rest):
+    """(point in air, moves from there round the loop, point in air), the shortest found."""
+    best = None
+    for start, into, over, out in leads(level, loop, d):
+        a = _to_air(level, into.a, (into.c - into.b) / abs(into.c - into.b), rest)
+        b = _to_air(level, out.b, (out.c - out.a) / abs(out.c - out.a), rest) if a is not None else None
+        if b is not None:
+            size = abs(a - into.a) + abs(b - out.b)
+            if best is None or size < best[0] - 1e-6:
+                best = size, a, [into, *curves.merge([*start, over]), out], b
+            if size < 2 * level.s.r:
+                break
+    return best and best[1:]
+
+
+def _to_air(level, p, way, rest):
+    x0, y0, x1, y1 = rest.bounds
+    t = np.arange(0, math.hypot(x1 - x0, y1 - y0) + 4 * level.s.r + 3 * AIR, 0.5)
+    clear = np.flatnonzero(gap(level, p + way * t, rest) >= AIR)
+    if not len(clear):
+        return None
+    out = p + way * t[clear[0]]
+    return out if clear[0] == 0 or level.walls.free(Seg(p, out), level.d0) else None
+

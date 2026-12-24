@@ -133,7 +133,10 @@ EM10 = {"t": 1, "catalogue": "x", "kind": "end_mill", "name": "D10", "dia": 10}
 
 def records_of(job):
     """With the headers and every contract check."""
-    return pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"])
+    records = pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"], job.get("solid"))
+    for s in records[0].get("info", {}).get("skipped", []):
+        raise ValueError(s["reason"])
+    return records
 
 
 def m01():
@@ -406,11 +409,9 @@ def test_refusals():
     job["plan"]["setups"][0]["holding"]["z"] = [-21.5, -33]                     # the tips of the 9 mm drill reach -23.2
     with pytest.raises(ValueError, match="holding zone"):
         records_of(job)
-    with pytest.raises(NotImplementedError, match="chamfer_mill"):
-        records_of(job_for(["chamfer_mill"], milled(rect(30, 30, 6)), block))
     with pytest.raises(ValueError, match="does not fit"):
         records_of(job_for(["pocket_rough"], milled(rect(9, 30, 4)), block))
     job = m01()
     job["plan"]["operations"][0]["bottom"] = -3                                 # would face away the top of the part
-    with pytest.raises(NotImplementedError, match="stands above"):
+    with pytest.raises(ValueError, match="stands above"):
         records_of(job)

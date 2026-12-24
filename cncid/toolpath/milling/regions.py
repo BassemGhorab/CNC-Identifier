@@ -46,6 +46,7 @@ class Region:
         if not self.rings:
             raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']} mm cutter does not fit into {fid}")
         self._roughed(fid)
+        self.swept = self.area.buffer(-self.d0, 32).buffer(flat - 0.005, 32)
 
     def _rings(self, body):
         rings = []
@@ -100,6 +101,7 @@ def _machine(s, path, region, clear, wall):
         if not rough:
             for loop in region.rings[0]:
                 wall(path, region, loop, z, last, linked=full)
+        s.removed(z, region.swept)
         last = z
 
 
@@ -130,13 +132,13 @@ def _clear_inside(path, region, rings, z, last):
             path.line(loop[0].a)
         else:
             t = max(free, key=lambda t: t[0])
-            loop = _enter(path, region, t[1], d0 + t[0] * region.step, z, last, rings[t[0]])
+            loop = enter(path, region, t[1], d0 + t[0] * region.step, z, last, rings[t[0]])
         todo = [u for u in todo if u is not t]
         path.loop(loop)
         here = True
 
 
-def _enter(path, region, loop, d, z, last, siblings=()):
+def enter(path, region, loop, d, z, last, siblings=()):
     """Down to z on a helix if there is room for one, else on a ramp along the loop. Returns the loop from there on."""
     s = region.s
     outer = [p for p in map(curves.polygon, siblings) if not p.is_empty]
@@ -161,10 +163,10 @@ def _enter(path, region, loop, d, z, last, siblings=()):
             loop = curves.rotate(loop, i, u)
             path.line(loop[0].a)
             return loop
-    return _ramp(path, region, loop, z, last)
+    return ramp(path, region, loop, z, last)
 
 
-def _ramp(path, region, loop, z, last):
+def ramp(path, region, loop, z, last):
     start, clear = _start_height(region, curves.line_string(loop), last)
     path.down(loop[0].a, max(start, z), clear)
     slope = max(RAMP, (start - z) / (15 * curves.length(loop)))
@@ -180,9 +182,9 @@ def _ramp(path, region, loop, z, last):
     return loop
 
 
-def _leads(region, loop, d):
+def leads(region, loop, d):
     """Possible starts on a wall loop: (loop from there, lead-in, overlap past the start, lead-out), the best first."""
-    order = sorted(range(len(loop)), key=lambda i: (loop[i].c is not None, -loop[i].length))
+    order = sorted(range(len(loop)), key=lambda i: (loop[i].c is not None, -loop[i].length))[:12]
     r = region.s.r
     for size in (r, r / 2, r / 4, r / 8):
         for i in order:
@@ -200,7 +202,7 @@ def _leads(region, loop, d):
 
 def _wall_inside(path, region, loop, z, last, linked):
     """Once round the wall, on and off along a quarter circle."""
-    for start, into, over, out in _leads(region, loop, region.d0):
+    for start, into, over, out in leads(region, loop, region.d0):
         link = Seg(path.p, into.a) if linked and path.p is not None and path.z == z else None
         if link and (link.length < 1e-3 or link.length < 2 * region.s.tool["dia"] and region.walls.free(link, region.d0)):
             path.line(into.a)
@@ -211,7 +213,7 @@ def _wall_inside(path, region, loop, z, last, linked):
         for s in (into, *curves.merge([*start, over]), out):
             path.seg(s)
         return
-    path.loop(_ramp(path, region, loop, z, last))
+    path.loop(ramp(path, region, loop, z, last))
 
 
 # ---- outside contours
@@ -261,7 +263,7 @@ def _wall_outside(path, region, loop, z, last, linked=False, d=None):
     key = id(loop)
     if key not in region.ways:
         best = None
-        for start, into, over, out in _leads(region, loop, d):
+        for start, into, over, out in leads(region, loop, d):
             a = _to_air(region, into.a, (into.c - into.b) / abs(into.c - into.b), d)
             b = _to_air(region, out.b, (out.c - out.a) / abs(out.c - out.a), d)
             if a is not None and b is not None:
@@ -276,7 +278,7 @@ def _wall_outside(path, region, loop, z, last, linked=False, d=None):
         path.loop(segs)
         path.line(b)
     else:
-        path.loop(_ramp(path, region, loop, z, last))
+        path.loop(ramp(path, region, loop, z, last))
 
 
 def _to_air(region, p, way, d):

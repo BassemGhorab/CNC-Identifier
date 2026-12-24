@@ -3,15 +3,27 @@
 scene.py   the operation in its plane: stock, holding, earlier work, features, and the recorder of the moves
 curves.py  exact offsets of line/arc contours
 regions.py clearing and finishing of pockets and outside contours
+area.py    everything else that is cut in levels: open shapes, steps, bosses, guided by the finished solid
+solid.py   the solid: its mesh, shadows, flat floors, outlines with true arcs
+stock.py   the material that earlier operations have left
 holes.py   drilling cycles and helical boring; facing is here
+edges.py   T-slots, chamfers, countersinks
+surface.py free-form surfaces
 """
 import math
 
+import numpy as np
 from shapely.geometry import box
+from shapely.ops import unary_union
 
+from ...contracts import frames
+from . import curves, stock
+from .area import clear_area
+from .edges import chamfer, t_slot
 from .holes import bore_mill, drill
 from .regions import contour, pocket
 from .scene import AIR, Path, Scene
+from .surface import raster, waterline
 
 
 def make(op, assignment, tool, job):
@@ -20,15 +32,44 @@ def make(op, assignment, tool, job):
         raise NotImplementedError(f"operation {op['id']}: {op['type']} is not supported by the milling stage yet")
     scene = Scene(op, assignment, tool, job)
     path = Path(scene)
-    MAKERS[op["type"]](scene, path)
+    maker = MAKERS[op["type"]]
+    if maker in (contour, pocket) and _open(scene):
+        maker = clear_area
+    maker(scene, path)
     moves = path.end()
     scene.check_holding(moves)
     return moves
 
 
+def _open(s):
+    """True when the shape is not bounded by its own contour alone, so that the solid itself has to be the guide."""
+    if s.view is None:
+        return False
+    fs = [s.features[i] for i in s.op["features"]]
+    closed = all("contour" in f and f["contour"]["closed"] and not f.get("open") for f in fs)
+    if closed and s.op["type"].startswith("contour"):
+        shapes = [curves.polygon(w.loops[0]).buffer(0.02) for _, w in s.contours(outside=True)]
+        return not s.view.shadow(s.bottom + 0.01).difference(unary_union(shapes)).is_empty
+    if not closed and s.op["type"] == "slot_mill" and not s.limit:
+        s.limit = _bounds(s, fs)
+    return not closed
+
+
+def _bounds(s, fs):
+    """The box around open slots, reaching through the margin of the stock where the slot does."""
+    pts = np.array([frames.point(s.m, g[k]) for f in fs for g in f["contour"]["segments"] for k in ("from", "to")])
+    part = s.view.tris[:, :, :2].reshape(-1, 2)
+    lo, hi = pts[:, :2].min(0), pts[:, :2].max(0)
+    lo = np.where(lo < part.min(0) + 0.01, s.corners[:, :2].min(0) - 1, lo)
+    hi = np.where(hi > part.max(0) - 0.01, s.corners[:, :2].max(0) + 1, hi)
+    return [*map(float, lo), *map(float, hi)]
+
+
 def face_mill(s, path):
     """Parallel strokes over all the stock above the face, always in +X and stepping to -Y: climb milling."""
     bottom = s.bottom + s.op.get("leave", {}).get("floor", 0)
+    if s.view and (s.limit or not s.view.shadow(bottom + 0.01).is_empty):
+        return clear_area(s, path)                                # something of the part stands above this face
     s.check_nothing_stands_above(bottom)
     flat = s.r - s.tool.get("corner_r", 0)
     step = min(s.a.get("stepover", flat), 1.9 * flat)
@@ -45,6 +86,7 @@ def face_mill(s, path):
             x0, _, x1, _ = area.intersection(_strip(area, y - s.r, y + s.r)).bounds
             path.down(complex(x0 - s.r - AIR, y), z, z)
             path.line(complex(x1 + s.r + AIR, y))
+    s.removed(bottom, stock.everywhere())
 
 
 def _strip(area, y0, y1):
@@ -52,6 +94,7 @@ def _strip(area, y0, y1):
     return box(x0 - 1, y0, x1 + 1, y1)
 
 
-MAKERS = {"face_mill": face_mill, "contour_rough": contour, "contour_finish": contour, "pocket_rough": pocket,
+MAKERS = {"face_mill": face_mill, "area_rough": clear_area, "area_finish": clear_area, "contour_rough": contour, "contour_finish": contour, "pocket_rough": pocket,
           "pocket_finish": pocket, "slot_mill": pocket, "bore_mill": bore_mill, "drill": drill, "spot_drill": drill,
-          "ream": drill, "tap": drill}
+          "ream": drill, "tap": drill,
+          "t_slot_mill": t_slot, "chamfer_mill": chamfer, "surface_finish": raster, "waterline_finish": waterline}

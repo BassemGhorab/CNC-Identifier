@@ -80,7 +80,7 @@ class Seg:
             return Seg(self.a + shift, self.b + shift)
         r = self.radius
         k = (r - d if self.ccw else r + d) / r
-        return Seg(self.c + (self.a - self.c) * k, self.c + (self.b - self.c) * k, self.c, self.ccw) if k * r > 1e-4 else None
+        return Seg(self.c + (self.a - self.c) * k, self.c + (self.b - self.c) * k, self.c, self.ccw) if k * self.length > 1e-4 else None
 
     def points(self, tol=0.002):
         """Points along the curve without the last one, within tol of it."""
@@ -90,11 +90,21 @@ class Seg:
         n = max(1, math.ceil(abs(self.sweep) / step))
         return list(self.at(np.arange(n) / n))
 
+    def box(self):
+        """((xmin, ymin), (xmax, ymax)); for an arc that of the whole circle if it turns far."""
+        if self.c is None or abs(self.sweep) < 0.1:
+            m = self.at(0.5)
+            pts, grow = (self.a, self.b, m), 0 if self.c is None else 0.01 * self.radius
+            return ((min(p.real for p in pts) - grow, min(p.imag for p in pts) - grow),
+                    (max(p.real for p in pts) + grow, max(p.imag for p in pts) + grow))
+        c, r = self.c, self.radius
+        return (c.real - r, c.imag - r), (c.real + r, c.imag + r)
+
     def samples(self, step=0.25):
         return self.at(np.linspace(0, 1, max(2, math.ceil(self.length / step) + 1)))
 
 
-def _crossings(p, q):
+def crossings(p, q):
     """Points that two curves may have in common; the caller checks that they are on both."""
     if p.c is None and q.c is None:
         u, v = p.b - p.a, q.b - q.a
@@ -173,14 +183,20 @@ class Boundary:
                 raw.append(s.offset(d))
                 t1, t2 = s.tangent(1), n.tangent(0)
                 turn = t1.conjugate() * t2
-                if turn.imag < -1e-6 or turn.real < -0.999999:                      # go round an outer corner
+                if turn.imag * d < -1e-4 or turn.real < -0.999999:                  # go round an outer corner
                     raw.append(Seg(s.b + 1j * d * t1, s.b + 1j * d * t2, s.b, False))
         raw = [s for s in raw if s is not None and s.length > 1e-5]
+        if not raw:
+            return []
         cuts = [[1.0] for _ in raw]
+        ends = np.array([e for s in raw for e in (s.a, s.b)])
+        for s, cut in zip(raw, cuts):                               # ends that lie on another curve
+            cut += [s.locate(complex(x)) for x in ends[s.dist(ends) < 1e-3]]
+        lo, hi = np.array([s.box() for s in raw]).transpose(1, 0, 2)
         for i, p in enumerate(raw):
-            for j in range(i + 1, len(raw)):
+            for j in np.flatnonzero(((lo[i + 1:] <= hi[i] + JOIN) & (hi[i + 1:] >= lo[i] - JOIN)).all(1)) + i + 1:
                 q = raw[j]
-                for x in (*_crossings(p, q), p.a, p.b, q.a, q.b):
+                for x in crossings(p, q):
                     tp, tq = p.locate(x), q.locate(x)
                     if abs(p.at(tp) - x) < 1e-3 and abs(q.at(tq) - x) < 1e-3:
                         cuts[i].append(tp)

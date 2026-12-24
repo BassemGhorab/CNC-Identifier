@@ -1,15 +1,29 @@
 """What one operation sees in its PLANE frame: stock, holding zone, the work done before it, and the features to cut."""
 import math
+from functools import cached_property
 
 import numpy as np
 from shapely.geometry import MultiPoint
 
 from ...contracts import frames
-from . import curves
+from . import curves, solid, stock
 from .curves import Seg
 
 SAFE = 10.0     # height of the first and the last point above all stock
 AIR = 2.0       # gap to solid material at rapid
+
+
+_last = {}
+
+
+def _remember(job):
+    """What the operations of one part have in common: the mesh of the solid, and what each of them has removed. Only the
+    last part is kept; it is known by its tools and solid, which are the same objects in every call."""
+    same = (job["tools"], job.get("solid"))
+    if not _last or any(a is not b for a, b in zip(_last["same"], same)):
+        _last.clear()
+        _last.update(same=same, gone={}, mesh=None, views={})
+    return _last
 
 
 class Scene:
@@ -20,10 +34,14 @@ class Scene:
         self.setup = self._setup(op)
         self.m = frames.plane_from_part(self.setup, op["plane"])
         self.features = {f["id"]: f for f in job["features"]["features"]}
+        self.limit = op.get("info", {}).get("limit")
         self.corners = self._stock_corners() @ self.m[:, :3].T + self.m[:, 3]
         done = [o["id"] for o in self.plan["operations"]].index(op["id"])
         cut = {a["op"] for a in job["tools"]["assignments"]}
         self.before = [o for o in self.plan["operations"][:done] if o["id"] in cut]     # refused operations cut nothing
+        self.memory = _remember(job)
+        self.gone = self.memory["gone"]                     # op id -> (op, its plane, what it has removed)
+        self.gone[op["id"]] = (op, self.m, [])
         self.solid_top = self._solid_top()
         self.safe = max(self.corners[:, 2].max(), op["top"]) + SAFE
         self.air = max(self.solid_top, op["top"]) + AIR
@@ -55,6 +73,35 @@ class Scene:
                 top = min(top, float(frames.point(self.setup["setup_from_part"], [0, 0, o["z_range"][1]])[2]))
         return top
 
+    @cached_property
+    def stock(self):
+        """The material in front of this operation."""
+        earlier = [self.gone[o["id"]][1:] for o in self.before if self.gone.get(o["id"], [None])[0] == o]
+        outline = None if "min" in self.plan["stock"] else stock.turned_outline(self.job, self.before)
+        return stock.Material(self.m, self.plan["stock"], outline, earlier)
+
+    @cached_property
+    def view(self):
+        """The finished solid from the side of the tool; None when the job has no solid."""
+        if self.job.get("solid") is None:
+            return None
+        if self.memory["mesh"] is None:
+            self.memory["mesh"] = solid.triangles(self.job["solid"].shape)
+        key = np.round(self.m, 9).tobytes()
+        if key not in self.memory["views"]:
+            self.memory["views"][key] = solid.View(self.memory["mesh"], self.m)
+        return self.memory["views"][key]
+
+    def removed(self, z, polygon):
+        """Remember that the material inside the polygon is gone down to z."""
+        levels = self.gone[self.op["id"]][2]
+        if polygon.is_empty:
+            return
+        if levels and levels[-1][0] > z and levels[-1][1].symmetric_difference(polygon).area < 1e-3:
+            levels.pop()
+        levels.append((z, polygon))
+        self.stock.own = levels
+
     def section(self, z):
         """Outline, seen from the tool, of the stock above height z (the stock is convex)."""
         up, down = self.corners[self.corners[:, 2] > z + 1e-6], self.corners[self.corners[:, 2] <= z + 1e-6]
@@ -83,9 +130,11 @@ class Scene:
 
     def holes(self):
         """Centres of all holes of the operation, nearest neighbour first."""
-        todo = []
-        for f in self.op["features"]:
+        todo = [complex(*frames.point(self.m, p)[:2]) for p in self.op.get("info", {}).get("at", [])]
+        for f in self.op["features"] if not todo else []:
             f = self.features[f]
+            if "at" not in f:
+                raise ValueError(f"operation {self.op['id']}: neither the plan nor {f['id']} says where the hole is")
             if "dir" in f and frames.vector(self.m, f["dir"])[2] ** 2 < 0.99999:
                 raise ValueError(f"operation {self.op['id']}: {f['id']} is not parallel to the tool")
             todo += [complex(*frames.point(self.m, p)[:2]) for p in f["at"]]
@@ -106,9 +155,9 @@ class Scene:
             view = frames.vector(self.m, f.get("dir", [0, 0, -1]))[2]
             if abs(view) < 0.99999:
                 raise ValueError(f"operation {self.op['id']}: {fid} is not square to the tool")
-            loops = [curves.oriented(self._loop(f["contour"]["segments"], view > 0), not outside)]
+            loops = [curves.oriented(self.loop(f["contour"]["segments"], view > 0), not outside)]
             if not outside:
-                loops += [curves.oriented(self._loop(i, view > 0), False) for i in f["contour"].get("islands", [])]
+                loops += [curves.oriented(self.loop(i, view > 0), False) for i in f["contour"].get("islands", [])]
             at = [complex(*frames.point(self.m, p)[:2]) for p in f.get("at", [[0, 0, 0]])]
             for p in at:
                 d = p - at[0]
@@ -116,7 +165,7 @@ class Scene:
                                                    for s in loop] for loop in loops])))
         return out
 
-    def _loop(self, segments, mirrored):
+    def loop(self, segments, mirrored):
         """`ccw` is given as seen from the feature's own side; from the other side it is reversed."""
         def xy(p):
             return complex(*frames.point(self.m, p)[:2])
@@ -139,12 +188,23 @@ class Scene:
                                      or (hi[:2] > np.array(inside[2:]) + 0.01).any()):
                 raise NotImplementedError(f"operation {self.op['id']}: face {face['id']} stands above the floor being cut")
 
+    @cached_property
+    def grip(self):
+        """(row, height, hang): row gives the height over the setup's holding of a plane point; the cutter's point must stay
+        `hang` above the gripped zone, so that its low side, shank and holder do too."""
+        row = frames.invert(frames.plane_from_setup(self.op["plane"]))[2]
+        top = max(frames.point(self.setup["setup_from_part"], [0, 0, z])[2] for z in self.setup["holding"]["z"])
+        lean, up, t = math.hypot(row[0], row[1]), max(0.0, row[2]), self.tool
+        reach = t.get("info", {}).get("reach", t.get("flute_len", 0))
+        hang = max(self.r * lean, t.get("shank_dia", 0) / 2 * lean - up * reach,
+                   t.get("holder_dia", 0) / 2 * lean - up * t.get("stickout", 0))
+        return row, top, hang
+
     def check_holding(self, moves):
-        """No tool in the gripped zone: the tool is a cylinder from its point upwards."""
-        lo, hi = sorted(self.setup["holding"]["z"])
-        row = frames.invert(self.m)[2]
-        reach = self.r * math.hypot(row[0], row[1])
-        last = None
+        """No part of the tool in the gripped zone."""
+        (row, top, hang), last = self.grip, None
+        if row[2] < -1e-9:
+            raise ValueError(f"operation {self.op['id']}: the tool would come from below; use the other setup")
         for m in moves:
             pts = [m["p"]] if "p" in m else [[*xy, m["bottom"]] for xy in m["at"]]
             if m["rec"] == "arc":
@@ -152,13 +212,11 @@ class Scene:
                 low_z = min(last[2], m["p"][2])
                 pts += [[q.real, q.imag, low_z] for q in Seg(a, b, c, m["ccw"]).samples()]
             last = pts[0]
-            for p in pts:
-                z = float(row[:3] @ p + row[3])
-                low = z - reach if row[2] > -1e-9 else -math.inf
-                high = z + reach if row[2] < 1e-9 else math.inf
-                if low < hi - 1e-6 and high > lo + 1e-6:
-                    raise ValueError(f"operation {self.op['id']} ({self.op['name']}): the tool would enter the holding zone "
-                                     f"Z{lo:g}..{hi:g} (part frame); it reaches Z{low if row[2] > -1e-9 else high:.3f}")
+            low = min(float(row[:3] @ p + row[3]) for p in pts) - hang
+            if low < top - 1e-6:
+                lo, hi = sorted(self.setup["holding"]["z"])
+                raise ValueError(f"operation {self.op['id']} ({self.op['name']}): the tool would enter the holding zone "
+                                 f"Z{lo:g}..{hi:g} (part frame) by {top - low:.3f} mm")
 
 
 def _round(p, z):
