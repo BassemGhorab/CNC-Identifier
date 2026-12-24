@@ -244,13 +244,16 @@ def _chain(pieces):
 
 
 def merge(loop):
-    """Undo needless splits."""
+    """Undo needless splits. Where walls overlap by a hair the pieces may go a hair forth and back: that goes away altogether,
+    because nothing is left of a line then, and an arc would be read as nearly a full circle."""
     out = []
     for s in loop:
         p = out[-1] if out else None
         if (p and (p.c is None) == (s.c is None) and abs(p.tangent(1) - s.tangent(0)) < 1e-6
                 and (p.c is None or p.c == s.c and p.ccw == s.ccw and abs(p.sweep + s.sweep) < math.pi)):
             out[-1] = Seg(p.a, s.b, p.c, p.ccw)
+            if out[-1].length < 1e-5 if p.c is None else abs(out[-1].sweep) > math.pi:
+                out.pop()
         else:
             out.append(s)
-    return out
+    return out or loop[:1]

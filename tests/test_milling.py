@@ -1,4 +1,5 @@
 """Milling: the moves are played back on a cloud of sample points, each holding the height of the material above it."""
+import cmath
 import math
 from pathlib import Path
 
@@ -7,6 +8,8 @@ import pytest
 
 from cncid import contracts as c
 from cncid import pipeline
+from cncid.toolpath.milling import curves
+from cncid.toolpath.milling.curves import Seg
 
 M01 = Path(__file__).parent.parent / "examples/M01_mounting_plate"
 TOL = 0.05
@@ -415,3 +418,16 @@ def test_refusals():
     job["plan"]["operations"][0]["bottom"] = -3                                 # would face away the top of the part
     with pytest.raises(ValueError, match="stands above"):
         records_of(job)
+
+
+def test_merging_pieces_that_go_a_hair_forth_and_back():
+    """Walls that overlap by a hair give such pieces: nothing without a length may come of them, and no full circle."""
+    a, b, far = 0j, 0.0002 + 0j, 5 + 0j
+    out = curves.merge([Seg(-3 - 3j, a), Seg(a, b), Seg(a - 0.0002, a), Seg(a, far)])
+    assert all(s.length > 1e-5 for s in out) and out[-1].b == far and curves.length(out) < 9.3
+    c, r = 0j, 1000.0                                                           # only on so large an arc are they merged at all
+
+    def arc(t0, t1):
+        return Seg(r * cmath.exp(1j * t0), r * cmath.exp(1j * t1), c, True)
+    out = curves.merge([Seg(r + 10 + 0j, r + 0j), arc(0, 3e-7), arc(-5e-7, -2e-7), arc(-2e-7, 0.1)])
+    assert curves.length(out) == pytest.approx(110, abs=0.01)

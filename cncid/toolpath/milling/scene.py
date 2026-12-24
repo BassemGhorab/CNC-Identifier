@@ -256,13 +256,15 @@ class Scene:
                                  f"Z{lo:g}..{hi:g} (part frame) by {top - low:.3f} mm")
 
 
-def _bodies(t, r):
-    """(name, height above the tip, radius, how close to a wall is too close) of what stands above the edges of a tool."""
+def _bodies(t, r, slim=False):
+    """(name, height above the tip, radius, how close to a wall is too close) of what stands above the edges of a tool; those
+    that are narrower than the cutter only if `slim`: they follow in its way."""
     edge = t.get("width") if t["kind"] == "t_slot_cutter" else t.get("flute_len", math.inf)
     reach, stick = max(edge, t.get("info", {}).get("reach", 0)), t.get("stickout", math.inf)
     bodies = [("shank", edge, reach, t.get("neck_dia", 0) / 2, 0.0), ("shank", reach, stick, t.get("shank_dia", 0) / 2, RUB),
               ("holder", stick, math.inf, t.get("holder_dia", 0) / 2, 0.0)]
-    return [(name, h, wide, rub) for name, h, end, wide, rub in bodies if h < end and (name == "holder" and wide or wide + rub > r + 1e-6)]
+    return [(name, h, wide, rub) for name, h, end, wide, rub in bodies
+            if h < end and wide and (name == "holder" or slim or wide + rub > r + 1e-6)]
 
 
 def _hit(s, z, lines, h, wide, rub):
@@ -314,7 +316,8 @@ def body_in_material(s, moves):
             way = list(zip(g.real, g.imag))
         add(min(a[2], p[2]), LineString(way) if tuple(way[0]) != tuple(way[-1]) else Point(way[0]))
         last = p
-    for name, h, wide, rub in _bodies(s.tool, s.r):
+    # levels are checked one by one in `cut`; the other operations must find free what stands higher than the flutes reach
+    for name, h, wide, rub in _bodies(s.tool, s.r, slim=not s.stock.own):
         bands = {}
         for z in sorted(z for z in ways if z + h < s.stock.top - 0.1):
             bands.setdefault(math.floor(z), []).append(z)

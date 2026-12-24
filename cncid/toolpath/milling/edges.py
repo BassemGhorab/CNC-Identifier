@@ -194,7 +194,10 @@ def beside(s, loop, d):
             x = min(curves.crossings(out[-1], q), key=lambda c: abs(c - p.b), default=None)
             if x is None or abs(out[-1].at(out[-1].locate(x)) - x) > 1e-3 or abs(q.at(q.locate(x)) - x) > 1e-3:
                 raise ValueError(f"operation {s.op['id']}: an inner corner of the edge is too small for the cutter")
-            out[-1], q = out[-1].part(0, out[-1].locate(x)), q.part(q.locate(x), 1)
+            t0, t1 = out[-1].locate(x), q.locate(x)
+            if t0 * out[-1].length < 1e-4 or (1 - t1) * q.length < 1e-4:    # one of them is trimmed away altogether
+                raise ValueError(f"operation {s.op['id']}: an inner corner of the edge is too small for the cutter")
+            out[-1], q = out[-1].part(0, t0), q.part(t1, 1)
         out.append(q)
     return out
 

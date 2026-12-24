@@ -690,3 +690,16 @@ def test_surface_that_neither_ball_nor_end_mill_reaches():
                                    ([-20, -20, -20], [20, 20, 0]), tools=[ball, {**EM10, "t": 2, "dia": 12}], top=-8.5, bottom=-11.5))
     reasons = [s["reason"] for s in pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"], job["solid"])[0]["info"]["skipped"]]
     assert len(reasons) == 2 and "finds nothing it can remove" in reasons[0] and "12 mm cutter does not fit" in reasons[1]
+
+
+@pytest.mark.parametrize("flutes, sound", [(5, False), (30, True)])
+def test_neck_of_a_ball_mill_stays_out_of_standing_stock(flutes, sound):
+    """No operation has roughed this dome: raw stock stands 9 above its foot. The neck is slimmer than the ball, but higher up than
+    the flutes reach nothing clears its way."""
+    ball = {**EM10, "kind": "ball_mill", "dia": 8, "corner_r": 4, "flute_len": flutes, "neck_dia": 7.6, "shank_dia": 8, "stickout": 50, "info": {"reach": 40}}
+    job, _ = dome_job(["surface_finish"], [ball])
+    if sound:
+        records_of(job)
+    else:
+        with pytest.raises(ValueError, match="shank .7.6 mm wide, 5 mm above the tip. would run into material"):
+            records_of(job)
