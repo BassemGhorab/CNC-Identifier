@@ -117,7 +117,11 @@ def _countersink(s, path):
     use = min(want, 0.9 * s.r)                                      # radius of the cutter that makes the rim
     low = z - (use - tip) / grow
     for c in s.holes():
-        clear = max(z, s.stock.height(_disc(c, want + 1), s.bottom)) + AIR
+        line = Point(c.real, c.imag).buffer(max(want - use, 1e-3), 32)     # where the axis of the cutter goes
+        if not _fits(s, line, low):
+            raise ValueError(f"operation {s.op['id']}: the {s.tool['dia']:g} mm countersink does not fit between the walls beside the hole near "
+                             f"X{c.real:.1f} Y{c.imag:.1f} of its plane")
+        clear = max(z, s.stock.height(_disc(c, max(want, want - use + s.r) + 0.5), s.bottom)) + AIR
         if want - use < 0.05:
             path.down(c, clear, clear)
             path.line(z=low, f=path.plunge)
@@ -151,7 +155,7 @@ def _edge(s, path, fid, loop, closed):
             else:
                 raise ValueError(f"operation {s.op['id']}: there is no room for the chamfer mill beside {fid}")
         return
-    run = beside(loop, d)
+    run = beside(s, loop, d)
     _check_cone(s, curves.line_string(run), z, fid)
     first, last = run[0], run[-1]
     a, u, b, v = first.a, first.tangent(0), last.b, last.tangent(1)
@@ -169,20 +173,20 @@ def _cut(s, path, segs, z):
     path.loop(segs)
 
 
-def beside(loop, d):
+def beside(s, loop, d):
     """An open run of curves moved to its left by d, or to its right if d < 0; corners are trimmed or rounded."""
-    out = [loop[0].offset(d)]
-    for p, n in zip(loop, loop[1:]):
-        q = n.offset(d)
-        if q is None or out[-1] is None:
-            raise ValueError("an inner corner is too small for the cutter")
+    moved = [g.offset(d) for g in loop]
+    if None in moved:
+        raise ValueError(f"operation {s.op['id']}: an inner corner of the edge is too small for the cutter")
+    out = [moved[0]]
+    for p, n, q in zip(loop, loop[1:], moved[1:]):
         turn = p.tangent(1).conjugate() * n.tangent(0)
         if turn.imag * d < -1e-4:
             out.append(Seg(out[-1].b, q.a, p.b, d < 0))
         elif turn.imag * d > 1e-4:
             x = min(curves.crossings(out[-1], q), key=lambda c: abs(c - p.b), default=None)
             if x is None or abs(out[-1].at(out[-1].locate(x)) - x) > 1e-3 or abs(q.at(q.locate(x)) - x) > 1e-3:
-                raise ValueError("an inner corner is too small for the cutter")
+                raise ValueError(f"operation {s.op['id']}: an inner corner of the edge is too small for the cutter")
             out[-1], q = out[-1].part(0, out[-1].locate(x)), q.part(q.locate(x), 1)
         out.append(q)
     return out

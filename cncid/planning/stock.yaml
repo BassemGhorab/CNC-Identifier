@@ -10,6 +10,7 @@ turning:
   dia_allowance_part: 0.01  # ... plus this share of the diameter
   face_allowance: 2     # at each end
   overlap: 2            # setup 1 cuts this far past the largest diameter
+  across_groove: [8, 1.5]    # ... unless they reach over a groove: so long, with that much contact, for light cuts
   jaw_clearance: [5, 1.5]   # between the deepest cut and the jaws: wanted, and least if the grip is short otherwise
   jaw_margin: 1         # the jaws stay this far from shoulders, chamfers and grooves
   min_grip: [15, 0.3]   # raw bar: at least this long, and this share of the free length
@@ -23,7 +24,9 @@ turning:
   min_bar: 10           # no boring bar goes into a smaller hole: its steps and edges are milled
   deep_bore: 5          # bores deeper than this many diameters are drilled to size, from both ends
   bore_overrun: 0.5     # through bores are bored this far past the end of the part ...
-  bar_overrun: 3        # ... and a boring bar needs this much room behind the end of its cut
+  bar_overrun: [3, 1.5] # ... and a boring bar needs this much room behind the end of its cut: wanted, and least if the grip is short
+  beside: 2             # so far beside a groove the stock may still be as high as the shoulder there
+  short_flat: 15        # the cutter for a flat gets no wider than one that is shorter than this
   profile_fall: 50      # steepest fall of the profile, in degrees from the axis, that a slim profile insert follows
   vee_slope: 70         # the same where the walls on both sides are no steeper than this
   recess_depth: 25      # deepest recess that a grooving insert reaches
@@ -41,6 +44,7 @@ milling:
   jaw_height: 50
   max_depth: 90         # a deeper outline is cut in two halves, one from each end
   side_clearance: 32    # from the axis of a tool at B90 to the grip; less for smaller B
+  swing: 8              # a bore that is milled needs that clearance from its middle, and what its radius exceeds this by
   side_reach: 32        # the same from the edge of an area that is cleared, where the cutter overhangs
   min_grip: [6, 0.15]   # setup 1: at least this deep, and this share of the part's height
   min_grip_finished: [3, 0.15]
@@ -53,7 +57,9 @@ milling:
   wall_room: 12         # clearing in front of a wall that is cut with the side of the tool
   into_raw: 11          # an area that ends at the raw stock is cleared up to this far into it: the radius of a 20 mm cutter and a bit
   into_raw_free: 6      # of that, what side_reach covers already; the rest moves the jaws further away
+  cone: 20              # no countersink cutter is pointed over more than this width
   slender: 8            # corners that are tighter than the depth of their area by this factor get a cutter of their own
+  long_cutter: 45       # deeper areas need a long cutter; floors higher up get a shorter one as well
   deep_slot: 5          # slots in an outline deeper than this many widths are cut in halves, from both ends
   deep_hole: 10         # through holes deeper than this many diameters are drilled from both ends
   halves_meet: 1        # so far past the middle

@@ -22,7 +22,8 @@ from .area import clear_area
 from .edges import chamfer, t_slot
 from .holes import bore_mill, drill
 from .regions import contour, pocket
-from .scene import AIR, Path, Scene
+from .scene import AIR, Path, Scene, body_in_material
+from .solid import bites
 from .surface import raster, waterline
 
 
@@ -33,11 +34,16 @@ def make(op, assignment, tool, job):
     scene = Scene(op, assignment, tool, job)
     path = Path(scene)
     maker = MAKERS[op["type"]]
-    if maker in (contour, pocket) and _open(scene):
+    if maker in (contour, pocket) and (_open(scene) or maker is pocket and _foot(scene)):
         maker = clear_area
     maker(scene, path)
+    if all(m["rec"] == "rapid" for m in path.moves):
+        raise ValueError(f"operation {op['id']}: a {tool['dia']} mm {tool['kind'].replace('_', ' ')} finds nothing it can remove")
     moves = path.end()
     scene.check_holding(moves)
+    trouble = body_in_material(scene, moves)
+    if trouble:
+        raise ValueError(f"operation {op['id']}: {trouble}")
     return moves
 
 
@@ -53,6 +59,21 @@ def _open(s):
     if not closed and s.op["type"] == "slot_mill" and not s.limit:
         s.limit = _bounds(s, fs)
     return not closed
+
+
+def _foot(s):
+    """True when the pocket is not as wide at its foot as its contour says. Then the solid is the guide, within the contour."""
+    if s.view is None:
+        return False
+    leave, shapes, bitten = s.op.get("leave", {}), [], False
+    for _, walls in s.contours(outside=False):
+        outer, *islands = [curves.polygon(w) for w in walls.loops]
+        shapes.append(outer.difference(unary_union(islands)))
+        centres = shapes[-1].buffer(-s.r - leave.get("wall", 0), 32)
+        bitten = bitten or any(bites(s, centres, z) for z in s.levels(s.bottom + leave.get("floor", 0)))
+    if bitten:
+        s.limit = unary_union(shapes).buffer(0.02)
+    return bitten
 
 
 def _bounds(s, fs):

@@ -14,9 +14,8 @@ from . import curves
 from .curves import Seg
 from .regions import enter, leads, ramp
 from .scene import AIR
-from .solid import FIT, outlines, polygons, thick
+from .solid import FIT, SKIN, outlines, polygons, profile, thick, wall
 
-SKIN = 2e-3
 STAIR = 1.2         # height of the stairs, square to the surface, that roughing leaves on a free-form surface
 PAST_END = 0.5      # how far a tilted tool cuts into the stock that holds the part, when the plan sets no limit
 
@@ -27,24 +26,34 @@ class Level:
     def __init__(self, s, z, d0, step, flat):
         self.s, self.z, self.d0, self.step, self.ways = s, z, d0, step, {}
         there = s.stock.above(z + 2 * SKIN)
-        self.rings, self.left = [], Polygon()
+        self.rings, self.left, self.tight = [], Polygon(), []
         if there.is_empty:
             return
         x0, y0, x1, y1 = there.bounds
         room = box(x0, y0, x1, y1).buffer(3 * d0 + 10, join_style="mitre")
         shadow = s.view.shadow(z + SKIN / 4)
-        limit = box(*s.limit) if s.limit else room
+        limit = room if s.limit is None else box(*s.limit) if isinstance(s.limit, (list, tuple)) else s.limit
         beside = thick(there.difference(limit).difference(shadow.buffer(0.01)))
-        self.blocked = shapely.union_all([shadow, beside, _holding(s, z, room)], grid_size=1e-6)
+        self.blocked = shapely.union_all([wall(s, z), beside, _holding(s, z, room)], grid_size=1e-6)
         self.blocked = shapely.union_all([p for p in polygons(self.blocked) if p.area > 1e-3] or [Polygon()])
         centres = room.difference(self.blocked.buffer(d0 - 1e-3, 32))
-        # places too small for a helix, and round holes, which have their own operations
-        small = [p for p in polygons(centres) if (_size(p) < 0.2 * s.tool["dia"] or _is_hole(s, p, d0))
-                 and p.buffer(s.r).within(there.union(shadow).buffer(0.05))]
+        # round holes have their own operations, and in some places there is no room for a helix
+        closed = [p for p in polygons(centres) if p.buffer(s.r).within(there.union(shadow).buffer(0.05))]
+        holes = [p for p in closed if _is_hole(s, p, d0, z)]
+        tight = [p for p in closed if _size(p) < 0.2 * s.tool["dia"] and p not in holes]
+        small = holes + tight
         centres = centres.difference(shapely.union_all(small).buffer(1e-4)) if small else centres
         self.reached = centres.buffer(flat, 32)
         wanted = there.intersection(limit).difference(shadow)
-        self.left = thick(wanted.intersection(self.reached))
+        self.tight = [q for q in (thick(wanted.intersection(p.buffer(flat, 32))) for p in tight) if q.area > 1]
+        floor = self.left = thick(wanted.intersection(self.reached))
+        self.cleared, corner = [(z, self.reached)], s.tool.get("corner_r", 0)
+        if corner:                                                  # above its rounded corner the cutter is wider
+            beyond = centres.buffer(s.r, 32)
+            self.cleared.append((z + corner, beyond))
+            for h, inset in profile(s.tool)[1:]:                    # also what lies only against the rounded corner
+                side = s.stock.above(z + h + 2 * SKIN).intersection(limit).difference(s.view.shadow(z + h + SKIN))
+                self.left = self.left.union(thick(side.intersection(centres.buffer(s.r - inset, 32))))
         if self.left.is_empty:
             return
         self.walls = curves.Boundary(outlines(self.blocked, 0.015 if d0 > s.r + 0.05 else FIT)) if not self.blocked.is_empty else None
@@ -53,7 +62,7 @@ class Level:
             self.rings, self.swept = [], []
             self._make_rings(flat, room, exact)
             cut = shapely.union_all([curves.line_string(p).buffer(flat) for loops in self.rings for p in loops])
-            missed = thick(self.left.difference(cut), 0.05)
+            missed = thick(floor.difference(cut), 0.05)
             if missed.area < 0.05:
                 return                                              # later operations may rely on this material being gone
         x, y = missed.representative_point().coords[0]
@@ -102,21 +111,28 @@ def _far_away():
     return curves.Boundary([[Seg(a, b), Seg(b, c), Seg(c, a)]])
 
 
-def _is_hole(s, p, d0):
-    """Is this just the room of the cutter's centre inside a drilled or bored hole along the tool?"""
+def _is_hole(s, p, d0, z):
+    """Is this just the room of the cutter's centre inside a hole along the tool that another operation makes, as deep as z?"""
     x0, y0, x1, y1 = p.bounds
-    if abs((x1 - x0) - (y1 - y0)) > 0.1:
+    if abs((x1 - x0) - (y1 - y0)) > 0.1 or p.interiors:
         return False
     for f in s.features.values():
-        if f["type"] not in ("hole", "bore") or "dir" in f and abs(frames.vector(s.m, f["dir"])[2]) < 0.9999:
+        if f["type"] not in ("hole", "bore") or f["id"] in s.op["features"] or not any(
+                f["id"] in o["features"] for o in s.plan["operations"] if o["id"] != s.op["id"]):
             continue
-        if f["type"] == "bore" and abs(s.m[2, 2]) < 0.9999:
+        way = frames.vector(s.m, f.get("dir", [0, 0, 1]))[2]
+        if abs(way) < 0.9999:
             continue
-        sizes = [f[k] - 2 * d0 for k in ("dia", "cbore_dia") if k in f]
-        if any(abs(x1 - x0 - size) < 0.1 for size in sizes):
+        for size, deep in ((f.get("dia"), f.get("depth")), (f.get("cbore_dia"), f.get("cbore_depth"))):
+            if size is None or abs(x1 - x0 - size + 2 * d0) > 0.1:
+                continue
             for at in f.get("at", [[0, 0, 0]]):
-                x, y = frames.point(s.m, at)[:2]
-                if math.hypot((x0 + x1) / 2 - x, (y0 + y1) / 2 - y) < 0.05:
+                x, y, mouth = frames.point(s.m, at)
+                if "z" in f:                                        # a bore: from the front to the back
+                    low = min(frames.point(s.m, [0, 0, v])[2] for v in f["z"])
+                else:
+                    low = -math.inf if f.get("through") else min(mouth, mouth + way * (deep or 0))
+                if low < z + 0.01 and math.hypot((x0 + x1) / 2 - x, (y0 + y1) / 2 - y) < 0.05:
                     return True
     return False
 
@@ -151,15 +167,23 @@ def clear_area(s, path):
         raise NotImplementedError(f"operation {s.op['id']}: clearing with a ball mill is not supported")
     step = min(s.a.get("stepover", 0.8 * flat), 0.95 * flat)
     finish = not s.op["type"].endswith("rough")
-    done = False
+    done, tight = False, []
     slope = 0 if finish else _slope(s)
     for z in _heights(s, leave.get("floor", 0), slope):
         level = Level(s, z, s.r + leave.get("wall", 0), step, flat)
+        tight += [(q, z) for q in level.tight]
         if level.left.is_empty or not level.rings:
             continue
         _clear(path, level, finish)
-        s.removed(z, level.reached.buffer(-0.005))
+        for height, gone in reversed(level.cleared):
+            s.removed(height, gone.buffer(-0.005))
         done = True
+    while tight:                                                    # what stays there is never left in silence
+        q, z = tight.pop()
+        tight = [t for t in tight if not t[0].intersects(q)]
+        x, y = q.representative_point().coords[0]
+        s.warn(f"{q.area:.0f} mm2 near X{x:.1f} Y{y:.1f} of its plane stay uncut above height {z:.2f}: too little room there for a "
+               f"{s.tool['dia']:g} mm cutter to go down")
     if not done:
         raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']} mm cutter finds nothing it can remove")
 
@@ -172,9 +196,13 @@ def _slope(s):
 
 
 def _heights(s, floor, fine):
-    """Every flat floor exactly, and steps of at most depth_of_cut between. After each step the stairs that it has left on a
+    """Every flat floor exactly, the upper edge of every rounding or slope, so that the wall above it is cut on its own line,
+    and steps of at most depth_of_cut between. After each step the stairs that it has left on a
     free-form surface are cut into smaller ones, from below."""
-    stops = [z + floor for z in s.view.floors(s.limit) if s.bottom + 1e-4 < z and z + floor < s.top - 1e-4] + [s.bottom + floor]
+    limit = getattr(s.limit, "bounds", s.limit)
+    stops = [z + floor for z in s.view.floors(limit) if s.bottom + 1e-4 < z] + [s.bottom + floor]
+    stops += [z for z in s.view.slope_tops(limit) if z > s.bottom + floor + 1e-4 and all(abs(z - v) > 0.05 for v in stops)]
+    stops = sorted((z for z in stops if z < s.top - 1e-4 or z == s.bottom + floor), reverse=True)
     out, last = [], s.top
     for z in stops:
         if last - z > 1e-4:

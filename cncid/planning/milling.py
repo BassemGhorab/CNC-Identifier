@@ -144,6 +144,36 @@ class Milling:
             return [(n, Cut(rank, f"{kind}_rough", f"{name}_ROUGH", ids, UP, top, bottom, low, {"leave": {**rule["leave"], "floor": floor}})),
                     (n, Cut(rank, f"{kind}_finish", f"{name}_FINISH", ids, UP, top, bottom, low))]
 
+        def cleared(n, fs, top, low, floor):
+            """One area for all of these; then what its cutter cannot do in one go: tight corners, rounded feet, edges on a wall."""
+            made = pair(n, "area", fs, top, low, floor=floor)
+            deep, more = min(-low, self.length), []
+            round_feet = [f for f in fs if f.get("floor_r") and "depth" in f]
+            if round_feet and (deep > rule["slender"] * min(f["floor_r"] for f in round_feet) or any(
+                    f["type"] in ("pocket", "slot", "step") and (not f.get("floor_r") or f.get("info", {}).get("sharp_foot")) for f in fs)):
+                for _, c in made:
+                    c.more["info"] = {"floor_r": 0}
+                for f in round_feet:
+                    more += self.live.foot(f, n) or [(n, replace(pair(n, "area", [f], None, num(deepest(n, [f])))[1][1], name="AREA_FOOT", rank=BODY + 0.2,
+                                                                  top=num(deepest(n, [f]) + f["depth"]), more={"info": {"floor_r": f["floor_r"]}}))]
+            for f in self.fs:                                   # where a slope meets a wall, the steps of the area would show
+                if f["type"] == "angled_face" and 0.1 < -self.live.tilt(n, f["dir"]) < 0.99 and not f.get("info", {}).get("wall"):
+                    edge = num(self.live.view(n, [0, 0, -1.0 if (n == 1) == side.front_first else 1.0])[1](max(
+                        self.live._corners(f), key=lambda p: -self.live.depth_in(n, p)))[2])
+                    if low + 1 < edge < -1:
+                        more.append((n, replace(pair(n, "area", fs, top, edge)[1][1], name="AREA_EDGE", rank=BODY + 0.2, more={"info": {"floor_r": 0}})))
+            levels = {}                                         # shallow floors beside a deep outline: a cutter that long is not sharp enough
+            for f in fs:
+                if "depth" in f and f["type"] in ("boss", "step", "pocket", "slot"):
+                    levels.setdefault(num(deepest(n, [f])), []).append(f)
+            for level, own in levels.items():
+                rest = made if level < low + 1 else pair(n, "area", own, top, level, floor=floor)
+                again = remains(rest, [f for f in own if f["type"] == "boss"])
+                if not again and level > low + 1 and deep > rule["long_cutter"]:
+                    again = [(m, replace(c, name=c.name.replace("AREA", "AREA_REST"), rank=BODY + 0.1)) for m, c in rest]
+                more += again
+            return [*made, *corners(n, fs, low), *more]
+
         def deepest(n, fs):
             view = self.live.view(n, [0, 0, -1.0 if (n == 1) == side.front_first else 1.0])[1]
             return min(view(f["at"][0])[2] - f["depth"] if "depth" in f else min(view(p)[2] for p in self.live._corners(f)) for f in fs)
@@ -166,15 +196,15 @@ class Milling:
         if merged:
             low = min(-max([b for _, b in spans], default=self.length), deepest(1, areas[1]))
             low = -self.cut_to if low < -self.cut_to else low
-            made = pair(1, "area", [*outlines, *areas[1]], level[1], low - (rule["overcut"] if low < -self.cut_to + EPS else 0),
-                        floor=rule["leave"]["floor"])
-            out += [*made, *remains(made, areas[1]), *corners(1, areas[1], low)]
+            out += cleared(1, [*outlines, *areas[1]], level[1], low - (rule["overcut"] if low < -self.cut_to + EPS else 0), rule["leave"]["floor"])
         rest = [f for f, (_, b) in zip(outlines, spans) if b > self.cut_to + EPS]
         if areas[2] and not surfaces[2] or rest:
             low = deepest(2, areas[2]) if areas[2] and not surfaces[2] else 0.0
             low = min(low, -(self.length - self.cut_to) - rule["overcut"] if rest else 0)
-            made = pair(2, "area" if areas[2] and not surfaces[2] else "contour", [*rest, *([] if surfaces[2] else areas[2])], level[2], low, floor=rule["leave"]["floor"] if areas[2] else 0)
-            out += [*made, *remains(made, areas[2]), *([] if surfaces[2] else corners(2, areas[2], low))]
+            if areas[2] and not surfaces[2]:
+                out += cleared(2, [*rest, *areas[2]], level[2], low, rule["leave"]["floor"])
+            else:
+                out += pair(2, "contour", rest, level[2], low, floor=rule["leave"]["floor"] if areas[2] else 0)
         for f in self.fs:
             found = channel(f, self.part["faces"]) if f["type"] == "outer_profile" and axial(f) else None
             if found:                                           # slots in the outline, from the end where they are less deep
@@ -185,6 +215,9 @@ class Milling:
                 for n, deep in ways:
                     out += [(n, replace(c, name=f"SLOT_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": found[0]}}))
                             for _, c in pair(n, "area", [f], level[n], -deep - rule["overcut"])]
+        for f in self.fs:
+            if f["type"] == "outer_profile" and axial(f):
+                out += self.live.notches(f, self.cut_to)
         for n in (1, 2):
             if surfaces[n]:
                 out += self.surface(n, surfaces[n], areas[n], level[n], deepest, n == 1 and not outlines)

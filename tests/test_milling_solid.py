@@ -8,10 +8,11 @@ import numpy as np
 import pytest
 import shapely
 from shapely.geometry import box
-from test_milling import EM10, Sim, circle, cloud, job_for, milled, records_of, rect, rounded_rect
+from test_milling import EM10, Sim, circle, cloud, job_for, milled, records_of, rect, round_contour, rounded_rect
 
 from cncid import contracts as c
 from cncid import features, geometry, pipeline, planning, tooling, verify
+from cncid.toolpath import milling
 from cncid.toolpath.milling import curves, solid, surface
 
 SAMPLES = Path(__file__).parent.parent / "samples/parts"
@@ -341,3 +342,181 @@ def test_section_of_stock_cut_from_another_side():
     g = m.section(10)                                                           # at x = 10 the part y < 5, z > -8 is gone
     assert g.area == pytest.approx(40 * 20 - 25 * 8) and not g.contains(shapely.Point(4, 0)) and g.contains(shapely.Point(4, 10))
     assert m.height(box(1, -10, 7, 0)) == pytest.approx(0, abs=1.01) and m.height(box(1, 6, 7, 10)) == pytest.approx(20, abs=1e-3)
+
+
+# ---- what must never happen in silence
+
+def wheel():
+    """A disc with a ring cut out between its rim and a hub, 18 deep; the first 2 mm are wider open as a turned bore."""
+    return cad.fuse(cad.cut(cad.drill(100, (0, 0, -0.5), (0, 0, -1), 29.5), cad.drill(80, (0, 0, 0), (0, 0, -1), 18)),
+                    cad.drill(30, (0, 0, -2.5), (0, 0, -1), 20))
+
+
+@pytest.mark.parametrize("deep", [-2, -18])
+def test_a_ring_is_not_taken_for_a_hole_of_another_operation(deep):
+    job = job_for(["area_finish", "bore_mill"], {"type": "boss"}, ([-50, -50, -30], [50, 50, 0]), bottom=-18)
+    job["features"]["features"].append({"id": "F2", "type": "bore", "dia": 80, "z": [0, deep]})
+    job["plan"]["operations"][1].update(features=["F2"], dia=80, info={"at": [[0, 0, 0]]})
+    del job["tools"]["assignments"][1]                              # the second one is only planned here
+    sim = Sim(cloud((-50, -50, 50, 50)), 0)
+    sim.run(records_of(with_solid(wheel(), job)))
+    rho = np.hypot(*sim.pts.T)
+    assert np.allclose(sim.h[(rho > 15.1) & (rho < 39.9)], -18, atol=1e-6)
+
+
+def test_a_place_too_tight_for_the_cutter_is_named():
+    part = cad.cut(cad.box(-30, 30, -20, 20, -20, 0), cad.box(-25, -5, -10, 10, -8, 1, r=6), cad.box(8, 18.5, -5.25, 5.25, -8, 1, r=5.2))
+    job = job_for(["area_finish"], {"type": "step"}, ([-30, -20, -20], [30, 20, 0]), bottom=-8)
+    job = with_solid(part, job)
+    milling.make(job["plan"]["operations"][0], job["tools"]["assignments"][0], EM10, job)
+    assert len(job["warnings"]) == 1 and "near X1" in job["warnings"][0] and "too little room" in job["warnings"][0]
+
+
+def test_holder_and_shank_are_kept_out_of_the_stock_beside_the_cut():
+    part = cad.cut(cad.box(-40, 40, -30, 30, -50, 0), cad.box(-10, 10, -31, 31, -30, 1))
+    for more, trouble in (({}, None), ({"stickout": 25, "holder_dia": 40}, "holder"), ({"flute_len": 20, "shank_dia": 14, "stickout": 60}, "shank"),
+                          ({"stickout": 35, "holder_dia": 40}, None)):
+        job = with_solid(part, job_for(["slot_mill"], {**milled(rect(20, 60, 0)), "type": "slot", "open": True},
+                                       ([-40, -30, -50], [40, 30, 0]), tools=[{**EM10, **more}], bottom=-30))
+        if trouble:
+            with pytest.raises(ValueError, match=trouble):
+                records_of(job)
+        else:
+            records_of(job)
+
+
+def test_an_edge_that_cannot_be_followed_and_an_empty_operation_are_refused():
+    corner = {"closed": False, "segments": [{"kind": "arc", "from": [3, 0, 0], "to": [0, 3, 0], "centre": [0, 0, 0], "ccw": True}]}
+    f = {"type": "fillet", "corner_r": 1, "contour": corner, "info": {"material": "right"}}
+    ball = {**EM10, "kind": "ball_mill", "dia": 12}
+    with pytest.raises(ValueError, match="too small for the cutter"):
+        records_of(with_solid(cad.box(-20, 20, -20, 20, -40, -20), job_for(["surface_finish"], f, ([-20, -20, -40], [20, 20, 0]), tools=[ball], bottom=-15)))
+    s, _ = stepped()
+    job = job_for(["waterline_finish"], {"type": "freeform_surface", "faces": ["f1"]}, ([-45, -30, -40], [45, 30, 0]), top=-1, bottom=-1.5)
+    with pytest.raises(ValueError):
+        records_of(with_solid(s, job))
+
+
+def test_countersink_wider_than_the_pocket_around_it_is_refused():
+    part = cad.cut(cad.box(-30, 30, -30, 30, -30, 0), cad.box(-6, 6, -6, 6, -10, 1, r=2), cad.drill(5, (0, 0, -10), (0, 0, -1), 21),
+                   cad.box(12, 28, -8, 8, -10, 1, r=2), cad.drill(5, (20, 0, -10), (0, 0, -1), 21))
+    big = {**V90, "dia": 14}
+    for x, fits in ((20, True), (0, False)):
+        job = job_for(["chamfer_mill"], {"type": "hole", "at": [[x, 0, -10]]}, ([-30, -30, -30], [30, 30, 0]), tools=[big], top=-10, bottom=-11)
+        job["plan"]["operations"][0].update(dia=7, info={"angle": 90, "hole_dia": 5})
+        if fits:
+            assert all(r["p"][2] > 0 for r in moves(records_of(with_solid(part, job))) if r["rec"] == "rapid")
+        else:
+            with pytest.raises(ValueError, match="does not fit"):
+                records_of(with_solid(part, job))
+
+
+@pytest.mark.parametrize("corner_r, left", [(0, 0.7), (1.0, 0.0)])
+def test_pocket_around_a_hub_with_a_rounded_foot(corner_r, left):
+    """The hub has R1 at its foot, the outer wall none. A square cutter stays off the rounding, a rounded one follows it."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    ring = BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, -9), gp_Dir(0, 0, 1)), 11, 1).Shape()
+    hub = cad.cut(cad.turned([(0, 0), (10, 0), (10, -9), (11, -9), (11, -12), (0, -12)]), ring)
+    hub = cad.fuse(hub, cad.turned([(0, 0), (10, 0), (10, -9), (0, -9)]))
+    part = cad.fuse(cad.cut(cad.box(-40, 40, -40, 40, -30, 0), cad.drill(60, (0, 0, 0), (0, 0, -1), 10)), hub)
+    f = milled(round_contour(60, (0, 0)), [round_contour(20, (0, 0))])
+    job = with_solid(part, job_for(["pocket_finish"], f, ([-40, -40, -30], [40, 40, 0]), tools=[{**EM10, "corner_r": corner_r}], bottom=-10))
+    sim = Sim(cloud((-40, -40, 40, 40), [lambda p: circle(p, 20, (0, 0)), lambda p: circle(p, 60, (0, 0))]), 0)
+    sim.run(records_of(job))
+    rho = np.hypot(*sim.pts.T)
+    want = np.where(rho < 10, 0, np.where(rho > 30, 0, np.where(rho < 11, -9 - np.sqrt(np.maximum(1 - (11 - rho) ** 2, 0)), -10)))
+    near = (np.abs(rho - 10) < 0.05) | (np.abs(rho - 30) < 0.05)
+    assert (sim.h - want)[~near].min() > -0.02                                  # neither goes into the rounding
+    foot = (rho > 10.05) & (rho < 10.95)
+    over = (sim.h - want)[foot].max()
+    assert (over < 0.05) if corner_r else (over > left)
+    assert (sim.h - want)[(rho > 11.05) & (rho < 28.9) & ~near].max() < 0.05
+
+
+def test_step_with_a_fillet_at_its_foot():
+    """A square cutter cuts the wall down to the fillet on its own line and stays off the fillet. A ball then follows only the
+    face named in info.faces, tilted half way between wall and floor."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    corner = cad.cut(cad.box(4, 10, -20, 20, -30, -24), BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(4, -21, -24), gp_Dir(0, 1, 0)), 6, 42).Shape())
+    part = cad.clean(cad.fuse(cad.box(-25, 25, -20, 20, -40, -30), cad.box(10, 25, -20, 20, -40, 0), corner))
+    tris, face = solid.triangles(part)
+    fillet = next(int(f) for f in np.unique(face) if np.ptp(tris[face == f][:, :, 0]) == pytest.approx(6, abs=1e-3)
+                  and np.ptp(tris[face == f][:, :, 2]) == pytest.approx(6, abs=1e-3) and tris[face == f][:, :, 2].max() < -23)
+    job = with_solid(part, job_for(["area_finish"], {"type": "step", "faces": ["f1"]}, ([-25, -20, -60], [25, 20, 0]), bottom=-30))
+    sim = Sim(cloud((-25, -20, 25, 20), [lambda p: p[:, 0] - 10]), 0)
+    sim.run(records_of(job))
+    x = sim.pts[:, 0]
+    want = np.where(x > 10, 0, np.where(x > 4, -24 - np.sqrt(np.maximum(36 - (x - 4) ** 2, 0)), -30))
+    near = np.abs(x - 10) < 0.05
+    assert (sim.h - want)[~near].min() > -0.01 and np.allclose(sim.h[x < 3.9], -30, atol=1e-6)
+    assert sim.h[(x > 5) & (x < 9.9)].max() == pytest.approx(-24, abs=1e-2)     # not a skin all the way up the wall
+    view = c.frames.plane_from_setup({"B": 45, "C": 180})
+    top, low = (c.frames.point(view, p)[2] for p in ((10, 0, -24), (4 + 18 ** 0.5, 0, -24 - 18 ** 0.5)))
+    job = with_solid(part, job_for(["surface_finish"], {"type": "step", "faces": ["f1"]}, ([-25, -20, -60], [25, 20, 0]), plane=(45, 180),
+                                   tools=[{**EM10, "kind": "ball_mill"}], top=float(top), bottom=float(low) - 0.01))
+    job["plan"]["operations"][0]["info"] = {"faces": [f"f{fillet}"]}
+    axis = c.frames.point(view, (4, 0, -24))
+    cuts = np.array([r["p"] for r in moves(records_of(job)) if r["rec"] == "line"])
+    off = np.hypot(cuts[:, 0] - axis[0], cuts[:, 2] + 5 - axis[2])               # the middle of the ball stays 1 from the axis
+    assert off.max() < 1.05 and (off > 0.98).mean() > 0.5
+
+
+@pytest.mark.parametrize("foot, corner_r, fits", [(0.5, 0.5, True), (0.5, 0, False), (1.0, 0.5, False), (0, 0, True), (0.3, 0.3, True), (0.5, 1.0, True)])
+def test_bore_with_a_rounded_foot(foot, corner_r, fits):
+    """A cutter with the same corner radius as the foot makes it; a sharper one would cut into it."""
+    r = [(6, 0), (6, -5, "r", foot), (0, -5), (0, 0)] if foot else [(6, 0), (6, -5), (0, -5), (0, 0)]
+    part = cad.cut(cad.box(-20, 20, -20, 20, -20, 0), cad.turned(r))
+    job = with_solid(part, job_for(["bore_mill"], {"type": "bore"}, ([-20, -20, -20], [20, 20, 0]), tools=[{**EM10, "corner_r": corner_r}], bottom=-5))
+    job["plan"]["operations"][0].update(dia=12, info={"at": [[0, 0, 0]]})
+    if fits:
+        records_of(job)
+    else:
+        with pytest.raises(ValueError, match="foot of the bore"):
+            records_of(job)
+
+
+def test_no_arc_is_too_small_for_three_decimals():
+    s = SimpleNamespace(a={"feed": 100}, safe=10, air=2)
+    from cncid.toolpath.milling.scene import Path as Moves
+    path = Moves(s)
+    path.rapid(10 + 0j, 0)
+    for r, turn in ((0.001, 0.5), (0.015, 0.25), (5.0, 1e-5), (0.5, 0.25)):
+        a, c = path.p, path.p - r
+        path.seg(curves.Seg(a, c + r * np.exp(2j * math.pi * turn), complex(c), True))
+    arcs = [m for m in path.moves if m["rec"] == "arc"]
+    assert len(arcs) == 1 and abs(arcs[0]["p"][0] - arcs[0]["centre"][0]) < 1e-3
+    ends = [m["p"] for m in path.moves]
+    assert all(math.dist(p, q) > 5e-5 for p, q in zip(ends, ends[1:]))
+
+
+@pytest.mark.parametrize("corner_r", [0, 1.0])
+def test_a_foot_larger_than_the_corner_of_the_cutter_is_made_in_steps(corner_r):
+    part = cad.cut(cad.box(-30, 30, -30, 30, -20, 0), cad.turned([(0, 0), (20, 0), (20, -8, "r", 2), (0, -8)]))
+    tris, face = solid.triangles(part)
+    foot = next(int(f) for f in np.unique(face) if tris[face == f][:, :, 2].max() < -5.9 and 1.9 < np.ptp(tris[face == f][:, :, 2]) < 2.1)
+    job = job_for(["pocket_finish", "waterline_finish"], {**milled(round_contour(40, (0, 0))), "faces": [f"f{foot}"]}, ([-30, -30, -20], [30, 30, 0]),
+                  tools=[{**EM10, "corner_r": corner_r}], bottom=-8)
+    job["plan"]["operations"][1].update(top=-6, info={"faces": [f"f{foot}"]})
+    job["tools"]["assignments"][1]["depth_of_cut"] = 0.2
+    sim = Sim(cloud((-30, -30, 30, 30), [lambda p: circle(p, 40, (0, 0))], step=0.25), 0)
+    sim.run(records_of(with_solid(part, job)))
+    rho = np.hypot(*sim.pts.T)
+    at = (rho > 18.02) & (rho < 19.9)
+    deep = np.hypot(rho[at] - 18, sim.h[at] + 6) - 2                             # square to the rounding: < 0 is left, > 0 is cut into it
+    assert deep.max() < 0.02 and deep.min() > -0.04
+
+
+@pytest.mark.parametrize("radius, foot", [(55, 0.5), (75, 5), (10, 1)])
+def test_mesh_lies_on_long_thin_roundings(radius, foot):
+    """The mesher alone goes up to ten times further off there than it is asked to."""
+    part = cad.turned([(0, 0), (radius + 10, 0), (radius + 10, -30), (radius, -30), (radius, -10, "r", foot), (0, -10)])
+    tris, face = solid.triangles(part)
+    ring = next(f for f in np.unique(face) if np.ptp(tris[face == f][:, :, 2]) == pytest.approx(foot, abs=1e-6))
+    t = tris[face == ring]
+    p = np.vstack([t.mean(1), ((t + np.roll(t, 1, axis=1)) / 2).reshape(-1, 3)])
+    off = np.hypot(np.hypot(p[:, 0], p[:, 1]) - (radius - foot), p[:, 2] + 10 + foot) - foot
+    assert np.abs(off).max() < 0.006
+    size = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    assert size.sum() / 2 == pytest.approx(math.pi ** 2 * foot * (radius - foot) + 2 * math.pi * foot ** 2, rel=1e-3)      # no gap, no overlap

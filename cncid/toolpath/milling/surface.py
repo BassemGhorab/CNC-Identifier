@@ -9,7 +9,7 @@ from . import curves
 from .curves import Seg
 from .edges import beside, sharp_edges
 from .regions import leads
-from .solid import joined, outlines
+from .solid import joined, outlines, wall
 
 RIDGE = 0.02        # height of the ridges between two passes of a ball
 ROUND = 0.008       # the same on a rounded edge
@@ -114,7 +114,7 @@ class DropCutter:
         np.maximum.at(best, i[over], here[over])
         most = here + np.hypot(dx / root + self.lean[k, 0], dy / root + self.lean[k, 1]) * self.wide[k]
         use = ~over | (most > best[i])
-        i, k = i[use], k[use]
+        i, k = np.divmod(np.unique(i[use] * len(self.t) + k[use]), len(self.t))    # a large triangle is found in many cells
         np.maximum.at(best, i, self._touch(x[i], y[i], self.t[k], self.n[k]))
 
     def _touch(self, x, y, t, n):
@@ -144,20 +144,39 @@ class DropCutter:
 
 
 def _faces(s):
-    """Triangles of the features of the operation, in the plane frame, that look at the tool."""
-    ids = {int(f[1:]) for i in s.op["features"] for f in s.features[i]["faces"]}
-    own = np.isin(s.view.face, list(ids))
+    """Triangles of the operation's features, or of only the faces in its info.faces, that look at the tool; in the plane frame."""
+    own = np.isin(s.view.face, list(_own_ids(s)))
     t, n = s.view.tris[own], s.view.normal[own]
     if not len(t):
         raise ValueError(f"operation {s.op['id']}: its surface does not look at the tool")
     return t, n
 
 
+def _own(s):
+    """The number of the face of each triangle that _faces gives."""
+    return s.view.face[np.isin(s.view.face, list(_own_ids(s)))]
+
+
+def _own_ids(s):
+    return {int(f[1:]) for f in s.op.get("info", {}).get("faces") or [f for i in s.op["features"] for f in s.features[i]["faces"]]}
+
+
+def _hollow(s, r):
+    """How much closer the passes must be, per triangle of the surface: in a hollow of radius R the ball touches R / (R - r)
+    times as far on as its middle moves, which makes the ridges R / (R - r) times as high."""
+    rate = {}
+    for f in s.job["part"].get("faces", []):
+        size = f.get("minor_radius") if f["surface"] == "torus" else f.get("radius")
+        if f["surface"] in ("cylinder", "torus", "sphere") and size and not f.get("outward", True):
+            rate[int(f["id"][1:])] = math.sqrt(size / max(size - r, size / 25)) if size > r - 0.02 else 5.0
+    return np.array([rate.get(int(k), 1.0) for k in _own(s)])
+
+
 def raster(s, path):
     """Passes to and fro over the surface, closer where it is steep across them."""
     if s.view is None or s.tool["kind"] != "ball_mill":
         raise ValueError(f"operation {s.op['id']}: surface finishing needs a ball mill and the solid of the part")
-    if all(s.features[i]["type"] == "fillet" for i in s.op["features"]):
+    if all(s.features[i]["type"] == "fillet" for i in s.op["features"]) and "faces" not in s.op.get("info", {}):
         return _roundings(s, path)
     tris, normal = _faces(s)
     r, rest = s.r, DropCutter(s.view.tris, s.view.normal, s.r)
@@ -166,13 +185,15 @@ def raster(s, path):
     open_ = tris[:, :, 2].max(1) > foot                             # an end mill goes round what lies below
     lean = np.hypot(normal[:, 0], normal[:, 1])[open_].max(initial=0.5)
     zone = joined(tris, -math.inf).buffer(r * lean + 0.05)          # as far out as the ball stands when it touches the edge
+    stands = tris[:, :, :2] + r * normal[:, None, :2]               # and nowhere else: a hollow surface needs less room
+    zone = zone.intersection(box(*stands.min((0, 1)) - 0.1, *stands.max((0, 1)) + 0.1))
     if s.limit:
         zone = zone.intersection(box(*s.limit))
     x0, y0, x1, y1 = zone.bounds
     turn = 1 if x1 - x0 >= y1 - y0 else 1j                          # passes along the longer side: work in a turned frame
     lo, hi = (y0, y1) if turn == 1 else (-x1, -x0)
     across = normal[:, 1] if turn == 1 else -normal[:, 0]
-    steep = np.minimum(np.hypot(1, across / np.maximum(normal[:, 2], 1e-3)), 5)
+    steep = np.minimum(np.hypot(1, across / np.maximum(normal[:, 2], 1e-3)), 5) * _hollow(s, r)
     where = ((tris[:, :, 1] if turn == 1 else -tris[:, :, 0]) + (r * across)[:, None])     # where the ball touches a triangle
     first, last = np.clip(((np.stack([where.min(1), where.max(1)]) - lo) / 0.1).astype(int), 0, int((hi - lo) / 0.1) + 1)
     need = np.ones(int((hi - lo) / 0.1) + 3)
@@ -180,7 +201,8 @@ def raster(s, path):
         need[a:b + 1] = np.maximum(need[a:b + 1], k)
     widest = min(s.a.get("stepover", r), math.sqrt(8 * r * RIDGE))
     y, back, linked = lo + 0.01, False, False
-    while y < hi:
+    while True:
+        y = min(y, hi - 0.01)                                       # the last pass is on the edge itself
         flat = LineString([(-9e3, y), (9e3, y)]) if turn == 1 else LineString([(-y, -9e3), (-y, 9e3)])
         for piece in sorted(getattr(g := zone.intersection(flat), "geoms", [g]), key=lambda p: p.bounds, reverse=back):
             if piece.is_empty or piece.length < 0.05:
@@ -203,6 +225,8 @@ def raster(s, path):
             for i in keep[1:]:
                 path.line(complex(p[i]), z[i])
             linked = True
+        if y >= hi - 0.011:
+            break
         k = int((y - lo) / 0.1)
         y += widest / need[k:k + 1 + int(widest / 0.1)].max()
         back = not back
@@ -250,7 +274,7 @@ def _roundings(s, path):
                 z, d = s.op["top"] - rc - r + (rc + r) * math.sin(a), (rc + r) * math.cos(a) - rc
                 if z < s.bottom - 1e-6:
                     break                                           # no room lower down; what is left there is reported
-                for run in _beside_edge(loop, closed, d):
+                for run in _beside_edge(s, loop, closed, d):
                     if closed and last is not None:
                         run = curves.rotate(run, *curves.nearest(run, last))
                     elif not closed and k % 2:
@@ -268,12 +292,12 @@ def _roundings(s, path):
                     last = path.p
 
 
-def _beside_edge(loop, closed, d):
+def _beside_edge(s, loop, closed, d):
     """The edge moved by d into the air, or into the part if d < 0."""
     if abs(d) < 1e-4:
         return [loop]
     if not closed:
-        return [beside(loop, d)]
+        return [beside(s, loop, d)]
     if d > 0:
         return curves.Boundary([loop]).offset(d)
     back = [g.reversed() for g in reversed(loop)]
@@ -329,10 +353,12 @@ def waterline(s, path):
         while step > 0.02 and step * normal[(high > z - step) & (low < z), 2].max(initial=0) > STAIR:
             step *= 0.85
         z = max(s.bottom, z - step)
-        walls = curves.Boundary(outlines(s.view.shadow(z + 5e-4), 0.004))
-        line = _contour(tris, z + 5e-4)
+        walls = curves.Boundary(outlines(wall(s, z), 0.004))
+        corner = s.tool.get("corner_r", 0)                          # a rounded cutter touches anywhere up to there
+        lines = [w for w in (_contour(tris, z + 5e-4 + corner * k) for k in ((0, 0.25, 0.5, 1) if corner else (0,))) if w is not None]
+        line = shapely.union_all(lines) if lines else None
         for loop in walls.offset(d) if line is not None else []:
-            for run in _touching(loop, d, line):
+            for run in _touching(loop, d, line, 0.05 + corner):
                 closed = run is loop
                 if closed:
                     start, into, over, out = next(leads(_Wall(s, walls), loop, d), (loop, None, None, None))
@@ -378,7 +404,7 @@ def _contour(tris, z):
     return line
 
 
-def _touching(loop, d, line):
+def _touching(loop, d, line, within):
     """The stretches of a loop where the cutter's side lies against the surface: [loop] itself if that is nearly all of it."""
     cells, moving = [], []
     for g in loop:
@@ -386,7 +412,7 @@ def _touching(loop, d, line):
         t = np.arange(n + 1) / n
         p = np.atleast_1d(g.at(t))
         q = p - 1j * d * np.array([g.tangent(v) for v in t])        # where it touches: the wall is on the right
-        near = shapely.distance(line, shapely.points(q.real, q.imag)) < 0.05
+        near = shapely.distance(line, shapely.points(q.real, q.imag)) < within
         cells += [(g.part(i / n, (i + 1) / n), bool(near[i] and near[i + 1])) for i in range(n)]
         moving += [abs(q[i + 1] - q[i]) > 1e-3 for i in range(n)]   # not so while the cutter turns around a corner
     flags = [near and move for (_, near), move in zip(cells, moving)]     # one cell more where the wall goes on smoothly

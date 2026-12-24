@@ -5,6 +5,7 @@ from shapely.geometry import LineString, Point
 
 from .curves import Seg
 from .scene import AIR
+from .solid import bites
 
 
 def drill(s, path):
@@ -84,6 +85,9 @@ def bore_mill(s, path):
     step = min(s.a.get("stepover", flat), 0.95 * flat)
     turns = 1 + max(0, math.ceil((r - 0.95 * flat) / step - 1e-9))
     for c in s.holes():
+        if s.view is not None and bites(s, Point(c.real, c.imag).buffer(r), bottom):
+            raise ValueError(f"operation {s.op['id']}: the cutter would cut into the part at the foot of the bore near X{c.real:.1f} Y{c.imag:.1f} "
+                             "of its plane")
         for k in range(turns):                              # from the inside out, so that no core is left
             rk = r - (turns - 1 - k) * step
             top = s.stock.height(Point(c.real, c.imag).buffer(r + s.r), bottom) + 0.5

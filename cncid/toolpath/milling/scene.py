@@ -3,13 +3,16 @@ import math
 from functools import cached_property
 
 import numpy as np
-from shapely.geometry import MultiPoint
+import shapely
+from shapely.geometry import LineString, MultiPoint, Point
 
 from ...contracts import frames
 from . import curves, solid, stock
 from .curves import Seg
 
 SAFE = 10.0     # height of the first and the last point above all stock
+SPECK = 0.02    # an arc of a smaller radius is written as short lines
+RUB = 0.04      # a shank as wide as the cutter must not even come this close to a wall
 AIR = 2.0       # gap to solid material at rapid
 
 
@@ -92,6 +95,10 @@ class Scene:
             self.memory["views"][key] = solid.View(self.memory["mesh"], self.m)
         return self.memory["views"][key]
 
+    def warn(self, text):
+        """Something that the operation leaves; it goes into job["warnings"] for the report."""
+        self.job.setdefault("warnings", []).append(f"operation {self.op['id']}: {text}")
+
     def removed(self, z, polygon):
         """Remember that the material inside the polygon is gone down to z."""
         if not polygon.is_empty:
@@ -116,10 +123,10 @@ class Scene:
         n = max(1, math.ceil((top - bottom) / step - 1e-6))
         return [top + (bottom - top) * (k + 1) / n for k in range(n)]
 
-    def earlier(self, kind, fid):
-        """The last operation of this kind on this feature from the same side, with its tool."""
+    def earlier(self, kinds, fid):
+        """The last operation of these kinds on this feature from the same side, with its tool."""
         for o in reversed(self.before):
-            if o["type"] == kind and fid in o["features"] and o["setup"] == self.op["setup"] and o["plane"] == self.op["plane"]:
+            if o["type"] in kinds and fid in o["features"] and o["setup"] == self.op["setup"] and o["plane"] == self.op["plane"]:
                 t = next(a["t"] for a in self.job["tools"]["assignments"] if a["op"] == o["id"])
                 return o, next(t_ for t_ in self.job["tools"]["tools"] if t_["t"] == t)
         return None, None
@@ -215,6 +222,53 @@ class Scene:
                                  f"Z{lo:g}..{hi:g} (part frame) by {top - low:.3f} mm")
 
 
+def body_in_material(s, moves):
+    """What of the tool above its edges would run into the part or the stock beside the cut: a sentence, or None."""
+    t = s.tool
+    edge = t.get("width") if t["kind"] == "t_slot_cutter" else t.get("flute_len", math.inf)
+    reach, stick = max(edge, t.get("info", {}).get("reach", 0)), t.get("stickout", math.inf)
+    bodies = [("shank", edge, reach, t.get("neck_dia", 0) / 2, 0.0), ("shank", reach, stick, t.get("shank_dia", 0) / 2, RUB),
+              ("holder", stick, math.inf, t.get("holder_dia", 0) / 2, 0.0)]
+    bodies = [(name, h, wide, rub) for name, h, end, wide, rub in bodies if h < end and (name == "holder" and wide or wide + rub > s.r + 1e-6)]
+    ways, last = {}, None                                           # height of the tool's point -> where it goes at that height
+    for m in moves:
+        for p in [m["p"]] if "p" in m else [[*xy, m["bottom"]] for xy in m["at"]]:
+            z = p[2] if last is None or m["rec"] == "cycle" else min(p[2], last[2])
+            a = p if last is None or m["rec"] == "cycle" else last
+            way = [a[:2], p[:2]]
+            if m["rec"] == "arc":
+                g = Seg(complex(*a[:2]), complex(*p[:2]), complex(*m["centre"][:2]), m["ccw"]).samples(1.0)
+                way = list(zip(g.real, g.imag))
+            ways.setdefault(math.floor(z * 20) / 20, []).append(LineString(way) if tuple(way[0]) != tuple(way[-1]) else Point(way[0]))
+            last = p
+
+    def hit(z, lines, h, wide, rub):
+        """A point of the material that this part of the tool would go into, or None."""
+        there = s.stock.above(z + h + 0.1)
+        if s.view is not None:
+            there = there.union(s.view.shadow(z + h + 0.1))
+        near = 0.02 if rub else 0.2                                 # how deep it has to be to count; a shank must not even rub
+        there = solid.thick(there, near / 2)
+        if there.is_empty:
+            return None
+        gap = shapely.distance(there, lines)
+        k = int(gap.argmin())
+        return shapely.shortest_line(there, lines[k]).coords[0] if gap[k] < wide + rub - near else None
+    for name, h, wide, rub in bodies:
+        bands = {}
+        for z in sorted(z for z in ways if z + h < s.stock.top - 0.1):
+            bands.setdefault(math.floor(z), []).append(z)
+        for band in bands.values():                                 # all at the lowest height first: that hits at least as much
+            if hit(band[0], [w for z in band for w in ways[z]], h, wide, rub) is None:
+                continue
+            for z in band:
+                at = hit(z, ways[z], h, wide, rub)
+                if at:
+                    return (f"the {name} ({2 * wide:g} mm wide, {h:g} mm above the tip) would run into material near X{at[0]:.1f} Y{at[1]:.1f} "
+                            f"of its plane at height {z:.2f}")
+    return None
+
+
 def _round(p, z):
     return [round(float(v), 4) + 0.0 for v in (p.real, p.imag, z)]
 
@@ -251,6 +305,11 @@ class Path:
             mid = (self.z + z) / 2
             self.seg(s.part(0, 0.5), mid, f)
             return self.seg(s.part(0.5, 1), z, f)
+        if s.radius < SPECK or abs(s.b - s.a) < SPECK / 4:      # G-code has 3 decimals: too few for an arc as small as that
+            n, z0 = max(1, math.ceil(abs(s.sweep) / 0.8)) if s.radius > SPECK / 4 else 1, self.z
+            for k in range(1, n + 1):
+                self.line(complex(s.at(k / n)) if k < n else s.b, z0 + (z - z0) * k / n, f)
+            return None
         self._add("arc", s.b, z, f=f or self.feed, axis="z", ccw=s.ccw,
                   centre=_round(s.c, z))
 

@@ -1,4 +1,6 @@
 """The finished solid as area milling needs it: its shadow above a height, its flat floors, and outlines with true arcs."""
+import math
+
 import numpy as np
 import shapely
 from shapely.geometry import MultiPolygon, Polygon
@@ -7,6 +9,9 @@ from shapely.geometry.polygon import orient
 from .curves import Seg
 
 CHORD = 0.0035      # deflection of the mesh; its corners lie on the true surface
+SKIN = 2e-3
+FOOT = 0.005        # height by which a cutter may touch: near a flat foot the chords lie far to the side, but not high
+TOUCH = 0.012       # how deep, square to its surface, a cutter may seem to go into the part: the mesh is no better
 FIT = 1.5e-3         # distance of mesh corners from an arc put through them
 
 
@@ -30,12 +35,78 @@ def triangles(shape):
             move = place.Transformation()
             nodes = np.array([(p.X(), p.Y(), p.Z()) for p in (mesh.Node(i).Transformed(move) for i in range(1, mesh.NbNodes() + 1))])
             index = np.array([mesh.Triangle(i).Get() for i in range(1, mesh.NbTriangles() + 1)]) - 1
-            out.append(nodes[index[:, ::-1] if face.Orientation() == TopAbs_REVERSED else index])
+            out.append(_refined(nodes, index[:, ::-1] if face.Orientation() == TopAbs_REVERSED else index, _onto(face)))
         else:
             out.append(np.empty((0, 3, 3)))
         number.append(np.full(len(out[-1]), len(number) + 1))
         faces.Next()
     return np.vstack(out), np.concatenate(number)
+
+
+def _onto(face):
+    """The function that moves points onto the round surface under a face; None for the others, whose mesh is good."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Sphere, GeomAbs_Torus
+    a = BRepAdaptor_Surface(face)
+    kind = a.GetType()
+    if kind == GeomAbs_Sphere:
+        g = a.Sphere()
+    elif kind in (GeomAbs_Cylinder, GeomAbs_Cone, GeomAbs_Torus):
+        g = a.Cylinder() if kind == GeomAbs_Cylinder else a.Cone() if kind == GeomAbs_Cone else a.Torus()
+    else:
+        return None
+    where = g.Location() if kind != GeomAbs_Torus else g.Position().Location()
+    way = g.Position().Direction()
+    o, axis = np.array([where.X(), where.Y(), where.Z()]), np.array([way.X(), way.Y(), way.Z()])
+
+    def onto(p):
+        v = p - o
+        h = v @ axis
+        out = v - np.outer(h, axis)
+        rho = np.maximum(np.linalg.norm(out, axis=1), 1e-12)
+        if kind == GeomAbs_Sphere:
+            k = g.Radius() / np.maximum(np.hypot(rho, h), 1e-12)
+            to, up = rho * k, h * k
+        elif kind == GeomAbs_Cylinder:
+            to, up = np.full(len(p), g.Radius()), h
+        elif kind == GeomAbs_Torus:
+            k = g.MinorRadius() / np.maximum(np.hypot(rho - g.MajorRadius(), h), 1e-12)
+            to, up = g.MajorRadius() + (rho - g.MajorRadius()) * k, h * k
+        else:
+            s, c = math.sin(g.SemiAngle()), math.cos(g.SemiAngle())
+            k = (rho - g.RefRadius()) * s + h * c
+            to, up = g.RefRadius() + k * s, k * c
+        return o + out * (to / rho)[:, None] + np.outer(up, axis)
+    return onto
+
+
+def _refined(nodes, index, onto):
+    """The triangles of one face. The mesher joins the rows of points on long, thin roundings badly, up to ten times further
+    off than asked. So an inner edge whose middle is too far off gets a corner more, on the surface itself."""
+    for _ in range(8 if onto else 0):
+        edges = np.sort(np.stack([index, np.roll(index, -1, axis=1)], 2).reshape(-1, 2), axis=1)
+        edges, of, count = np.unique(edges, axis=0, return_inverse=True, return_counts=True)
+        mid = nodes[edges].mean(1)
+        true = onto(mid)
+        split = (count == 2) & (np.linalg.norm(true - mid, axis=1) > CHORD)     # not on the border: the next face has it too
+        if not split.any():
+            break
+        new = np.full(len(edges), -1)
+        new[split] = len(nodes) + np.arange(split.sum())
+        nodes, m = np.vstack([nodes, true[split]]), new[of.reshape(-1, 3)]
+        cut = (m >= 0).sum(1)
+        out = [index[cut == 0]]
+        for n in (1, 2, 3):
+            t, k = index[cut == n], m[cut == n]
+            if not len(t):
+                continue
+            first = ((k >= 0) if n == 1 else (k < 0) if n == 2 else k >= 0).argmax(1)       # turned so that this is edge 0
+            turn = (first[:, None] + [0, 1, 2]) % 3
+            (a, b, c), (x, y, z) = np.take_along_axis(t, turn, 1).T, np.take_along_axis(k, turn, 1).T
+            parts = {1: [(a, x, c), (x, b, c)], 2: [(a, b, y), (a, y, z), (z, y, c)], 3: [(a, x, z), (x, b, y), (z, y, c), (x, y, z)]}[n]
+            out += [np.stack(p, 1) for p in parts]
+        index = np.vstack(out)
+    return nodes[index]
 
 
 class View:
@@ -60,6 +131,18 @@ class View:
             lo, hi = t[:, :, :2].min(1), t[:, :, :2].max(1)
             t = t[(lo[:, 0] < limit[2]) & (hi[:, 0] > limit[0]) & (lo[:, 1] < limit[3]) & (hi[:, 1] > limit[1])]
         return sorted({round(float(z), 5) for z in t[:, 0, 2]}, reverse=True)
+
+    def slope_tops(self, limit=None):
+        """Heights at which sloping and rounded faces end: above such a height the wall may stand further back."""
+        out = set()
+        for f in np.unique(self.face[~self.flat]):
+            t = self.tris[(self.face == f) & ~self.flat]
+            lo, hi = t[:, :, :2].min((0, 1)), t[:, :, :2].max((0, 1))
+            if limit is None or lo[0] < limit[2] and hi[0] > limit[0] and lo[1] < limit[3] and hi[1] > limit[1]:
+                top = round(float(t[:, :, 2].max()), 5)             # not the inside of a cross hole: material covers that
+                if joined(t, -math.inf).difference(self.shadow(top + SKIN)).area > 0.5:
+                    out.add(top)
+        return out
 
     def shadow(self, z):
         """Outline of everything of the solid that lies above z."""
@@ -127,10 +210,43 @@ def tidy(g):
     return MultiPolygon(keep).simplify(2e-5) if keep else Polygon()
 
 
-def thick(g, width=0.03):
+def thick(g, width=0.02):
     """Without anything thinner than twice this width."""
     g = g.buffer(-width, join_style="mitre")
     return g.buffer(width * 1.01, join_style="mitre") if not g.is_empty else Polygon()
+
+
+def profile(tool):
+    """(height above the tip, how much narrower than its full radius the cutter is there)"""
+    c = tool.get("corner_r", 0)
+    if c < 1e-6:
+        return [(0.0, 0.0)]
+    return [(c * k, c - c * math.sqrt(1 - (1 - k) ** 2)) for k in (0, 0.03, 0.1, 0.2, 0.35, 0.55, 0.8)] + [(c, 0.0)]
+
+
+def _play(h, tool):
+    """How far to the side a point of the cutter's edge moves when it goes TOUCH deep, square to its surface: far near the
+    flat end of a rounded corner, only TOUCH at its side. The chords of the mesh reach as far."""
+    c = tool.get("corner_r", 0)
+    return TOUCH if h >= c else TOUCH / math.sqrt(1 - (1 - max(h / c, 0.03)) ** 2)
+
+
+def wall(s, z):
+    """What a cutter with its tip at z must keep its full radius from: the shadow of the part, and where the cutter is still
+    narrow that much less. So a rounded cutter follows a rounded foot, and a square one stays off it."""
+    *rounded, (corner, _) = profile(s.tool)
+    clean = s.view.shadow(z + corner + SKIN / 4)                    # above its rounded corner: the true line of the wall
+    foot = [s.view.shadow(z + h + FOOT).buffer(-inset - _play(h, s.tool), 32) for h, inset in rounded]
+    return shapely.union_all([clean, *foot], grid_size=1e-6) if foot else clean
+
+
+def bites(s, centres, z):
+    """Would the cutter go into the part with its tip at z and its centre anywhere in `centres`?"""
+    for h, inset in profile(s.tool):
+        into = centres.buffer(s.r - inset - _play(h, s.tool), 32).intersection(s.view.shadow(z + h + FOOT))
+        if thick(into, 0.002).area > 0.01:
+            return True
+    return False
 
 
 def outlines(g, fit=FIT):

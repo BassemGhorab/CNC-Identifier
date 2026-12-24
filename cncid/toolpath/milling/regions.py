@@ -65,7 +65,7 @@ class Region:
         self.cleared, self.floor, self.rest = Polygon(), None, True
         if not s.op["type"].endswith("_finish"):
             return
-        o, tool = s.earlier(s.op["type"].replace("finish", "rough"), fid)
+        o, tool = s.earlier((s.op["type"].replace("finish", "rough"), s.op["type"]), fid)
         if o is None:
             return
         r, leave = tool["dia"] / 2, o.get("leave", {})

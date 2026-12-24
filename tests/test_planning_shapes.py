@@ -276,3 +276,81 @@ def test_pocket_with_one_rounded_foot(tmp_path):
     ops = planned(cad.turned([(0, 0), (8.5, 0), (8.5, -16), (20, -16, "r", 0.8), (20, -10), (50, -10), (50, -34), (0, -34)]), tmp_path)
     assert [(o["name"], o["info"]["floor_r"]) for o in ops if o["name"].startswith("POCKET")] == [
         ("POCKET_ROUGH", 0), ("POCKET_FINISH", 0), ("POCKET_FOOT", 0.8)]
+
+
+def test_sharp_corners_of_an_outline_are_cut_from_the_side(tmp_path):
+    """A bearing block seen along its bore: no upright cutter gets into the corner between foot and body."""
+    ops = planned(cad.cut(cad.box(-45, 45, -25, 25, -16, 0), cad.box(-46, -25, -17, 26, -17, 1), cad.box(25, 46, -17, 26, -17, 1),
+                          cad.drill(30, (0, 0, 0), DOWN, 16)), tmp_path)
+    side = [o for o in ops if o["type"] == "area_finish" and o["plane"]["B"] == 90]
+    assert len(side) == 2 and all(o["bottom"] == -17 or o["bottom"] == 25 for o in side)
+
+
+def test_a_high_wall_with_a_rounded_foot(tmp_path):
+    """The area with a square cutter, the fillet from half way between wall and floor."""
+    bracket = edges(cad.cut(cad.box(-30, 30, -25, 25, -70, 0), cad.box(-31, 22, -26, 26, -60, 1)), 6, lambda x, y, z: abs(x - 22) < 0.01 and abs(z + 60) < 0.01,
+                    BRepFilletAPI_MakeFillet)
+    ops = planned(bracket, tmp_path)
+    assert next(o for o in ops if o["type"] == "area_finish")["info"]["floor_r"] == 0
+    foot = next(o for o in ops if o["type"] == "surface_finish")
+    assert foot["plane"]["B"] == 45 and len(foot["info"]["faces"]) == 1
+
+
+def test_a_bore_that_starts_below_a_pin(tmp_path):
+    """The pin beside the bore stands higher: what is around it goes first, and no turning tool comes near."""
+    disc = cad.fuse(cad.turned([(26, -4), (60, -4), (60, -40), (0, -40), (0, -20), (26, -20)]), rod(8, (40, 0, 0), DOWN, 5))
+    ops = planned(disc, tmp_path)
+    names = [o["name"] for o in ops]
+    bore = next(o for o in ops if o["type"] == "bore_mill")
+    assert names.index("AREA_FINISH") < names.index("BORE_MILL") and (bore["top"], bore["bottom"]) == (-4, -20)
+    assert not any(o["type"].startswith("id_") for o in ops)
+
+
+def test_a_countersink_inside_waits_for_the_room_before_it(tmp_path):
+    """A hole through the wall of a pocket: drilled from outside, countersunk from inside in the setup that opens the pocket."""
+    box = cad.cut(cad.box(-40, 40, -30, 30, -40, 0), cad.box(-32, 32, -22, 22, -30, 1, r=6), cad.drill(6, (32, 0, -15), (1, 0, 0), 9), cone((32, 0, -15), 4, 3, 1, (1, 0, 0)))
+    ops = planned(box, tmp_path)
+    pocket, drill, sink = (next(o for o in ops if o["name"].startswith(t)) for t in ("POCKET_FINISH", "SIDE_DRILLING", "COUNTERSINK"))
+    assert drill["top"] == 40 and sink["setup"] == pocket["setup"] and pocket["id"] < sink["id"] and sink["plane"]["C"] != drill["plane"]["C"]
+
+
+def test_chamfer_behind_a_groove_belongs_to_the_groove(tmp_path):
+    """An insert that comes over the groove would leave its nose radius in the corner before the chamfer."""
+    ops = planned(cad.turned([(0, 0), (9, 0), (9, -40, "c", 0.5), (7.5, -40), (7.5, -48), (8.5, -48), (8.5, -70), (0, -70)]), tmp_path)
+    groove = next(o for o in ops if o["type"] == "od_groove")
+    assert len(groove["features"]) == 2 and sorted(groove["z_range"]) in ([-48, -39.5], [-30.5, -22])
+
+
+def test_a_tool_that_hits_something_is_replaced_before_the_way_is(tmp_path):
+    solid, features = load("two_bosses", tmp_path)
+    plan = make_plan(solid.data, features)
+    op = next(o for o in plan["operations"] if o["type"].startswith("area"))
+    for reason, wish in (("operation 3: the holder would run into material", "long"), ("the 16 mm cutter does not fit between the walls", "narrow")):
+        new = make_plan(solid.data, features, avoid=failures(plan, {"refused": [{"op": op["id"], "reason": reason}]}))
+        assert [bool(o.get("info", {}).get(wish)) for o in new["operations"] if o["type"] == op["type"]][0] and len(new["operations"]) == len(plan["operations"])
+
+
+def test_rounded_feet_of_bores_and_recesses(tmp_path):
+    """One operation for a bore and its foot; steps along the foot if no bull-nose goes in; and for a larger foot beside a smaller one."""
+    solid, features = load("cup", tmp_path, cad.turned([(4, 0), (30, 0), (30, -40), (21, -40), (21, -31, "r", 0.5), (4, -31)]))
+    plan = verify(solid.data, features, make_plan(solid.data, features))
+    mills = [o for o in plan["operations"] if o["type"] == "bore_mill"]
+    assert len(mills) == 1 and mills[0]["info"]["floor_r"] == 0.5 and len(mills[0]["features"]) == 2
+    again = make_plan(solid.data, features, avoid=failures(plan, {"refused": [{"op": mills[0]["id"], "reason": "too deep"}]}))["operations"]
+    assert [o["dia"] for o in again if o["type"] == "bore_mill"] == [42, 41]
+    foot = next(o for o in again if o["type"] == "waterline_finish")
+    assert foot["top"] - foot["bottom"] == 0.5 and len(foot["info"]["faces"]) == 1
+    ops = planned(cad.turned([(0, 0), (8, 0), (8, -16, "r", 1), (25, -16, "r", 2), (25, -10), (50, -10), (50, -34), (0, -34)]), tmp_path)
+    foot = next(o for o in ops if o["type"] == "waterline_finish")
+    assert (foot["top"], foot["bottom"], foot["info"]["floor_r"]) == (-14, -16, 1)
+
+
+def test_a_thin_pulley_is_held_across_its_groove(tmp_path):
+    ops = planned(cad.turned([(12, 0), (30, 0), (30, -2.5), (20, -5.9), (20, -8.8), (30, -12.2), (30, -14.7, "c", 0.5), (12, -14.7)]), tmp_path)
+    assert {o["setup"] for o in ops} == {1, 2}
+
+
+def test_a_ring_between_a_boss_and_a_wall_gets_a_cutter_that_fits(tmp_path):
+    ring = cad.cut(cad.turned([(0, 0), (12, 0), (12, -14), (16, -14), (16, -18), (22, -18), (22, -14), (30, -14), (30, -40), (0, -40)]), cad.box(20, 40, -40, 40, -41, -10))
+    gaps = [o["info"]["gap"] for o in planned(ring, tmp_path) if "REST" in o["name"]]
+    assert gaps and max(gaps) <= 6

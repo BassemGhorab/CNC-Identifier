@@ -69,15 +69,23 @@ class Failures:
     """Operations that a later stage refused or could not make in an earlier round, so that this plan can try something else."""
 
     def __init__(self, entries=()):
-        every = [(e["type"], set(e["features"]), e.get("front"), e.get("info") or {}, "would run into" in e.get("reason", "")) for e in entries]
-        self.entries = [e[:4] for e in every if not e[4] or e[3].get("long")]
-        self.short = [e[:3] for e in every if e[4]]             # its holder hits something: the same with a longer tool comes first
+        self.entries, self.other = [], []                       # other: the same operation once more with another tool comes first
+        for e in entries:
+            info, reason = e.get("info") or {}, e.get("reason", "")
+            wish = "long" if "would run into" in reason else "narrow" if "does not fit between" in reason else None
+            entry = e["type"], set(e["features"]), e.get("front"), info
+            if wish and "groove" not in e["type"] and not info.get(wish):
+                self.other.append((*entry[:3], wish))
+            else:
+                self.entries.append(entry)
 
-    def lengthen(self, plan):
+    def other_tools(self, plan):
+        """Ask for a longer or a narrower tool where the first one ran into something."""
         front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
         for o in plan["operations"]:
-            if any(t == o["type"] and fs & set(o["features"]) and seen == front[o["setup"]] for t, fs, seen in self.short):
-                o["info"] = {**o.get("info", {}), "long": True}
+            wishes = {wish: True for t, fs, seen, wish in self.other if t == o["type"] and fs & set(o["features"]) and seen == front[o["setup"]]}
+            if wishes:
+                o["info"] = {**o.get("info", {}), **wishes}
 
     def __call__(self, kinds, fid, front=None, **info):
         """Has an operation of one of these types failed on this feature, from this end of the part?"""

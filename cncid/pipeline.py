@@ -45,7 +45,7 @@ def toolpath(part, features, plan, tools, solid=None):
     by_t = {t["t"]: t for t in tools["tools"]}
     left = [o for o in plan["operations"] if o["id"] in by_op]
     skipped = [{"op": r["op"], "reason": r["reason"]} for r in tools.get("refused", [])]
-    body = []
+    body, warnings = [], []
     for op in list(left):
         a = by_op[op["id"]]
         job = {"part": part, "features": features, "plan": {**plan, "operations": left}, "tools": tools, "solid": solid}
@@ -61,6 +61,7 @@ def toolpath(part, features, plan, tools, solid=None):
             left = [o for o in left if o is not op]
             skipped.append({"op": op["id"], "reason": f"internal fault in {op['type']}: {type(e).__name__}: {e}"})
             continue
+        warnings += job.get("warnings", [])
         head = {"rec": "op", "n": op["id"], "name": op["name"], "type": op["type"], "mode": op["mode"], "setup": op["setup"],
                 "features": op["features"], "t": a["t"], "plane": op["plane"], "feed_unit": a["feed_unit"]}
         head.update({k: a[k] for k in ("rpm", "css", "max_rpm") if k in a})
@@ -68,7 +69,7 @@ def toolpath(part, features, plan, tools, solid=None):
             head["info"] = {"notes": a["info"]["notes"]}    # for the operator: in the report and beside the operation
         body += [head, *tidy(moves), {"rec": "end_op"}]
     records = [{"rec": "program", "contract": "cnci/1", "part": part["id"], "units": "mm", "stock": plan["stock"],
-                **({"info": {"skipped": skipped}} if skipped else {})}]
+                "info": {"skipped": skipped, "warnings": warnings}}]
     records += [{"rec": "setup", "id": s["id"], "setup_from_part": s["setup_from_part"], "spindle": "main",
                  "holding_z": s["holding"]["z"]} for s in plan["setups"]]
     records += [{"rec": "tool", **t} for t in tools["tools"]]

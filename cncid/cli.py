@@ -42,7 +42,7 @@ def report(r):
     lines += [f"  sharp inner corner of {k['feature']} at Z{k['at'][2]:g}: the tool leaves R{k['radius']:g} there" for k in ver.get("corners", [])]
     lines += [f"  op {x['op']}: {x['kind']} at {x['at']}" for x in ver["collisions"][:10]]
     lines += [f"  {f['id']}: {f.get('note', 'failed')}" for f in ver["features"] if not f["passed"]]
-    lines += [f"  warning: {w}" for d in (part, feats, ver) for w in d.get("warnings", [])]
+    lines += [f"  warning: {w}" for d in (part, feats, r["cnci"][0].get("info", {}), ver) for w in d.get("warnings", [])]
     if not r["gcode"]:
         lines += ["", "NO G-CODE WRITTEN: the simulation failed (--force writes it anyway)"]
     else:

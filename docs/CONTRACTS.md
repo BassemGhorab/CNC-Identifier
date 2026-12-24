@@ -16,7 +16,8 @@ Only the Lead changes a contract. Every schema object that has an `info` field a
 | Output | `cncid.output.write_cnci(records, path)`, `write_gcode(records, path) -> [paths]`, `read_gcode(path) -> records` |
 | Verifier | `cncid.verify.run(part: Part, features, records) -> verify` |
 
-`Part` = `part.json` in `.data`, the solid in `.shape`, `.faces["f1"]`; everything else is plain dicts. `op`, `assignment`
+`Part` = `part.json` in `.data`, the solid in `.shape`, `.faces["f1"]`; everything else is plain dicts. A maker may add plain sentences to `job["warnings"]`; they reach
+the report. `op`, `assignment`
 and `tool` are one entry each of `plan.operations`, `tools.assignments` and `tools.tools`; `job` holds `part`, `features`,
 `plan`, `tools` and `solid` (the `Part`, for stages that need the real geometry). `moves` are only `rapid`, `line`, `arc` and `cycle` records: `cncid/pipeline.py` adds the headers.
 

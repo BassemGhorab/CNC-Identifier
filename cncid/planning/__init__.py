@@ -10,7 +10,7 @@ stock.yaml  standard sizes, allowances and clearances
 What an operation carries in `info`:
   drill          pilot: true before a bore_mill
   drill, pocket_*  half: true when the other half is cut from the far end
-  any            long: true asks for the tool whose holder stays highest, after a shorter one ran into something
+  any            long: true asks for the tool whose holder stays highest, narrow: true for the slimmest one, after the first ran into something
   any hole op    at: [[x, y, z], ...] in the PART frame where it is not the feature's own: a turned bore, a countersink at the far end
   area_*         limit: [xmin, ymin, xmax, ymax] in the PLANE frame; gap: the narrowest gap that the cutter
                  has to pass, between bosses or between the shoulders beside a flat
@@ -103,7 +103,7 @@ def make_plan(part, features, material="aluminium", tap=False, avoid=()):
         body = milling.plan(part, _for_milling(features, -part["envelope"]["min"][2]), tap, failed)
     else:
         body = (milling if process == "milling" else turning).plan(part, features, tap, failed)
-    failed.lengthen(body)
+    failed.other_tools(body)
     notes = [f"The material is {material}; the .stp file does not say.", *body.pop("notes")]
     tapped = {i for o in body["operations"] if o["type"] == "tap" for i in o["features"]}
     hints = {f["id"]: f"{f['id']} matches {f['thread_hint']}" for f in features["features"] if f.get("thread_hint")}
