@@ -6,6 +6,7 @@ import numpy as np
 
 from ..contracts import frames
 from . import needs
+from .catalogue import cutting_data
 
 CLOSE_FOOT = 0.1            # a corner radius this much above the floor's leaves 0.04 mm, less than the Verifier's 0.05
 FOOT = 0.5                  # corner radius a rest cut may leave at the foot of a wall if no square cutter reaches it
@@ -71,10 +72,10 @@ class Job:
         if self.type.startswith("id_"):
             self._pilot(plan, features)
         if self.type.endswith("groove"):
-            sizes = [needs.groove(f, features) for f in self.fs if f["type"].endswith("groove")]
-            self.width = min((w for w, _, _ in sizes if w), default=None)
-            self.depth = max((d for _, d, _ in sizes if d), default=None)
-            self.round = min((r for _, _, r in sizes if r), default=None)   # a round floor needs a full-radius insert
+            self.grooves = sizes = [needs.Groove(f, features) for f in self.fs if f["type"].endswith("groove")]
+            self.width = min((g.width for g in sizes if g.width), default=None)
+            self.depth = max((g.depth for g in sizes if g.depth), default=None)
+            self.round = min((g.round for g in sizes if g.round), default=None)   # a round floor needs a full-radius insert
             if not self.width or not self.depth:
                 self.refuse = "The width or depth of the groove is not known."
             self.stand = op.get("info", {}).get("reach", 0)                 # from a shoulder beside the groove to its floor
@@ -161,6 +162,7 @@ class Job:
         elif self.type == "tap":
             self._tap()
         elif self.type == "face_mill":
+            self.stands = "limit" in op.get("info", {}) or needs.top_of(part, view) > op["bottom"] + 0.02
             sizes = [f["size"] for f in self.fs if f.get("size")]
             box = np.array([frames.point(view, [x, y, z]) for x in _ends(part, 0) for y in _ends(part, 1) for z in _ends(part, 2)])
             self.width = max((min(s) for s in sizes), default=float(min(np.ptp(box[:, :2], axis=0))))
@@ -231,6 +233,9 @@ class Job:
             self.refuse = "The diameter of the hole under the countersink is not known."
             return
         self.chamfer = (self.csink - self.mouth) / 2
+        # a pointed cutter goes down past its cone into the hole, so the hole must be deep enough; None: it is through or not known
+        f = next((f for f in self.fs if f["type"] == "hole" and "depth" in f and abs(f.get("dia", 0) - self.mouth) < 1e-3), None)
+        self.bottom = None if f is None or f.get("through") else f["depth"] + (self.mouth / 2 / math.tan(math.radians(f["tip"] / 2)) if "tip" in f else 0)
 
     def _tap(self):
         from .catalogue import tools
@@ -290,9 +295,9 @@ class Job:
             lo, hi = t["info"]["pitches"]
             return [over(self.pitch, hi, f"cuts pitches up to {hi:g} mm, not {self.pitch:g} mm"),
                     over(lo, self.pitch, f"cuts pitches from {lo:g} mm, not {self.pitch:g} mm"), *self._bar(t)]
-        width = None if self.type == "cutoff" else self.width
+        misfit = self.type != "cutoff" and not all(g.fits(t["width"], t["nose_r"]) for g in self.grooves)
         stand = getattr(self, "stand", 0) if self.depth <= t["max_depth"] else 0
-        return [over(t["width"], width, f"is {t['width']:g} mm wide and the groove is {width or 0:g} mm"),
+        return [(max(0.1, t["width"] / self.width - 1), f"is {t['width']:g} mm wide and the groove is {self.width:g} mm at its floor") if misfit else None,
                 over(t["nose_r"], getattr(self, "round", None), f"has a radius of {t['nose_r']:g} mm and the floor of the groove has {getattr(self, 'round', 0) or 0:g} mm"),
                 over(stand, t["max_depth"], f"reaches {t['max_depth']:g} mm and the shoulder beside the groove stands {stand:g} mm above its floor"),
                 over(self.depth, t["max_depth"], f"cuts {t['max_depth']:g} mm deep and {self.depth:g} mm is needed"), *self._bar(t)]
@@ -328,8 +333,8 @@ class Job:
     def _mill(self, t):
         info, dia, corner = t["info"], t["dia"], t.get("corner_r", 0)
         reach, r = info.get("reach", t["stickout"]), dia / 2 + self.wall
-        if self.type == "face_mill":
-            return self._holder(t, [], self.depth)
+        if self.type == "face_mill":                                        # layer by layer over the whole section, if nothing of the part stands there
+            return self._holder(t, [], self.depth if self.stands else min(self.depth, cutting_data()["materials"][self.material]["face_mill"]["ap"]))
         if self.follows:                                                    # its tip runs up and down: Milling checks shank and holder move by move
             return [over(self.depth, reach, f"reaches {reach:g} mm and the cut is {self.depth:g} mm deep"),
                     over(dia / 2, self.hollow, f"has a radius of {dia / 2:g} mm, too big for the R{self.hollow or 0:g} hollow it follows")]
@@ -351,8 +356,12 @@ class Job:
                     over(self.chamfer, room, f"cuts chamfers up to {room:g} mm and {self.chamfer:g} mm is needed")]
             r, corner = t["tip_dia"] / 2 + self.chamfer, 0
             if self.csink:
+                deep = round((self.csink - t["tip_dia"]) / 2 / math.tan(math.radians(t["point_angle"] / 2)), 3)        # how far the tip goes down
+                if self.csink > 0.9 * dia:
+                    deep = min(deep, round((0.9 * dia - t["tip_dia"]) / 2 / math.tan(math.radians(t["point_angle"] / 2)), 3))   # circled
                 return [*out, over(t["tip_dia"], self.mouth, f"has a {t['tip_dia']:g} mm tip, which does not go into the {self.mouth:g} mm hole"),
-                        *self._holder(t, self.spots, self.depth)]
+                        over(deep, self.bottom, f"has its tip {deep:g} mm deep for this rim and the hole ends at {self.bottom or 0:g} mm"),
+                        *self._holder(t, self.spots, deep, tip=deep - self.depth)]
         elif self.head:
             head, neck = self.head
             side, play = (head - dia) / 2, (neck - t["neck_dia"]) / 2
@@ -426,7 +435,7 @@ class Job:
         if t["kind"] == "t_slot_cutter":
             return t["dia"]
         if t["kind"] in ("reamer", "tap", "chamfer_mill"):
-            return (0.4 if info.get("spare") else 1) if not info.get("plunge_only") else 100 / t["dia"]
+            return (0.4 if info.get("spare") else 1) * (100 / t["dia"] if info.get("plunge_only") else 1)
         if self.type in ("surface_finish", "waterline_finish"):             # a big one takes fewer passes, a small one gets further
             tight = self.hollow and t["dia"] / 2 > self.hollow - 0.05
             return math.exp(-2 * abs(math.log(t["dia"] / (10 if self.edge else 12)))) / t["stickout"] * (0.3 if tight else 1)

@@ -107,6 +107,12 @@ def outer_ring(face, k):
     return shapely.Polygon(np.delete([[q.X(), q.Y(), q.Z()] for q in ring], k, 1)).buffer(0.5)
 
 
+def top_of(part, view):
+    """The highest point of the finished part in the plane of the tool."""
+    corners = [[g["box"][i][0], g["box"][j][1], g["box"][k][2]] for g in part["faces"] for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+    return max((float(frames.point(view, p)[2]) for p in corners), default=-math.inf)
+
+
 def _points(face, real=None, step=3.0):
     """Points spread over a face, in part coordinates; holes in a flat face are filled. `real` is its TopoDS_Face: without
     it a flat face is taken as its whole box."""
@@ -251,28 +257,71 @@ class Profile:
         self.falls, self.sharp_before = self.falls[:up_to[0]], self.sharp[:up_to[1]]
 
 
-def groove(f, features):
-    """(width at the bottom, depth, radius of a round floor or None) of a groove, from the half-section if it is there."""
-    inner = f["type"] == "id_groove"
-    lines = [s for s in features.get("turned_profile", {}).get("inner" if inner else "outer", []) if s.get("feature") == f["id"]]
-    flats, arcs, radii, sign = [], [], [], -1 if inner else 1               # sign * radius = height towards the tool
-    for s in lines:
-        a, b = np.array(s["from"], float), np.array(s["to"], float)
-        radii += [sign * a[0], sign * b[0]]
-        if s["kind"] == "line":
-            flats += [(sign * a[0], abs(a[1] - b[1]))] if abs(a[0] - b[0]) < 1e-6 else []
-            continue
-        m, size = np.array(s["centre"], float), math.dist(a, s["centre"])
-        a0, a1 = (math.atan2(*(p - m)) for p in (a, b))                      # Z towards X, as in _directions
-        turn = 1 if s.get("ccw") else -1
-        w = a0 + turn * ((turn * (a1 - a0)) % math.tau) * np.linspace(0, 1, 181)
-        heights = sign * (m[0] + size * np.sin(w))
-        radii += [heights.min(), heights.max()]
-        if heights[90] < sign * (a[0] + b[0]) / 2 - 1e-6:                    # hollow
-            arcs.append((heights.min(), size))
-    floor = min(radii, default=0)
-    round_floor = min((size for h, size in arcs if h < floor + 1e-3), default=None) if not any(h < floor + 1e-3 and w > 0.5 for h, w in flats) else None
-    width = min([x for x in [f.get("width"), *(w for _, w in flats)] if x], default=None)
-    parent = next((p for p in features["features"] if p["id"] == f.get("parent")), {})
-    depth = max(radii) - floor if radii else abs(parent["dia"] - f["dia"]) / 2 if "dia" in parent and "dia" in f else f.get("depth")
-    return (2 * round_floor if round_floor else width), depth and round(float(depth), 4), round_floor
+class Groove:
+    """width at the deepest level, depth, radius of a round floor or None; from the half-section if the groove is in it."""
+
+    def __init__(self, f, features):
+        inner = f["type"] == "id_groove"
+        profile = features.get("turned_profile", {}).get("inner" if inner else "outer", [])
+        mine = [i for i, s in enumerate(profile) if s.get("feature") == f["id"]]
+        self.z = self.h = self.round = None
+        self.width = f.get("width")
+        if not mine:
+            parent = next((p for p in features["features"] if p["id"] == f.get("parent")), {})
+            self.depth = abs(parent["dia"] - f["dia"]) / 2 if "dia" in parent and "dia" in f else f.get("depth")
+            return
+        zs, hs, arcs, level, sign = [], [], [], None, -1 if inner else 1      # sign * radius = height towards the tool
+        for i in range(mine[0], mine[-1] + 1):
+            s = profile[i]
+            p = _along(s) * (sign, 1)
+            if i not in mine:                                               # a smaller groove in this one: the tool passes over it
+                level = p[0, 0] if level is None else level
+                p = np.array([[level, p[0, 1]], [level, p[-1, 1]]])
+            else:
+                level = None
+                if s["kind"] == "arc" and p[len(p) // 2, 0] < (p[0, 0] + p[-1, 0]) / 2 - 1e-6:                      # hollow
+                    arcs.append((p[:, 0].min(), math.dist(s["from"], s["centre"])))
+            zs.append(p[:, 1]), hs.append(p[:, 0])
+        z, h = np.concatenate(zs), np.concatenate(hs)
+        floor = h.min()
+        self.depth, self.z, self.h = round(float(h.max() - floor), 4), np.abs(z - z[0]), h - floor             # from one edge to the other
+        low = self.h < 1e-3
+        flat = float(max((self.z[j] - self.z[i] for i, j in _runs(low)), default=0.0))
+        if flat <= 0.5:
+            self.round = min((r for g, r in arcs if g < floor + 1e-3), default=None)
+        self.width = 2 * self.round if self.round else min([x for x in (f.get("width"), flat) if x], default=None)
+
+    def fits(self, width, nose):
+        """Can an insert with rounded corners stand on the deepest floor without cutting into the walls?"""
+        if self.z is None or self.round:
+            return width <= self.width + 1e-6
+        full = float(self.z[-1])
+        if width > full + 1e-3:
+            return False
+        u = np.linspace(0, full, 1 + int(max(200, full / 0.02)))
+        h = np.maximum(np.interp(u - 1e-4, self.z, self.h), np.interp(u + 1e-4, self.z, self.h))
+        for start in np.linspace(0, max(0.0, full - width), 1 + int(max(0.0, full - width) / 0.02)):
+            inside = (u > start + 1e-2) & (u < start + width - 1e-2)
+            edge = np.minimum(u[inside] - start, start + width - u[inside])
+            rise = nose - np.sqrt(np.maximum(0, nose ** 2 - np.maximum(0, nose - edge) ** 2))
+            if np.all(h[inside] <= rise + 0.01):
+                return True
+        return False
+
+
+def _runs(flags):
+    """(first, last) of every run of true values."""
+    edges = np.flatnonzero(np.diff(np.r_[False, flags, False].astype(int)))
+    return [(a, b - 1) for a, b in edges.reshape(-1, 2)]
+
+
+def _along(s):
+    """A segment of the half-section as (radius, z) points."""
+    a, b = np.array(s["from"], float), np.array(s["to"], float)
+    if s["kind"] == "line":
+        return np.array([a, b])
+    m, size = np.array(s["centre"], float), math.dist(a, s["centre"])
+    a0, a1 = (math.atan2(*(p - m)) for p in (a, b))                          # Z towards X, as in _directions
+    turn = 1 if s.get("ccw") else -1
+    w = a0 + turn * ((turn * (a1 - a0)) % math.tau) * np.linspace(0, 1, 181)
+    return m + size * np.stack([np.sin(w), np.cos(w)], 1)

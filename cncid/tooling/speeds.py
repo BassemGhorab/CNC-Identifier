@@ -105,4 +105,6 @@ class Speeds:
             ap, ae = min(m["ap"] * less * dia, t["flute_len"]), m["ae"] * less * dia
             if t["kind"] == "ball_mill":
                 ap = min(ap, 0.1 * dia)
+        if t["corner_r"] and job.depth > ap and t["kind"] == "bull_mill":   # the next pass must also clear the round foot of this one
+            ap = min(ap, max(0.2 * dia, t["flute_len"] - 2 * t["corner_r"]))
         return {**out, "depth_of_cut": round(min(ap, job.depth), 3), "stepover": round(ae, 2)}

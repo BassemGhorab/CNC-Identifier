@@ -52,15 +52,27 @@ def _share(scores):
     return chosen
 
 
-def _longest(tools, first):
-    """A tool whose holder sits (nearly) as high above the tip as any, and is slim; None if that is no better than the first choice."""
+def _longer(tools, first, share):
+    """The tools whose holder sits higher above the tip than that of the first choice, and at least this share of the highest."""
     if "stickout" not in first:
-        return None
-    better = [t for t in tools if t["stickout"] > first["stickout"] + 0.1 or t["stickout"] > first["stickout"] - 0.1 and t["holder_dia"] < first["holder_dia"]] \
-        if "holder_dia" in first else [t for t in tools if t["stickout"] > first["stickout"] + 0.1]
-    usual = [t for t in better if t["stickout"] <= WOBBLY * t.get("dia", 1e9)]                  # thinner ones only if nothing else is left
-    top = 0.9 * max((t["stickout"] for t in usual or better), default=0)                          # of the longest ones the slimmest
-    return min((t for t in usual or better if t["stickout"] >= top), key=lambda t: (t.get("holder_dia", 0), -t["stickout"], t["catalogue"]), default=None)
+        return []
+    better = [t for t in tools if t["stickout"] > first["stickout"] + 0.1
+              or t["stickout"] > first["stickout"] - 0.1 and t.get("holder_dia", 0) < first.get("holder_dia", 0)]
+    usual = [t for t in better if t["stickout"] <= WOBBLY * t.get("dia", 1e9)] or better        # thinner ones only if nothing else is left
+    top = share * max((t["stickout"] for t in usual), default=0)
+    return [t for t in usual if t["stickout"] >= top]
+
+
+def _narrower(tools, first, job):
+    """One tool that is slimmer than the first choice: the slimmest cone; of cutters the best one of half the size, else the slimmest."""
+    size = lambda t: (t.get("dia", 0), t.get("holder_dia", 0), -t.get("stickout", 0), t["catalogue"])                      # noqa: E731
+    better = [t for t in tools if size(t)[:2] < size(first)[:2]]
+    if job.type not in ("chamfer_mill", "drill", "ream", "tap", "spot_drill"):
+        better = [t for t in better if t["dia"] < first["dia"]]
+        half = [t for t in better if t["dia"] <= 0.5 * first["dia"] + 0.1]
+        if half:
+            return [max(half, key=lambda t: (job.score(t), t["catalogue"]))]
+    return [min(better, key=size)] if better else []
 
 
 def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
@@ -100,15 +112,25 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
     follow()
     first = _share(scores)
     for op in plan["operations"]:
-        if op.get("info", {}).get("long") and op["id"] in scores:
-            job = jobs[op["id"]]
+        info = op.get("info", {})
+        if (info.get("long") or info.get("narrow")) and op["id"] in scores:
+            job, usual = jobs[op["id"]], by_id[first[op["id"]]]
             slim, _ = _judge(job, [t for t in catalogue.slim() if t["kind"] in job.kinds and job.suits(t)])
-            longest = _longest([by_id[k] for k in {**scores[op["id"]], **(slim or {})}], by_id[first[op["id"]]])
-            if longest:
-                scores[op["id"]] = {longest["catalogue"]: 1.0}
+            fit, why = {k: by_id[k] for k in {**scores[op["id"]], **(slim or {})}}, []
+            if info.get("long"):
+                fit = {t["catalogue"]: t for t in _longer(list(fit.values()), usual, 0 if info.get("narrow") else 0.9)}
+                why.append("keeps its holder further from the part")
+            if info.get("narrow"):
+                fit = {t["catalogue"]: t for t in _narrower(list(fit.values()), usual, job)}
+                why.append("is slimmer")
+            elif fit:
+                longest = min(fit.values(), key=lambda t: (t.get("holder_dia", 0), -t["stickout"], t["catalogue"]))
+                fit = {longest["catalogue"]: longest}
+            if fit:
+                scores[op["id"]] = dict.fromkeys(fit, 1.0)
             else:
-                refuse(op, {"reason": "No standard tool that fits this operation keeps its holder further from the part than "
-                                      f"{first[op['id']]}, and that one runs into it.", "closest": first[op["id"]]})
+                refuse(op, {"reason": f"No standard tool that fits this operation {' and '.join(why)} than {usual['catalogue']}, "
+                                      "and that one runs into the part.", "closest": usual["catalogue"]})
     follow()
     chosen = _share(scores)
 
@@ -131,8 +153,9 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
         reason = job.reason(entry)
         if not first:
             reason += "; already in use, so no extra tool"
-        if op.get("info", {}).get("long"):
-            reason += "; the long version, to keep the holder clear of the part"
+        if op.get("info", {}).get("long") or op.get("info", {}).get("narrow"):
+            reason += "; " + " and ".join(v for k, v in (("long", "a long one, to keep the holder clear of the part"),
+                                                         ("narrow", "a slim one, to pass between the walls")) if op["info"].get(k))
         elif first and cid != max(scores[op["id"]], key=scores[op["id"]].get):
             reason += "; not the stiffest that fits, but it also serves another operation"
         assignments.append({"op": op["id"], "t": numbers[cid], **speed.cut(job, entry), "reason": reason,

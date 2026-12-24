@@ -428,7 +428,8 @@ def test_chamfers():
     edge = {"type": "chamfer", "width": 1, "angle": 45}
     tool = select(*milled(edge, {"type": "chamfer_mill", "bottom": -1}))["tools"][0]
     assert tool["point_angle"] == 90 and (tool["dia"] - tool["tip_dia"]) / 2 >= 1
-    assert "degree" in select(*milled({**edge, "angle": 30}, {"type": "chamfer_mill", "bottom": -1}))["refused"][0]["reason"]
+    assert select(*milled({**edge, "angle": 30}, {"type": "chamfer_mill", "bottom": -1}))["tools"][0]["point_angle"] == 60
+    assert "degree" in select(*milled({**edge, "angle": 20}, {"type": "chamfer_mill", "bottom": -1}))["refused"][0]["reason"]
 
 
 # ---- hard limits of turning
@@ -457,10 +458,8 @@ def test_countersink_is_sized_by_the_operation():
     del hole["csink_dia"], hole["csink_angle"]
     assert select(*milled(hole, op))["tools"][0] == tool
     assert "120 degrees" in select(*milled(hole, {**op, "info": {"angle": 120, "hole_dia": 6}}))["refused"][0]["reason"]
-    tiny = {**op, "dia": 2.4, "bottom": -0.6, "info": {"angle": 90, "hole_dia": 1.2}}
-    assert select(*milled(hole, tiny))["tools"][0]["tip_dia"] < 1.2
-    tiny["info"]["angle"] = 60
-    assert "does not go into the 1.2 mm hole" in select(*milled(hole, tiny))["refused"][0]["reason"]
+    tiny = {**op, "dia": 2.4, "bottom": -0.8, "info": {"angle": 90, "hole_dia": 0.8}}
+    assert select(*milled(hole, tiny))["tools"][0]["tip_dia"] < 0.8
 
 
 def waist(fall, rise, op="od_finish", listed=True):
@@ -823,3 +822,103 @@ def test_ball_along_given_faces_fits_their_hollow(hollow, biggest):
     assert not result["refused"] and result["tools"][0]["kind"] == "ball_mill"
     assert result["tools"][0]["dia"] <= min(biggest, 2 * hollow)
     assert "hollow" in select(*milled(step, op, faces=[wall, {**foot, "radius": 1}]))["refused"][0]["reason"]
+
+
+def groove_in(points, op="od_groove", small=()):
+    """points of the groove, front to back; `small` = indices of the pieces that belong to a smaller groove in it."""
+    part, features, plan = turned([(20, 0), *points, (20, -60)], op=op)
+    for i, s in enumerate(features["turned_profile"]["outer"][1:-1]):
+        s["feature"] = "F3" if i in small else "F2"
+    features["features"] += [{"id": "F2", "type": op, "faces": ["f2"]}, {"id": "F3", "type": op, "faces": ["f3"], "parent": "F2"}]
+    plan["operations"][-1].update(features=["F2"], z_range=[points[0][1], points[-1][1]])
+    return select(part, features, plan)
+
+
+def test_wide_groove_is_measured_across_a_small_one_in_its_floor():
+    points = [(20, -10), (16, -10), (16, -12), (15.5, -12), (15.5, -13.3), (16, -13.3), (16, -15), (20, -15)]
+    assert groove_in(points, small=(2, 3, 4))["tools"][0]["width"] == 5
+
+
+def test_groove_with_a_narrow_deepest_floor():
+    """2.2 mm at the bottom, then a slope to a wide upper floor: the insert has to stand on the lower one."""
+    points = [(20, -10), (15, -10), (15, -12.2), (16, -13.9), (16, -25), (20, -25)]
+    tool = groove_in(points)["tools"][0]
+    assert 2 <= tool["width"] <= 2.5
+    steps = [(20, -10), (18, -10), (18, -11), (15, -11), (15, -14), (18, -14), (18, -15), (20, -15)]            # narrow ledges do not matter
+    assert groove_in(steps)["tools"][0]["width"] == 3
+
+
+@pytest.mark.parametrize("pilot, rim", [(1, 2.12), (1.25, 2.65), (1.5, 3.2)])
+def test_small_centre_hole_gets_a_pointed_60_degree_cutter(pilot, rim):
+    deep = (rim - pilot) / 2 / math.tan(math.radians(30))
+    hole = {"type": "hole", "dia": pilot, "depth": deep + 1.3 * pilot, "tip": 118}
+    ops = [{"type": "drill", "dia": pilot, "bottom": -hole["depth"]},
+           {"type": "chamfer_mill", "name": "COUNTERSINK", "dia": rim, "bottom": -deep, "info": {"angle": 60, "hole_dia": pilot}}]
+    got = by_op(select(*milled(hole, *ops)))
+    tool, a = got[2]
+    assert got[1][0]["dia"] == pilot
+    assert (tool["kind"], tool["point_angle"]) == ("chamfer_mill", 60) and tool["tip_dia"] <= 0.5 and tool["dia"] * 0.9 >= rim
+    # its tip ends inside the drilled hole
+    assert (rim - tool["tip_dia"]) / 2 / math.tan(math.radians(30)) <= hole["depth"] + pilot / 2 / math.tan(math.radians(59))
+    assert select(*milled({**hole, "depth": deep}, ops[1]))["refused"]       # the hole is too shallow for the point
+
+
+def test_every_tool_is_described_to_its_tip():
+    """Nothing with a pilot in front of its cone, which no field of a tool could show."""
+    assert all(t["kind"] != "center_drill" and "pilot" not in t["info"] for t in catalogue.tools())
+
+
+def test_narrow_takes_a_slimmer_tool():
+    hole = {**HOLE, "dia": 12, "csink_dia": 13}
+    op = {"type": "chamfer_mill", "dia": 13, "bottom": -0.5, "info": {"angle": 90, "hole_dia": 12}}
+    usual = select(*milled(hole, op))["tools"][0]
+    result = select(*milled(hole, {**op, "info": {**op["info"], "narrow": True}}))
+    tool = result["tools"][0]
+    assert tool["dia"] < usual["dia"] and tool["dia"] <= 6 and "slim one" in result["assignments"][0]["reason"]
+    assert (0.9 * tool["dia"] - tool["tip_dia"]) / 2 >= 0.5                 # its edge covers the chamfer when it circles
+    both = select(*milled(hole, {**op, "info": {**op["info"], "narrow": True, "long": True}}))["tools"][0]
+    assert both["stickout"] > usual["stickout"]
+
+
+def test_narrow_mill_is_about_half_as_big():
+    area = {"type": "outer_profile", "depth": 10, "contour": rounded(60, 40, 5)}
+    ops = [{"type": "area_finish", "bottom": -10}, {"type": "area_finish", "bottom": -10, "info": {"narrow": True}}]
+    usual, slim = (by_op(select(*milled(area, *ops)))[i][0]["dia"] for i in (1, 2))
+    assert (usual, slim) == (20, 10)
+
+
+def test_narrow_is_refused_when_there_is_nothing_slimmer():
+    refusal = select(*milled({**HOLE, "dia": 2.3, "depth": 4}, {"type": "bore_mill", "dia": 2.3, "bottom": -4, "info": {"narrow": True}}))["refused"][0]
+    assert "is slimmer than EM_D2" in refusal["reason"]
+
+
+def test_narrow_slot_with_a_round_floor():
+    slot = {"type": "slot", "closed": True, "width": 6, "length": 40, "corner_r": 3, "floor_r": 1, "depth": 17}
+    result = select(*milled(slot, {"type": "pocket_rough", "bottom": -17, "leave": {"wall": 0.3, "floor": 0.1}}, {"type": "pocket_finish", "bottom": -17}))
+    assert not result["refused"]
+    for t in result["tools"]:
+        assert t["dia"] + 0.6 <= 6 and t["corner_r"] >= 1 and t["info"]["reach"] >= 17
+    assert by_op(result)[2][0]["corner_r"] == 1
+
+
+def test_face_mill_needs_room_for_one_layer_only():
+    """54 mm of spare stock come off layer by layer, unless something of the part stands beside the cutter."""
+    face = {"type": "flat_face", "size": [60, 60]}
+    assert not select(*milled(face, {"type": "face_mill", "top": 54, "bottom": 0}))["refused"]
+    post = {"id": "f2", "surface": "plane", "area": 1, "box": [[40, -5, 0], [40, 5, 53]], "origin": [40, 0, 0], "normal": [1, 0, 0]}
+    assert select(*milled(face, {"type": "face_mill", "top": 54, "bottom": 0}, faces=[post]))["refused"]
+
+
+def test_passes_of_a_bull_nose_cutter_overlap():
+    """Each pass leaves a round foot, which the flutes of the next one must still reach."""
+    got = select(*pocket(60, 40, 5.5, 45, floor_r=1))
+    for a in got["assignments"]:
+        tool = by_op(got)[a["op"]][0]
+        assert a["depth_of_cut"] <= tool["flute_len"] - 2 * tool["corner_r"]
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_notes_can_stand_in_a_program(name):
+    for a in select(*example(name))["assignments"]:
+        for note in a.get("info", {}).get("notes", []):
+            assert note.isascii() and len(note) <= 120 and not set(note) & set("()[]{}")

@@ -73,11 +73,11 @@ families:
     fields: [size, edge_len, bar, shank, min_bore, f]
     rows: [[03X1, 3, A, 4, 5, 2.5], [03X1, 3, A, 5, 6, 3], [04T1, 4, A, 6, 7, 3.5], [04T1, 4, A, 7, 8, 4],
            [03X1, 3, E, 4, 5, 2.5], [03X1, 3, E, 5, 6, 3], [04T1, 4, E, 6, 7, 3.5], [04T1, 4, E, 7, 8, 4]]
-  # ... and solid carbide bars, Kyocera EZB-HP (catalogue chapter F, 2016): min bore, shank, length, f, depth behind the edge and
-  # nose are checked; the angles and the edge length are UNVERIFIED (drawn like an 80 degree tip at 95 degrees)
+  # ... and solid carbide bars, Kyocera EZB-HP type H (catalogue chapter F, 2016): min bore, shank, length, f, depth behind the
+  # edge, nose and angles as drawn there (front edge leans back 5 degrees, 7 degrees free behind the nose); edge length UNVERIFIED
   - id: "SOLID_BAR_D{min_bore}_R{nose_r}"
     name: "ID_{use}_SOLID_BAR_D{min_bore}"
-    common: {kind: turn_id, tip: [1, -1], uses: [finish], shape: SOLID, bar: solid, insert_angle: 80, lead_angle: 95, nose_r: 0.15}
+    common: {kind: turn_id, tip: [1, -1], uses: [finish], shape: SOLID, bar: solid, insert_angle: 78, lead_angle: 95, nose_r: 0.15}
     fields: [min_bore, shank, reach, f, max_depth, edge_len]
     rows: [[2.5, 2.5, 10.5, 1.1, 0.25, 0.9], [3, 3, 13, 1.35, 0.3, 1], [3.5, 3.5, 15, 1.6, 0.4, 1.2], [4, 4, 20, 1.85, 0.4, 1.4],
            [5, 5, 25, 2.35, 0.5, 1.7], [6, 6, 30, 2.85, 0.6, 2.1]]
@@ -319,6 +319,14 @@ families:
     fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
     rows: [[6, 6, 5.7, 80, 6, 39, [0.3, 0.5, 1, 1.5]], [8, 8, 7.7, 100, 8, 59, [0.5, 1, 2]], [10, 10, 9.5, 120, 10, 73, [0.5, 1, 2]],
            [12, 12, 11.5, 120, 12, 73, [0.5, 1, 1.5, 2]], [12, 12, 11.5, 150, 18, 98, [0.5, 1, 1.5, 2]]]
+  # small ones, all with a ground neck [G] (articles 4268, 4269 with 4 flutes; 3856, 3859, 3865 with 2)
+  - id: "BULL_D{dia}_R{corner_r}_NECK{reach}"
+    name: "D{dia}_BULLMILL_R{corner_r}_NECK{reach}"
+    common: {kind: bull_mill}
+    fields: [flutes, dia, shank_dia, neck_dia, l1, flute_len, reach, corners]
+    rows: [[4, 3, 6, 2.8, 57, 3.5, 14, [0.3, 0.5]], [4, 4, 6, 3.8, 57, 4, 16, [0.3, 0.5]], [4, 5, 6, 4.8, 57, 5, 18, [0.3, 0.5]],
+           [4, 3, 6, 2.8, 80, 3.5, 25, [0.3, 0.5]], [4, 4, 6, 3.8, 80, 4, 32, [0.3, 0.5]], [4, 5, 6, 4.8, 80, 5, 39, [0.3]], [2, 5, 6, 4.8, 80, 5, 39, [0.5, 1]],
+           [2, 4, 6, 3.8, 57, 4, 16, [1]], [2, 5, 6, 4.8, 57, 5, 18, [1]], [2, 4, 6, 3.8, 80, 4, 20, [1]]]
   # balls have no ground neck either: reach = flutes
   - id: "BALL_D{dia}"
     name: "D{dia}_BALLMILL"
@@ -371,6 +379,13 @@ families:
     common: {kind: chamfer_mill, point_angle: 60, flutes: 3, plunge_only: true}
     fields: [dia, tip_dia, l1, shank_dia]
     rows: [[6.3, 1.6, 45, 5], [8, 2, 50, 6], [10, 3.2, 56, 6], [12.5, 3.2, 56, 8], [16, 4, 63, 10], [20, 5, 67, 10], [25, 6.3, 71, 10]]
+
+  # pointed chamfer mills 60 degrees, solid carbide [G] (article 6711): for centre holes too small for the tip of a countersink
+  - id: "CHAMFER_D{dia}_60"
+    name: "D{dia}_CHAMFER_60"
+    common: {kind: chamfer_mill, point_angle: 60, tip_dia: 0, flutes: 4, spare: true}
+    fields: [dia, shank_dia, l1, flute_len]
+    rows: [[4, 4, 50, 3.5], [6, 6, 57, 5.2], [8, 8, 63, 7], [10, 10, 72, 8.7], [12, 12, 83, 10.4]]
 
   # ---- T-slot cutters, DIN 851 [Z], plus the 19 and 22 in-between sizes. `slot` = nominal DIN 650 slot; reach = l3
   - id: "TSLOT_D{dia}_W{width}"
