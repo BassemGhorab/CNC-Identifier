@@ -25,6 +25,12 @@ def simulate(folder):
     return r.returncode, r.stdout + r.stderr
 
 
+def test_tool_notes_reach_the_operator(programs):
+    """The shaft's finishing insert leaves R0.4 in a sharp corner; the report and the program must both say so."""
+    assert "note: leaves R0.4" in (programs / "T01/report.txt").read_text()
+    assert "(NOTE - LEAVES R0.4" in (programs / "T01/T01_motor_shaft_OP10.NC").read_text().upper()
+
+
 def test_gcode_makes_both_parts(programs):
     code, text = simulate(programs)
     assert code == 0, text

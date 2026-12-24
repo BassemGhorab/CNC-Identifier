@@ -402,6 +402,42 @@ def test_floor_radii():
     assert (p["type"], p["floor_r"], p["size"], p["depth"]) == ("step", 2, [30, 60], 8)
 
 
+def test_one_foot_rounded_and_the_other_sharp():
+    """floor_r is what the last cutter may have; sharp_foot says that a square one has to come as well."""
+    ring = lambda *foot: cad.turned([(0, 0), (12, 0), (12, -8, *foot[0]), (30, -8, *foot[1]), (30, 0), (40, 0), (40, -20), (0, -20)])
+    for feet, r, sharp in (((("r", 0.4), ()), 0.4, True), (((), ("r", 0.8)), 0.8, True), ((("r", 0.4), ("r", 0.8)), 0.4, None), (((), ()), 0, None)):
+        _, (_, p) = only(ring(*feet), True)
+        assert (p["type"], p["floor_r"], p.get("info", {}).get("sharp_foot")) == ("pocket", r, sharp)
+    left = lambda x, y, z: abs(z + 8) < 1e-6 and abs(x + 10) < 1e-6
+    _, (s,) = only(edges(block(cad.box(-10, 10, -31, 31, -8, 1)), 2, left))
+    assert (s["type"], s["floor_r"], s["info"]) == ("slot", 2, {"sharp_foot": True})
+    back = lambda x, y, z: abs(z + 8) < 1e-6 and abs(y - 20) < 1e-6
+    _, (p,) = only(edges(block(cad.box(-30, 60, -20, 20, -8, 1)), 2, back))
+    assert (p["type"], p["open"], p["floor_r"], p["info"]["sharp_foot"]) == ("pocket", True, 2, True)
+
+
+def test_outline_below_steps_with_holes_in_the_side():
+    """The widest outline lies where the side holes are, and only just above and below them is a section whole."""
+    body = cad.cut(cad.box(-50, 50, -30, 30, -20, 0), cad.box(-60, -20, -40, 40, -6, 1), cad.box(-60, 60, 20, 40, -9, 1))
+    r, f = only(cad.cut(body, cad.drill(5, (51, 0, -14), (-1, 0, 0), 20), cad.drill(5, (0, -31, -14), (0, 1, 0), 12)))
+    (out,) = [x for x in r["features"] if x["type"] == "outer_profile"]
+    assert out["size"] == [100, 60] and out["info"]["levels"] == [-9, -20] and len(out["faces"]) == 4
+
+
+def test_drilled_hole_laid_open_by_a_slot():
+    """Less than half of its wall is left, but the tip tells how it was made."""
+    r, f = only(block(cad.box(-60, 60, -6, 6, -8, 1), cad.drill(5, (51, 0, -8.6), (-1, 0, 0), 21, tip=118)))
+    hole = next(x for x in f if x["type"] == "hole")
+    assert (hole["dia"], hole["through"], hole["tip"], hole["interrupted"], hole["dir"]) == (5, False, 118, True, [-1, 0, 0])
+
+
+def test_long_hole_that_a_pocket_cuts_open():
+    hole = cad.prism([p + ("r", 6) for p in ((-16, -26), (-4, -26), (-4, 24), (-16, 24))], (0, 0, -21), (1, 0, 0), (0, 0, 1), 22)
+    r, f = only(block(hole, cad.box(-22, 25, -4, 31, -8, 1, r=2)))
+    slot = next(x for x in f if x["type"] == "slot")
+    assert (slot["through"], slot["width"], slot["length"], slot["depth"]) == (True, 12, 50, 20) and "warnings" not in r
+
+
 def test_countersinks_and_floors_with_holes():
     six, wide = cad.drill(6, (0, 0, 0), DOWN, 21), cad.drill(14, (0, 0, 0), DOWN, 5)
     pick = lambda f, *k: tuple(f.get(x) for x in k)

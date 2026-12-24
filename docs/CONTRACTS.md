@@ -68,6 +68,7 @@ heights along the tool axis in the **PLANE** frame.
 - An `outer_profile` whose walls are interrupted by steps or bosses follows its largest upright cross-section;
   `info.levels` = `[top, low]` says where that holds (also on a `pocket` with posts in its walls). `info.wall` also marks an
   upright `freeform_surface` or `fillet`. `contour` is missing, with a warning, when no clean outline exists.
+- `floor_r` is the smallest fillet at the foot of the walls; `info.sharp_foot` when another part of the foot is sharp.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 
@@ -85,6 +86,7 @@ heights along the tool axis in the **PLANE** frame.
 
 - One assignment or one refusal per operation. A refusal names the reason and the closest tool.
 - `rpm` for constant speed; `css` (m/min) with `max_rpm` for constant surface speed.
+- `info.notes`: short plain sentences for the operator. They appear in the report and as `(NOTE - ...)` in the G-code.
 - `info.reach`: how deep the tool may work: longer than `flute_len` for a necked mill, shorter for a drill (room for the
   chips). Missing = `flute_len`.
 - `lead_angle`: between the feed direction and the main cutting edge. With `insert_angle` it gives the free angle behind

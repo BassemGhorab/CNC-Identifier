@@ -134,10 +134,11 @@ class _Program:
         self.last, self.motion, self.feed_word, self.feed_mode = {}, None, None, None
         self.check_op(moves)
         same = previous is not None and self.keeps_tool(previous, op)
+        notes = [f"(NOTE - {text(n)})" for n in op.get("info", {}).get("notes", [])]
         if same:
-            self.add("", f"(OPERATION # {op['n']})", f"({text(op['name'])})", "G00 G28 U0. V0.")
+            self.add("", f"(OPERATION # {op['n']})", f"({text(op['name'])})", *notes, "G00 G28 U0. V0.")
         else:
-            self.add("", f"N{self.seq}", f"(OPERATION # {op['n']})", f"({text(op['name'])})", "G00 G28 U0. V0.",
+            self.add("", f"N{self.seq}", f"(OPERATION # {op['n']})", f"({text(op['name'])})", *notes, "G00 G28 U0. V0.",
                      self.tool_line(op["t"], "DIA. -  ", "INSERT -  "), "M34" if self.turn else "M35", "G54", self.tool_call())
             self.seq += 10
         new_speed = not same or self.speed(op) != self.speed(previous)

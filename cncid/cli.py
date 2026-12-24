@@ -33,6 +33,7 @@ def report(r):
         a = by_op.get(op["id"])
         what = f"T{a['t']} {by_t[a['t']]['name']}" if a else "NO TOOL"
         lines.append(f"  {op['id']:3} setup {op['setup']}  {op['type']:15} {what:28} {' '.join(op['features'])}")
+        lines += [f"      note: {n}" for n in (a or {}).get("info", {}).get("notes", [])]
     lines += [f"  NOT PLANNED {n['feature']}: {n['reason']}" for n in plan["not_planned"]]
     lines += [f"  {'NOT NEEDED' if 'finds nothing it can remove' in n['reason'] else 'PARTLY CUT' if n.get('partly') else 'NOT CUT'} op {n['op']}: {n['reason']}" for n in r["cnci"][0].get("info", {}).get("skipped", [])]
     lines += ["", "ASSUMED (not in the .stp)", *(f"  {a}" for a in plan["assumptions"])]

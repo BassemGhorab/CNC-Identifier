@@ -33,6 +33,8 @@ def toolpath(part, features, plan, tools, solid=None):
         head = {"rec": "op", "n": op["id"], "name": op["name"], "type": op["type"], "mode": op["mode"], "setup": op["setup"],
                 "features": op["features"], "t": a["t"], "plane": op["plane"], "feed_unit": a["feed_unit"]}
         head.update({k: a[k] for k in ("rpm", "css", "max_rpm") if k in a})
+        if a.get("info", {}).get("notes"):
+            head["info"] = {"notes": a["info"]["notes"]}    # for the operator: in the report and beside the operation
         body += [head, *moves, {"rec": "end_op"}]
     records = [{"rec": "program", "contract": "cnci/1", "part": part["id"], "units": "mm", "stock": plan["stock"],
                 **({"info": {"skipped": skipped}} if skipped else {})}]

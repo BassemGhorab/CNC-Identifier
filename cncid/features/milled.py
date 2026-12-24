@@ -216,7 +216,7 @@ class Milled:
     # ---- floors and what stands round them ----
 
     def sides(self, floor):
-        """([walls, corner roundings, their radius, True if nothing is open] of the outer edge, the same for each inner
+        """([walls, corner roundings, the largest radius of those, True if nothing is open] of the outer edge, the same for each inner
         loop with walls). Holes, windows and deeper pockets in the floor open no side of it."""
         out = []
         rims = loops([e for e, _ in floor.meets()])
@@ -232,7 +232,7 @@ class Milled:
                     walls.append(g)
                 elif e.bend == "tangent" and g.kind in ("cylinder", "torus", "sphere") and not g.outward:
                     blends.append(g)
-                    r = g.minor if g.kind == "torus" else g.radius
+                    r = max(r, g.minor if g.kind == "torus" else g.radius)
                 else:
                     closed = False
             for b in blends:
@@ -240,6 +240,13 @@ class Milled:
             if k == 0 or walls:
                 out.append((list(dict.fromkeys(walls)), list(dict.fromkeys(blends)), r, closed))
         return out[0], out[1:]
+
+    def foot(self, floor, walls, blends):
+        """(floor_r, info) of a feature with these walls: the smallest rounding at the foot of one, and whether another
+        foot is sharp, for then no single cutter makes both."""
+        radii = [b.minor if b.kind == "torus" else b.radius for b in self.touching(blends, walls) if b.kind != "sphere"]
+        sharp = any(g in walls for _, g in floor.meets("concave"))
+        return min(radii, default=0.0), {"sharp_foot": True} if radii and sharp else {}
 
     def closed_pockets(self):
         """A floor with walls all round it, square to it. Keyways and closed slots are pockets with two round ends."""
@@ -258,18 +265,20 @@ class Milled:
             above = [(bend, g) for w in walls for bend, g in self.near(w) if g not in own]
             if any(bend == "concave" and not (g.kind == "plane" and g.normal @ d < -1 + 1e-9) for bend, g in above):
                 continue                                 # something hangs over it; a ledge that faces the tool does not
-            more = {}
+            deep = max([floor_r, *(r for _, _, r, _ in inner)])
+            floor_r, info = self.foot(floor, walls + stands, blends + [b for _, bs, *_ in inner for b in bs])
+            more = {"info": info}
             if len(outline) == 1 and outline[0][0] and all(c for c, _ in islands):
                 loop, islands = ordered(outline[0][1]), [ordered(lp) for _, lp in islands]
             else:
                 # posts that end below the rim stand in its walls: the outline is then that of the cut just above the floor
-                found = [ordered(merged(ordered(lp))) for closed, lp in chain(self.cut_feet(m, floor.level() + floor_r + 0.05, walls + stands)) if closed]
+                found = [ordered(merged(ordered(lp))) for closed, lp in chain(self.cut_feet(m, floor.level() + deep + 0.05, walls + stands)) if closed]
                 rims = [lp for lp in found if all(f.wall for f in lp) and air_left(lp[0], m)]
                 if len(rims) != 1 or not {f.wall for f in rims[0]} <= set(walls):
                     continue                             # open at a side
                 loop, islands = rims[0], [lp for lp in found if all(f.wall in stands for f in lp)]
                 if abs(d[2]) > 1 - 1e-9:
-                    more["info"] = {"levels": clean(sorted((-k * d[2] for k in (min(f.wall.span(-d)[1] for f in loop), floor.level())), reverse=d[2] < 0))}
+                    more["info"] = {**info, "levels": clean(sorted((-k * d[2] for k in (min(f.wall.span(-d)[1] for f in loop), floor.level())), reverse=d[2] < 0))}
             if not air_left(loop[0], m):
                 continue
             centre, size, turn = extent(loop)
@@ -283,6 +292,8 @@ class Milled:
             self.pocket(own, loop, islands, m, at - depth * d, floor.level() + depth, depth, d, floor_r, [g for _, g in above], turn, size, **more)
 
     def pocket(self, own, loop, islands, m, at, top, depth, d, floor_r, above, turn, size, **more):
+        if not more.get("info"):
+            more.pop("info", None)
         more["contour"] = {"closed": True, "segments": records(loop, m, top)}
         if islands:
             more["contour"]["islands"] = [records(lp, m, top) for lp in islands]
@@ -306,7 +317,11 @@ class Milled:
                     continue
                 m, ring = axes(v), [w]
                 for f in ring:
-                    ring += [x for e, x in f.meets() if x not in ring and x in self.left and e.line is not None and parallel(e.line, v) and footprint(x, m)]
+                    ring += [x for e, x in f.meets("concave", "tangent") if x not in ring and x in self.left and e.line is not None
+                             and parallel(e.line, v) and footprint(x, m)]
+                if len(chain([x for f in ring for x in footprint(f, m)])) != 1 or not chain([x for f in ring for x in footprint(f, m)])[0][0]:
+                    for f in ring:                       # an opening whose outline also turns outside corners
+                        ring += [x for e, x in f.meets() if x not in ring and x in self.left and e.line is not None and parallel(e.line, v) and footprint(x, m)]
                 ends = [g for f in ring for bend, g in self.near(f) if g not in ring]
                 shape = chain([x for f in ring for x in footprint(f, m)])
                 if len(shape) != 1 or not shape[0][0] or any(bend == "concave" for f in ring for bend, g in self.near(f) if g not in ring):
@@ -365,10 +380,13 @@ class Milled:
                 if air_left(loop[0], m) or not self.clear(at, -n):
                     continue
                 shape = {"dia": clean(2 * walls[0].radius)} if len(walls) == 1 else {"size": clean(size), "corner_r": clean(corner_r(loop))}
+                r, info = self.foot(floor, walls, blends)
                 if r:
                     shape["floor_r"] = clean(r)
+                if info:
+                    shape["info"] = info
                 if abs(turn) > 1e-6:
-                    shape["info"] = {"turned_by": clean(math.degrees(turn))}
+                    shape["info"] = {**info, "turned_by": clean(math.degrees(turn))}
                 self.standing |= {f.id for f in walls + blends}
                 self.add(walls + blends, type="boss", **shape, depth=clean(top - floor.level()), at=[clean(at)], count=1, dir=clean(-n),
                          contour={"closed": True, "segments": records(loop, m, top)})
@@ -440,22 +458,26 @@ class Milled:
     def cross_sections(self, upright):
         """[(outline, top, low)]: closed outlines made of upright walls only, each with the heights between which it holds."""
         m, out = axes(-Z), []
-        levels = sorted({round(k, 4) for f in upright for k in f.span(Z)}, reverse=True)
+        # holes in the sides break a section, so there must be sections above and below them as well
+        levels = sorted({round(k, 4) for f in self.faces for k in f.span(Z)}, reverse=True)
+        broken = False                                   # no outline at all since the last one
         for top, low in zip(levels, levels[1:]):
             if top - low < 0.05:
                 continue
+            before = len(out), [k[2] for k in out]
             for closed, loop in chain(self.cut_feet(m, (top + low) / 2, upright)):
                 if not closed or any(f.wall is None for f in loop):
                     continue
                 loop = ordered(merged(ordered(loop)))
                 if air_left(loop[0], m):
                     continue                             # the wall of an opening
-                last = next((k for k in out if len(k[0]) == len(loop) and same(k[2], top) and
+                last = next((k for k in out if len(k[0]) == len(loop) and (same(k[2], top) or broken) and
                              all(np.linalg.norm(f.a - g.a) < 1e-3 for f, g in zip(k[0], loop))), None)
                 if last:
                     last[2] = low
                 else:
                     out.append([loop, top, low])
+            broken = before == (len(out), [k[2] for k in out])
         return out
 
     def cut_feet(self, m, height, walls):
@@ -552,11 +574,11 @@ class Milled:
             if floor not in self.left:
                 continue
             n = floor.normal
-            (walls, blends, floor_r, _), _ = self.sides(floor)
+            (walls, blends, _, _), _ = self.sides(floor)
             m = axes(-n)
             leaning = [w for w in walls if not footprint(w, m) and w.kind != "freeform"]
             if leaning:
-                if any(w.kind == "plane" and w.normal @ n < -1e-3 for w in walls):
+                if any(w.kind == "plane" and -1 + 1e-6 < w.normal @ n < -1e-3 for w in walls):
                     self.closed_off |= {f.id for f in walls + [floor]}
                     self.notes.append(f"{', '.join(f.id for f in walls + [floor])}: an undercut, the walls lean over the floor as in a dovetail; "
                                       "no straight tool reaches it")
@@ -565,7 +587,7 @@ class Milled:
             roofed = lambda w: any(g.kind == "plane" and g.normal @ n < -1 + 1e-9 for bend, g in self.near(w) if bend == "concave")
             if any(g in walls and not (e.bend == "tangent" and w.outward and g.outward) for w in walls for e, g in w.meets("concave", "tangent")):
                 if not any(roofed(w) for w in walls):    # walls that turn an inside corner
-                    self.open_pocket(floor, walls, blends, floor_r)
+                    self.open_pocket(floor, walls, blends)
                 continue
             if leaning:                                  # a slot or step with one sloping side has no plain width
                 continue
@@ -580,12 +602,12 @@ class Milled:
                 b = max(facing, key=lambda b: b[0].level(), default=None)
                 if b:
                     lines.remove(b)
-                    self.slot(floor, a, b, blends, floor_r)
+                    self.slot(floor, a, b, blends)
                 else:
                     alone.append(a)
             for a in alone:
                 if not self.round and not any(roofed(w) for w in a):
-                    self.step(floor, a, blends, floor_r)
+                    self.step(floor, a, blends)
 
     def slits(self):
         """Two planes that face each other with only air between them and no floor: a cut into a bore, as in a clamp. It is
@@ -630,7 +652,7 @@ class Milled:
             top = max([top] + [g.radius for w in walls for bend, g in self.near(w) if g.kind == "cylinder" and g.outward and axis_gap(g, (0, 0, 0), Z) < TOL])
         return top
 
-    def open_pocket(self, floor, walls, blends, floor_r):
+    def open_pocket(self, floor, walls, blends):
         """A floor with walls on some sides that meet in inside corners. The contour is the open run of its walls. Two equal
         walls with one end between them are a slot, on a shaft a keyway, that runs out at one side."""
         n = floor.normal
@@ -660,7 +682,9 @@ class Milled:
             key = self.round and square(n, Z)
             if key or all(same(2 * f.radius, across) for f in run[1:-1]):
                 kind, more = "keyway" if key else "slot", {"width": clean(across), "length": clean(np.ptp([*along, *(p @ u)]))}
-        info = {"turned_by": clean(math.degrees(turn))} if abs(turn) > 1e-6 and "size" in more else {}
+        floor_r, info = self.foot(floor, walls, blends)
+        if abs(turn) > 1e-6 and "size" in more:
+            info["turned_by"] = clean(math.degrees(turn))
         if len(runs) > 1:
             info["runs"] = [records(r, m, top) for r in runs]
         if info:
@@ -669,7 +693,7 @@ class Milled:
                  floor_r=clean(floor_r), depth=clean(top - floor.level()), at=[clean(at)], count=1, dir=clean(-n),
                  contour={"closed": False, "segments": records(run, m, top)})
 
-    def slot(self, floor, a, b, blends, floor_r):
+    def slot(self, floor, a, b, blends):
         n = floor.normal
         if tuple(np.round(a[0].normal, 5) + 0.0) < tuple(np.round(b[0].normal, 5) + 0.0):
             a, b = b, a                                  # the same sense for every piece of one slot
@@ -702,8 +726,11 @@ class Milled:
             self.notes.append(f"the slot {clean(width)} wide at {', '.join(f.id for f in own + [floor])} opens where no rotating tool can come from, such as "
                               "a keyway in a bore; it needs a broach")
             return
+        floor_r, info = self.foot(floor, a + b, blends)
         if floor_r:
             more["floor_r"] = clean(floor_r)
+        if info:
+            more["info"] = {**more.get("info", {}), **info}
         faces = own + self.touching(blends, own) + [floor]
         way = np.round(np.abs(across), 5) + 0.0
         line = (kind, clean(-n), clean(way), clean(mid * across), clean(wide), clean(width), clean(top), clean(floor.level()))
@@ -727,7 +754,7 @@ class Milled:
     def touching(self, blends, walls):
         return [b for b in blends if any(g in walls for _, g in b.meets("tangent"))]
 
-    def step(self, floor, wall, blends, floor_r):
+    def step(self, floor, wall, blends):
         """A wall with nothing opposite: the tool clears everything between it and the outside of the part."""
         n, out = floor.normal, wall[0].normal
         along = np.cross(n, out)
@@ -749,9 +776,12 @@ class Milled:
         size = size if abs(math.cos(turn - tilt)) > 0.5 else size[::-1]
         foot = Foot(*(m[:2] @ (wall[0].level() * out + t * along) for t in (lo, hi)), wall=wall[0])
         foot = foot if air_left(foot, m) else foot.reverse()     # the material to remove lies on the left, as in a pocket
+        floor_r, info = self.foot(floor, wall, blends)
         more = {"floor_r": clean(floor_r)} if floor_r else {}
         if abs(tilt) > 1e-6:
-            more["info"] = {"turned_by": clean(math.degrees(tilt))}
+            info["turned_by"] = clean(math.degrees(tilt))
+        if info:
+            more["info"] = info
         # a rounded outside corner of what the steps leave standing goes with the first step beside it
         turns = [g for w in wall for _, g in w.meets("tangent") if g.kind == "cylinder" and g.outward and parallel(g.axis, n)]
         self.add(wall + turns + self.touching(blends, wall + turns) + [floor], type="step", open=True, size=clean(size), depth=clean(top - floor.level()),
@@ -855,7 +885,7 @@ class Milled:
         lines = [s * e.line for e, _ in f.meets() if e.line is not None for s in (1, -1)]
         for d in [d for d in (-Z, Z) if square(n, d)] + lines:
             foot = [e for e, _ in f.meets("concave", "tangent") if square(e.points[-1] - e.points[0], d) and same(max(e.points @ d), f.span(d)[1])]
-            if square(n, d) and (foot or abs(d[2]) > 0.99 and not self.round) and self.seen(f, d).all():
+            if square(n, d) and (foot or abs(d[2]) > 0.99) and self.seen(f, d).all():
                 self.face_seen(f, d, wall=True)
                 return True
         return False
@@ -936,7 +966,7 @@ class Milled:
                     [(near(s["from"]), near(s["to"])) for s in path["segments"]]
                 level = None if f["type"] == "outer_profile" else round(float(np.dot(f["at"][0], f["dir"])), 3)
                 key = repr((f["type"], [np.round(f.get(k, 0), 3) + 0.0 for k in ("size", "dia", "width", "length", "corner_r", "floor_r", "depth", "dir")],
-                            level, shape, len(path.get("islands", [])), f.get("info", {}).get("material")))
+                            level, shape, len(path.get("islands", [])), [f.get("info", {}).get(k) for k in ("material", "sharp_foot")]))
                 if key in seen:
                     seen[key].append(f)
                     continue

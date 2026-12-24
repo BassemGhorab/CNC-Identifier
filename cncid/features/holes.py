@@ -61,6 +61,8 @@ def _follow(bore, rim, bores):
     """Walk from the end of a cylinder over coaxial floors, cones and corner roundings to whatever closes it, or to the
     next cylinder. Holes in a floor do not matter; something that stands on it makes the whole a pocket with an island."""
     seen, meets = set(bore.faces), rim.meets
+    if not bore.faces[0].full:                           # the cut that laid the hole open is no part of its end
+        seen |= {g for f in bore.faces for e, g in f.meets() if e.line is not None}
     coaxial = lambda f: f.kind != "plane" and axis_gap(f, bore.o, bore.d) < TOL and not f.outward
     ball = lambda f: f.kind == "sphere" and not f.outward and np.linalg.norm(np.cross(f.origin - bore.o, bore.d)) < TOL
     rim.kind, rim.path, rim.to = "open", [], None
@@ -292,9 +294,10 @@ def _group(holes, about_z, axes):
 def find(faces, about_z, is_air, clear, partial=()):
     """[hole features]. On a round part a coaxial hole is a bore for the turning tool, unless a drill tip ends it.
 
-    partial: ids of cylinders that no other rule wants. More than half round, they are holes that a slit has cut open."""
+    partial: ids of cylinders that no other rule wants. More than half round, or with a drill's tip, they are holes that a slit or slot has cut open."""
+    tipped = lambda f: any(g.kind == "cone" and not g.outward and axis_gap(g, f.origin, f.axis) < TOL for _, g in f.meets("concave"))
     # only walls that go all the way round: a rounded pocket corner is part of a cylinder too
-    bores = [Bore([f], f.origin, f.axis, f.radius) for f in faces if f.kind == "cylinder" and not f.outward and (f.sweep > math.pi + 0.1 if partial else f.full) and (not partial or f.id in partial)]
+    bores = [Bore([f], f.origin, f.axis, f.radius) for f in faces if f.kind == "cylinder" and not f.outward and (f.sweep > math.pi + 0.1 or tipped(f) if partial else f.full) and (not partial or f.id in partial)]
     for b in bores:
         b.ends, b.interrupted = _rims(b), not b.faces[0].full
     bores = [b for b in bores if len(b.ends) == 2]
