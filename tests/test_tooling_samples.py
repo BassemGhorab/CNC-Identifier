@@ -255,31 +255,75 @@ def test_long_tools_run_slower():
     assert all(deep[k] < shallow[k] for k in ("rpm", "feed", "depth_of_cut", "stepover"))
 
 
-def test_holder_room_uses_the_true_faces():
-    """A flat on a shaft leaves no cylinder above it: a countersink there has room, which only the solid can tell, not its data."""
+@pytest.mark.parametrize("turn", [0, 77, 180, 300])
+def test_holder_room_uses_the_true_faces(turn):
+    """A flat on a shaft leaves no cylinder above it: a countersink there has room, which only the solid can tell, not its data.
+    The second flat, across the seam of the cylinder, makes its face one that spans less than a turn."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
-    from cncid.tooling import needs
-    shaft = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -100), gp_Dir(0, 0, 1)), 20, 100).Shape()
-    solid = BRepAlgoAPI_Cut(shaft, BRepPrimAPI_MakeBox(gp_Pnt(14, -30, -64), gp_Pnt(30, 30, -47)).Shape()).Shape()
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    from OCP.gp import gp_Ax1, gp_Trsf
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
+    from cncid.tooling import needs
+
+    def turned_by(shape, angle):
+        t = gp_Trsf()
+        t.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), math.radians(angle))
+        return BRepBuilderAPI_Transform(shape, t).Shape()
+    solid = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -100), gp_Dir(0, 0, 1)), 20, 100).Shape()
+    for box, angle in ((BRepPrimAPI_MakeBox(gp_Pnt(14, -30, -64), gp_Pnt(30, 30, -47)), turn), (BRepPrimAPI_MakeBox(gp_Pnt(17, -30, -101), gp_Pnt(30, 30, 1)), turn + 100)):
+        solid = BRepAlgoAPI_Cut(solid, turned_by(box.Shape(), angle)).Shape()
     walk, faces = TopExp_Explorer(solid, TopAbs_FACE), []
     while walk.More():
         faces.append(TopoDS.Face(walk.Current()))
         walk.Next()
     data = {"id": "f1", "surface": "cylinder", "area": 1, "box": [[-20, -20, -100], [20, 20, 0]], "origin": [0, 0, -100], "axis": [0, 0, 1], "radius": 20,
             "outward": True}
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_Cylinder
-    real = next(f for f in faces if BRepAdaptor_Surface(f).GetType() == GeomAbs_Cylinder)
+    real = [f for f in faces if BRepAdaptor_Surface(f).GetType() == GeomAbs_Cylinder]                 # the flats can cut it in two
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
 
     def room(points):
         """Distance along the shaft from the middle of the flat to material above it."""
-        above = points[(points[:, 0] > 14.1)]
-        return min(math.hypot(p[1], p[2] + 55.5) for p in above)
-    assert room(needs._points(data)) < 3 and room(needs._points(data, real)) == pytest.approx(8.5, abs=0.01)
+        return min(math.hypot(-s * p[0] + c * p[1], p[2] + 55.5) for p in points if c * p[0] + s * p[1] > 14.1)
+    assert room(needs._points(data)) < 3 and room([p for f in real for p in needs._points(data, f)]) == pytest.approx(8.5, abs=0.01)
+
+
+def test_hub_beside_a_hole_counts_as_a_wall():
+    """Real faces and all: 2.5 mm holes 33 mm below the top of a hub, 12 mm and 16 mm from it. The usual holder has a radius of 14."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    disc, hub = (BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), r, h).Shape() for z, r, h in ((-48, 45, 15), (-34, 22.5, 34)))
+    walk, real = TopExp_Explorer(BRepAlgoAPI_Fuse(disc, hub).Shape(), TopAbs_FACE), {}
+    while walk.More():
+        real[f"f{len(real) + 1}"] = TopoDS.Face(walk.Current())
+        walk.Next()
+    part = {"envelope": {"kind": "cylinder", "min": [-45, -45, -48], "max": [45, 45, 0], "radius": 45}, "faces": [
+        {"id": k, "surface": "cylinder", "area": 1, "box": [[-22.5, -22.5, -33], [22.5, 22.5, 0]], "origin": [0, 0, 0], "axis": [0, 0, 1], "radius": 22.5, "outward": True}
+        for k, f in real.items() if geometry_is_hub(f)]}
+    assert len(part["faces"]) == 1
+
+    class Solid:
+        data, faces = {**sample("M01_mounting_plate")[0].data, **part}, real
+    sticks = {}
+    for x in (34.5, 38.5):
+        hole = {"id": "F1", "type": "hole", "faces": ["f99"], "dia": 2.5, "depth": 7, "tip": 118, "at": [[x, 0, -33]], "dir": [0, 0, -1]}
+        plan = hand_plan(Solid.data, {"features": [hole]})
+        sticks[x] = select(Solid, {"contract": "features/1", "part": "x", "features": [hole], "unrecognised": []}, plan)["tools"][0]
+    assert sticks[34.5]["stickout"] > 40 or sticks[34.5]["holder_dia"] / 2 < 12
+    assert sticks[38.5]["stickout"] < 40
+
+
+def geometry_is_hub(face):
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+    s = BRepAdaptor_Surface(face)
+    return s.GetType() == GeomAbs_Cylinder and abs(s.Cylinder().Radius() - 22.5) < 1e-6
 
 
 def test_select_hands_the_true_faces_on(monkeypatch):

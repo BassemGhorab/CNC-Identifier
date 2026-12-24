@@ -112,11 +112,19 @@ def _on_real(face, p):
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve
     from OCP.BRepClass import BRepClass_FaceClassifier
-    from OCP.gp import gp_Pnt
+    from OCP.gp import gp_Pnt, gp_Pnt2d
+    from OCP.ShapeAnalysis import ShapeAnalysis_Surface
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_OUT
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
-    keep = [q for q in p if BRepClass_FaceClassifier(face, gp_Pnt(*map(float, q)), 1e-3).State() != TopAbs_OUT]
+    surface = ShapeAnalysis_Surface(BRep_Tool.Surface_s(face))
+    turns = (0, -math.tau, math.tau) if surface.Surface().IsUPeriodic() else (0,)
+
+    def on(q):
+        """In the parameters of the surface: asked in space, the classifier takes a point over a missing piece for one on the face."""
+        uv = surface.ValueOfUV(gp_Pnt(*map(float, q)), 1e-3)
+        return any(BRepClass_FaceClassifier(face, gp_Pnt2d(uv.X() + turn, uv.Y()), 1e-4).State() != TopAbs_OUT for turn in turns)
+    keep = [q for q in p if on(q)]
     walk = TopExp_Explorer(face, TopAbs_EDGE)
     while walk.More():
         edge = TopoDS.Edge(walk.Current())

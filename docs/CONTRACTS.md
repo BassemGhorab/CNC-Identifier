@@ -70,6 +70,7 @@ heights along the tool axis in the **PLANE** frame.
   `info.levels` = `[top, low]` says where that holds (also on a `pocket` with posts in its walls). `info.wall` also marks an
   upright `freeform_surface` or `fillet`. `contour` is missing, with a warning, when no clean outline exists.
 - `floor_r` is the smallest fillet at the foot of the walls; `info.sharp_foot` when another part of the foot is sharp.
+- `info.open_floor`: a closed pocket, slot or keyway whose floor is partly open, because it breaks into a bore.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 

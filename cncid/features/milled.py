@@ -308,7 +308,8 @@ class Milled:
             self.add(own, type="pocket", closed=True, size=clean(size), **more)
 
     def windows(self):
-        """Pockets right through: a ring of walls along one direction, round an opening without a floor."""
+        """A ring of walls along one direction, round an opening. Without a floor it goes right through. With what is left of
+        a floor it is a pocket that breaks into something behind it, such as a keyway over a bore: still one cut."""
         found, todo = [], list(self.left)
         for w in todo:
             for e, g in w.meets("concave", "tangent"):
@@ -324,11 +325,20 @@ class Milled:
                         ring += [x for e, x in f.meets() if x not in ring and x in self.left and e.line is not None and parallel(e.line, v) and footprint(x, m)]
                 ends = [g for f in ring for bend, g in self.near(f) if g not in ring]
                 shape = chain([x for f in ring for x in footprint(f, m)])
-                if len(shape) != 1 or not shape[0][0] or any(bend == "concave" for f in ring for bend, g in self.near(f) if g not in ring):
+                feet = [g for f in ring for bend, g in self.near(f) if g not in ring and bend != "convex"]
+                blends = [g for g in feet if g.kind in ("cylinder", "torus", "sphere") and not g.outward]
+                floors = list(dict.fromkeys([g for g in feet if g not in blends] + [h for g in blends for _, h in g.meets("tangent") if h.kind == "plane" and parallel(h.normal, v)]))
+                if len(shape) != 1 or not shape[0][0] or blends and not floors:
+                    continue
+                if floors and not all(g in self.left and g.kind == "plane" and g.normal @ floors[0].normal > 1 - 1e-9 and same(g.level(), floors[0].level())
+                                      and parallel(g.normal, v) for g in floors):
                     continue
                 loop = ordered(shape[0][1])
                 if not air_left(loop[0], m) or any(set(ring) == set(r) for r, *_ in found):
                     continue
+                if floors:
+                    self.broken_floor(ring, floors, list(dict.fromkeys(blends)), ends)
+                    break
                 centre, size, turn = extent(loop)
                 o = m.T @ np.array([*centre, 0.0])
                 tops = []
@@ -357,6 +367,24 @@ class Milled:
             _, size, turn = extent(loop)
             at = o + top * d
             self.pocket(ring, loop, [], m, at, float(at @ -d), depth, d, 0.0, [], turn, size, through=True, **({"interrupted": True} if joined else {}))
+
+    def broken_floor(self, ring, floors, blends, ends):
+        """A closed pocket of which only a part of the floor is there."""
+        d = -floors[0].normal
+        m = axes(d)
+        loop = ordered(chain([x for f in ring for x in footprint(f, m)])[0][1])
+        centre, size, turn = extent(loop)
+        o = m.T @ np.array([*centre, 0.0])
+        low = min(f.span(d)[0] for f in ring)
+        above = [g for g in ends if g not in floors + blends]
+        t = entry(o, d, above, low - max(size))
+        at = o + (low if t is None else min(low, t)) * d
+        depth = -floors[0].level() - at @ d
+        if depth < TOL or not self.clear(at, d):
+            return
+        feet = [self.foot(f, ring, blends) for f in floors]
+        info = {"open_floor": True, **({"sharp_foot": True} if any(i for _, i in feet) else {})}
+        self.pocket(ring + blends + floors, loop, [], m, at, float(at @ -d), depth, d, min((r for r, _ in feet if r), default=0.0), above, turn, size, info=info)
 
     @staticmethod
     def outline_of(ring, m):

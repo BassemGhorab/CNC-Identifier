@@ -439,6 +439,20 @@ def test_ring_recess_round_a_hub_with_a_centre_hole():
         assert all(s["from"][1] <= -19.5 for s in inner)
 
 
+def test_keyway_that_breaks_into_a_bore():
+    """Its round end stands only in the thin wall outside the bore, and yet it is one cut from the side."""
+    body = cad.turned([(0, 0), (40, 0), (40, -111), (35, -111), (35, -61), (0, -61)])
+    key = lambda low: cad.prism([p + ("r", 11) for p in ((low, -11), (-34.5, -11), (-34.5, 11), (low, 11))], (31, 0, 0), (0, 0, 1), (1, 0, 0), 20)
+    r, f = only(cad.cut(body, key(-104.5)), True)
+    k = next(x for x in f if x["type"] == "keyway")
+    assert (k["closed"], k["width"], k["length"], k["depth"], k["at"], k["dir"]) == (True, 22, 70, 9, [[40, 0, -69.5]], [-1, 0, 0])
+    assert k["info"] == {"open_floor": True} and len(k["faces"]) == 5 and "warnings" not in r
+    # a bore across the middle of a pocket leaves its floor in two pieces
+    r, (p, _) = only(block(cad.box(-30, 30, -10, 10, -8, 1, r=4), cad.drill(24, (0, -31, -14), (0, 1, 0), 62)))
+    p = next(x for x in r["features"] if x["type"] == "pocket")
+    assert (p["closed"], p["size"], p["depth"], p["info"]) == (True, [60, 20], 8, {"open_floor": True})
+
+
 def test_drilled_hole_laid_open_by_a_slot():
     """Less than half of its wall is left, but the tip tells how it was made."""
     r, f = only(block(cad.box(-60, 60, -6, 6, -8, 1), cad.drill(5, (51, 0, -8.6), (-1, 0, 0), 21, tip=118)))
