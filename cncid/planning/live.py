@@ -188,8 +188,8 @@ class Live:
 
         flat = "tip" not in f and not f.get("through")          # a drill would leave its cone in the floor
         def cone(mouth, c):
-            angle = c.get("csink_angle", 90)
-            return mouth - (c["csink_dia"] - dia) / 2 / math.tan(math.radians(angle / 2)), c["csink_dia"], {"angle": angle, "hole_dia": dia}
+            angle = c.get("csink_angle", 90)                    # the cutter, flat at its point, goes on into the hole
+            return mouth - tip(c["csink_dia"] - dia, angle), c["csink_dia"], {"angle": angle, "hole_dia": dia}, max(0, tip(dia - 1.5, angle))
 
         if milled or flat:
             pilot = min(SIZES["turning"]["max_pilot"], math.floor(dia - 2) if dia > 6 else math.floor(num(10 * (dia - 1))) / 10)
@@ -209,16 +209,16 @@ class Live:
             if f.get("cbore_depth"):
                 out.append(cut("bore_mill", "COUNTERBORE", mouth, mouth - f["cbore_depth"], f["cbore_dia"], **here))
             if f.get("csink_dia"):
-                deep, wide, more = cone(mouth, f)
-                out.append(cut("chamfer_mill", "COUNTERSINK", mouth, deep, wide, info=more, **here))
+                deep, wide, more, point = cone(mouth, f)
+                out.append(cut("chamfer_mill", "COUNTERSINK", mouth, deep, wide, point, info=more, **here))
         far = f.get("info", {}).get("back")                     # a countersink where the hole comes out
         if far:
             at, d = np.array(far["at"], float), np.array(far["dir"], float)
             own = next(m for m in (n, 3 - n) if self.tilt(m, d) < 1e-6)
             plane, view = self.view(own, d)
             mouth = view(at[0])[2]
-            deep, wide, more = cone(mouth, far)
-            out.append(cut("chamfer_mill", "COUNTERSINK", mouth, deep, wide, setup=own, view=view, plane=plane, at=at, d=d,
+            deep, wide, more, point = cone(mouth, far)
+            out.append(cut("chamfer_mill", "COUNTERSINK", mouth, deep, wide, point, setup=own, view=view, plane=plane, at=at, d=d,
                            info={**more, "at": far["at"]}))
         return out
 
@@ -273,12 +273,30 @@ class Live:
                 bottom, top = mouth, max(self._corner(f, view), mouth + 0.5)
             edge = self.margin
             limit = [num(v) for v in (*(seen.min(0)[:2] - edge), *(seen.max(0)[:2] + edge))]
+            behind = self._into_raw(n, plane, points, f)
+            limit[2] = max(limit[2], num(seen.max(0)[0] + behind))
+            if f["type"] == "flat" and self.round:              # nothing beside a flat is as high, but the raw bar behind it is
+                limit[1], limit[3] = num(-self.round - RULE["into_raw"]), num(self.round + RULE["into_raw"])
+            if f["type"] in ("angled_face", "flat_face") and plane["B"] > 89.99 and not self.round:
+                # all that stands higher beside an upright face is waste too, and the cutter needs the room; only the chuck side counts
+                whole = np.array([view([self.box[i][0], self.box[j][1], self.box[k][2]]) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+                limit[0] = min(limit[0], num(whole.min(0)[0] - edge))
+                limit[1], limit[3] = num(whole.min(0)[1] - RULE["into_raw"]), num(whole.max(0)[1] + RULE["into_raw"])
             low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(
-                n, plane, points, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])
+                n, plane, points, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"] + max(0, behind - RULE["into_raw_free"]))
             name, more = {"outer_profile": "CONTOUR", "angled_face": "FACE"}.get(f["type"], f["type"].upper()), {"info": {"limit": limit}}
             out += [(n, Cut(AREA_ROUGH, "area_rough", f"{name}_ROUGH", [f["id"]], plane, top, bottom, low, {**more, "leave": dict(RULE["leave"])})),
                     (n, Cut(AREA_FINISH, "area_finish", f"{name}_FINISH", [f["id"]], plane, top, bottom, low, more))]
         return out
+
+    def _into_raw(self, n, plane, points, f):
+        """How far an area at the end of the finished stretch goes on into the raw stock behind it, towards the chuck: far
+        enough for the corners that the cutter leaves there to lie outside the part."""
+        end, low = min(self.free, self.length), -min(self.side.z(p[2]) for p in points)
+        if n == 2 or plane["B"] < 1e-6 or low < end - (3 if self.round else RULE["into_raw"]):
+            return 0
+        past = min(RULE["into_raw"], f["width"] / 2 + 1 if "width" in f and f["type"] != "flat" else RULE["into_raw"])
+        return past if self.round else max(0, end - low) + past         # a milled part has no more than waste down to its end
 
     def around(self, fs, n):
         """Bosses that stand on a face across the axis: everything else above that face is cleared in one go."""
@@ -314,6 +332,55 @@ class Live:
         return [*neck, *((n, Cut(POCKET, "t_slot_mill", "T_SLOT_HEAD", [f["id"]], c.plane, c.bottom + head, c.bottom, last.low, {"info": info}))
                          for _, c in neck[1::2])]
 
+    def _corners(self, f):
+        """Corners of the boxes around the faces of a feature."""
+        return np.array([[b[i][0], b[j][1], b[k][2]] for g in self.part["faces"] if g["id"] in f["faces"] for b in [g["box"]]
+                         for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+
+    def surfaces(self, f, dirs):
+        """A free-form surface in the planes that see it, each in the first setup that can: [(setup, Cut)]"""
+        deep, out = min(self.side.z(p[2]) for p in self._corners(f)), []
+        for d in dirs:
+            ways = [n for n in (1, 2) if self.tilt(n, d) < 1e-6 and (n == 2 or deep > -self.free - EPS or abs(d[2]) > 0.9999)]
+            if not ways:
+                raise Refuse("No setup reaches this direction.")
+            out += self.surface(f, d, ways[0], RULE["halves"] if len(dirs) > 1 else 0)
+        return out
+
+    def surface(self, f, d, n, past=0):
+        """A free-form surface seen along d: cleared, then a ball, and an end mill where it is steep. past: overlap of two halves."""
+        d = np.array(d, float)
+        plane, view = self.view(n, d)
+        corners = self._corners(f)
+        seen, info = np.array([view(p) for p in corners]), f.get("info", {})
+        top, bottom = seen[:, 2].max(), seen[:, 2].min()
+        if "levels" in info and "dirs" in info:
+            i = min(range(len(info["dirs"])), key=lambda i: np.linalg.norm(np.subtract(info["dirs"][i], d)))
+            bottom = max(bottom, view(corners[0])[2] + corners[0] @ d - info["levels"][i])
+        limit = [num(v) for v in (*(seen.min(0)[:2] - self.margin), *(seen.max(0)[:2] + self.margin))]
+        end = bottom - past
+        low = end - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(n, plane, corners, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])
+        # from the end of the part nothing but waste is in the way; from the side the limit keeps the tools out of the raw stock
+        reach = RULE["into_raw"]
+        more = {} if plane["B"] < 1e-6 else {"info": {"limit": limit}}
+        ball = {} if plane["B"] < 1e-6 else {"info": {"limit": [num(v) for v in (limit[0] - reach, limit[1] - reach, limit[2] + reach, limit[3] + reach)]}}
+        return [(n, Cut(AREA_ROUGH, "area_rough", "AREA_ROUGH", [f["id"]], plane, top, end, low, {**more, "leave": dict(RULE["leave"])})),
+                (n, Cut(AREA_FINISH - 0.1, "area_finish", "FLOOR_FINISH", [f["id"]], plane, end + RULE["leave"]["floor"], end, low, more)),
+                (n, Cut(AREA_FINISH, "surface_finish", "SURFACE_FINISH", [f["id"]], plane, top, bottom, low, ball)),
+                (n, Cut(AREA_FINISH + 0.1, "waterline_finish", "FOOT_FINISH", [f["id"]], plane, min(top, bottom + RULE["foot"]), end, low, more))]
+
+    def wall(self, f, n):
+        """A face that something stands in front of: cut with the side of the tool, which runs along it."""
+        plane, view = self.view(n, f["dir"])
+        corners = self._corners(f)
+        seen, out = np.array([view(p) for p in corners]), view(np.array(f["normal"])) - view(np.zeros(3))
+        reach = np.maximum(out[:2] * RULE["wall_room"], 0), np.minimum(out[:2] * RULE["wall_room"], 0)
+        limit = [num(v) for v in (*(seen.min(0)[:2] + reach[1] - self.margin), *(seen.max(0)[:2] + reach[0] + self.margin))]
+        top, bottom, more = seen[:, 2].max(), seen[:, 2].min(), {"info": {"limit": limit}}
+        low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(n, plane, corners, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])
+        return [(n, Cut(AREA_ROUGH, "area_rough", "WALL_ROUGH", [f["id"]], plane, top, bottom, low, {**more, "leave": dict(RULE["leave"])})),
+                (n, Cut(AREA_FINISH, "area_finish", "WALL_FINISH", [f["id"]], plane, top, bottom, low, more))]
+
     def edge(self, f, n):
         """A broken edge: a chamfer along the sharp edge that Features gives as the contour, a rounding with a ball mill over it."""
         if "contour" not in f or f.get("depth", 0) <= 0:
@@ -338,8 +405,10 @@ class Live:
         """[(setup, Cut)] of any feature that is planned on its own."""
         try:
             return self._plan(f, n)
-        except (KeyError, IndexError) as lack:
+        except KeyError as lack:
             raise Refuse(f"The description of this {f['type'].replace('_', ' ')} lacks {lack}.") from lack
+        except (ValueError, IndexError, ZeroDivisionError) as why:
+            raise Refuse(f"The description of this {f['type'].replace('_', ' ')} does not fit together ({why}).") from why
 
     def _plan(self, f, n):
         kind = f["type"]
@@ -351,6 +420,8 @@ class Live:
             return self.t_slot(f, n)
         if kind in ("chamfer", "fillet"):
             return self.edge(f, n)
+        if f.get("info", {}).get("wall"):
+            return self.wall(f, n)
         if kind in AREA:
             return self.area(f, n)
         raise Refuse(f"Milling a {kind.replace('_', ' ')} is not planned yet.")

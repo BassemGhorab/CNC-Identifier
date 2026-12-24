@@ -4,7 +4,7 @@ import math
 import pytest
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
-from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 from OCP.STEPControl import STEPControl_StepModelType, STEPControl_Writer
 from OCP.TopAbs import TopAbs_EDGE
@@ -26,6 +26,16 @@ def block(*cuts, r=0, x=50, y=30, h=20):
 
 def cone(at, r0, r1, h, direction=DOWN):
     return BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(*at), gp_Dir(*direction)), r0, r1, h).Shape()
+
+
+def rod(dia, start, direction, length, below=None):
+    d = [c * 0.5 for c in direction]
+    s = cad.drill(dia, tuple(a + b for a, b in zip(start, d)), direction, length - 0.5)
+    return s if below is None else cad.cut(s, cad.box(-99, 99, -99, 99, -99, below))
+
+
+def ball(x, y, z, r):
+    return BRepPrimAPI_MakeSphere(gp_Pnt(x, y, z), r).Shape()
 
 
 def edges(shape, size, wanted, tool=BRepFilletAPI_MakeChamfer):
@@ -114,10 +124,31 @@ SHAPES = {
                                             cad.drill(6, (0, 0, -20), DOWN, 15, tip=118)), "", {"bore_mill"}),
     "recess": (lambda: cad.turned([(0, 0), (20, 0), (20, -10), (15, -10), (15, -25), (14.3, -25), (14.3, -26.6), (15, -26.6), (15, -40), (20, -40),
                                    (20, -50), (0, -50)]), "", {"od_groove"}),
-    "vee_neck": (lambda: cad.turned([(0, 0), (20, 0), (20, -10), (15, -15), (20, -20), (20, -50), (0, -50)]), "", {"od_groove"}),
+    "vee_neck": (lambda: cad.turned([(0, 0), (20, 0), (20, -10), (15, -15), (20, -20), (20, -50), (0, -50)]), "", {"od_finish"}),
     "taper": (lambda: cad.turned([(0, 0), (10, 0), (18, -30), (25, -30), (25, -45), (12, -70), (0, -70)]), "", {"od_finish"}),
     "ball_end": (lambda: cad.turned([(0, 0), (15, 0, "r", 10), (15, -60), (0, -60)]), "", {"od_finish"}),
     "chamfered_flange_pocket": (lambda: bar(cad.box(-12, 12, -8, 8, -6, 1, r=3)), "", {"pocket_finish"}),
+    # smooth surfaces that need more than one view
+    "rib": (lambda: cad.fuse(cad.box(-40, 40, -30, 30, -20, -8), rod(16, (-40, 0, -8), (1, 0, 0), 80, below=-14)), "", {"surface_finish", "waterline_finish"}),
+    "dome": (lambda: cad.fuse(cad.box(-40, 40, -30, 30, -20, -12), cad.cut(ball(0, 0, -12, 12), cad.box(-50, 50, -50, 50, -60, -14))), "",
+             {"surface_finish", "waterline_finish"}),
+    "two_knuckles": (lambda: cad.fuse(cad.box(-40, 40, -25, 25, -30, -10), *[rod(20, (x, 0, -10), (1, 0, 0), 20, below=-14) for x in (-30, 10)]), "",
+                     {"surface_finish"}),
+    "lying_lever": (lambda: cad.fuse(cad.box(-10, 60, -6, 6, -16, -4), rod(20, (0, -10, -10), (0, 1, 0), 20)), "", {"surface_finish"}),
+    "pin_on_edge": (lambda: cad.fuse(cad.box(-30, 30, 0, 40, -10, 0), rod(10, (-30, 0, -5), (1, 0, 0), 60)), "", {"face_mill"}),
+    "side_flute": (lambda: block(rod(16, (0, -30, -30), (0, 0, 1), 40)), "", {"contour_finish"}),
+    "saddle": (lambda: block(rod(30, (-51, 0, 5), (1, 0, 0), 102)), "", {"surface_finish"}),
+    "disc_with_rib": (lambda: cad.fuse(cad.turned([(0, -8), (40, -8), (40, -30), (0, -30)]), rod(16, (-25, 0, -8), (1, 0, 0), 50, below=-14)), "", {"surface_finish"}),
+    "bar_with_saddle": (lambda: bar(rod(24, (0, -30, 4), (0, 1, 0), 60)), "", {"surface_finish"}),
+    "neck_at_shoulder": (lambda: cad.turned([(0, 0), (12, 0), (12, -20), (20, -20), (20, -35), (6.6, -35), (6.6, -39), (8, -39), (8, -80), (0, -80)]), "",
+                         {"od_groove"}),
+    "waist": (lambda: cad.turned([(0, 0), (15, 0, "c", 1), (15, -15), (10, -32), (10, -45), (18, -62), (18, -80), (0, -80)]), "", {"od_finish"}),
+    "handle": (lambda: cad.turned([(0, 0), (12, 0, "r", 9), (12, -25, "r", 20), (8, -45, "r", 20), (14, -70, "r", 20), (14, -95), (0, -95)]), "", {"od_finish"}),
+    "slit_collar": (lambda: cad.cut(cad.turned([(15, 0), (30, 0), (30, -16), (15, -16)]), cad.box(-2.5, 2.5, -40, 0, -20, 1)), "", {"area_finish"}),
+    "flat_to_the_end": (lambda: cad.cut(cad.turned([(0, 0), (20, 0), (20, -15), (40, -15), (40, -45), (0, -45)]), cad.box(36, 50, -50, 50, -46, -30)), "",
+                        {"area_finish"}),
+    "fork": (lambda: bar(cad.box(-30, 30, -6, 6, -30, 1), cad.cut(cad.box(-30, 30, -30, 30, -20, 5), cad.drill(40, (-31, 0, -20), (1, 0, 0), 62))), "", {"surface_finish"}),
+    "centre_hole": (lambda: bar(cone((0, 0, 0), 3.35, 1.575, 1.775 / math.tan(math.radians(30))), cad.drill(3.15, (0, 0, 0), DOWN, 5, tip=118)), "", {"chamfer_mill"}),
     "bolt_flange": (lambda: cad.cut(cad.turned([(12, 0), (20, 0), (20, -25), (45, -25), (45, -40), (12, -40)]),
                                     *[cad.drill(7, (32 * math.cos(a), 32 * math.sin(a), -25), DOWN, 16) for a in (0.3, 1.9, 3.4, 5)],
                                     *[cad.drill(11, (32 * math.cos(a), 32 * math.sin(a), -25), DOWN, 5) for a in (0.3, 1.9, 3.4, 5)]), "", {"bore_mill"}),
@@ -154,3 +185,23 @@ def test_narrow_gaps_and_flat_floors(tmp_path):
         assert mill["type"] == "bore_mill" and mill["dia"] == f["dia"] and len(drills) == (0 if f["dia"] == 24 else 1)
         for o in drills:
             assert mill["bottom"] < o["bottom"] - o["dia"] / 2 / math.tan(math.radians(59)) < mill["bottom"] + 0.5
+
+
+@pytest.mark.parametrize("name", ["bolt_flange", "bored_twice", "recess", "flat_along"])
+def test_round_part_without_a_half_section_is_milled(name, tmp_path):
+    solid, features = load(name, tmp_path)
+    del features["turned_profile"]
+    plan = make_plan(solid.data, features)
+    assert plan["process"] == "milling" and "half-section" in plan["reason"] and all(n["reason"] for n in plan["not_planned"])
+
+
+def test_areas_run_out_into_the_raw_stock(tmp_path):
+    """The corner radius of the cutter has to lie outside the part, and the jaws behind it."""
+    for name, more in (("slit_collar", 3.5), ("flat_to_the_end", 11)):
+        solid, features = load(name, tmp_path)
+        plan = make_plan(solid.data, features)
+        op = next(o for o in plan["operations"] if o["type"] == "area_finish")
+        end = -solid.data["envelope"]["min"][2]
+        assert op["setup"] == 2 or op["info"]["limit"][2] == end + more
+        grip = max(plan["setups"][0]["holding"]["z"]) if plan["setups"][0]["setup_from_part"][2][2] > 0 else None
+        assert grip is None or op["setup"] == 2 or op["info"]["limit"][2] < -grip - 10

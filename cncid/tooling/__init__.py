@@ -60,7 +60,11 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
     jobs, scores, refused = {}, {}, []
     for op in plan["operations"]:
         job = jobs[op["id"]] = limits.Job(part, features, plan, op, material, real)
-        good, refusal = _judge(job, [t for t in catalogue.tools() if t["kind"] in job.kinds and job.suits(t)])
+        fit = [t for t in catalogue.tools() if t["kind"] in job.kinds and job.suits(t)]
+        good, refusal = _judge(job, fit)
+        if refusal and job.relax():
+            good, second = _judge(job, fit)
+            refusal = second and refusal
         missing = [p["id"] for p in plan["operations"] if p["type"] in NEEDS.get(op["type"], ()) and p["setup"] == op["setup"]
                    and set(p["features"]) & set(op["features"]) and any(r["op"] == p["id"] for r in refused)]
         if good and missing:

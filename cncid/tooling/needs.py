@@ -188,16 +188,16 @@ def _directions(kind, a, b, centre, ccw):
 
 
 class Profile:
-    """slope = steepest fall behind the nose, degrees; fillet = smallest inner radius; sharp = z of inner corners without one."""
+    """slope = steepest fall behind the nose, rise = steepest climb ahead of it, both in degrees from the axis; fillet = smallest inner radius; sharp = z of inner corners without one."""
 
     def __init__(self, features, op, plan):
         inner = op["type"].startswith("id_")
-        kinds = {f["id"]: f["type"] for f in features["features"]}
         m = setup_of(op, plan)["setup_from_part"]
         sign, turned = (-1 if inner else 1), m[2][2] < 0
         lo, hi = sorted(op.get("z_range", (-1e9, 1e9)))
         to_setup = lambda p: np.array([sign * p[0], m[2][2] * p[1] + m[2][3]])       # noqa: E731  height towards the tool, z
-        self.slope, self.slope_z, self.fillet, self.sharp, self.radii = 0.0, None, None, [], []
+        self.slope, self.slope_z, self.rise, self.rise_z = 0.0, None, 0.0, None
+        self.fillet, self.sharp, self.radii = None, [], []
         end = min(m[2][2] * z + m[2][3] for z in op.get("z_range", (0,)))
         self.way_in = min((p[0] for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
                            if m[2][2] * p[1] + m[2][3] >= end - 1e-6), default=None)       # tightest place on the way into a bore
@@ -207,7 +207,7 @@ class Profile:
             a, b = (s["to"], s["from"]) if turned else (s["from"], s["to"])
             low, high = sorted((a[1], b[1]))
             owner = s.get("feature")
-            mine = owner is None or owner in op["features"] and "groove" not in kinds.get(owner, "")
+            mine = owner is None or owner in op["features"]
             if not mine or min(high, hi) - max(low, lo) < (-1e-6 if low == high else 1e-6):
                 before = None
                 continue
@@ -220,6 +220,9 @@ class Profile:
                 fall = math.degrees(math.atan2(-d[0], -d[1])) if d[0] < -1e-6 else 0.0
                 if fall > self.slope + 1e-6:
                     self.slope, self.slope_z = round(fall, 3), a[1]
+                climb = math.degrees(math.atan2(d[0], -d[1])) if d[0] > 1e-6 else 0.0
+                if climb > self.rise + 1e-6:
+                    self.rise, self.rise_z = round(climb, 3), a[1]
             chord = q - p
             if centre is not None and (centre - (p + q) / 2) @ (-chord[1], chord[0]) > 0:
                 r = round(math.dist(p, centre), 4)

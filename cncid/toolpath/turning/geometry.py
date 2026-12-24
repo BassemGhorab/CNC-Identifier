@@ -221,15 +221,24 @@ def height(chain, z):
 def straight_after_peak(chain, own):
     """The chain up to its largest x, and from there straight on along -Z: the far side is cut from the other end.
 
-    If it gets there more than once, the last time counts among the segments tagged as `own`."""
+    Segments tagged as `own` are still followed after that; then the largest x of what comes next counts."""
+    last = max((i for i, s in enumerate(chain) if s.tag in own), default=0)
+    first = _peak(chain)
+    done = last if last > first[0] else 0
+    i, u = _peak(chain[done:]) if done else first
+    i += done
+    p = at(chain[i], u)
+    return chain[:i] + ([cut(chain[i], 0, u)] if u else []) + [Seg(p, p - 1000j)]
+
+
+def _peak(chain):
+    """(index, parameter) where the chain first gets to its largest x."""
     peak = (-math.inf, 0, 0)
     for i, s in enumerate(chain):
         for u in (0, 1, *([where(s, s.c + abs(s.a - s.c))] if s.turn < 0 else [])):
-            if 0 <= u <= 1 and at(s, u).real > peak[0] + (-1e-6 if s.tag in own else 1e-6):
+            if 0 <= u <= 1 and at(s, u).real > peak[0] + 1e-6:
                 peak = (at(s, u).real, i, u)
-    _, i, u = peak
-    p = at(chain[i], u)
-    return chain[:i] + ([cut(chain[i], 0, u)] if u else []) + [Seg(p, p - 1000j)]
+    return peak[1:]
 
 
 def merge(chain):

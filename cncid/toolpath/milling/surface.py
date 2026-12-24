@@ -14,43 +14,108 @@ from .solid import joined, outlines
 RIDGE = 0.02        # height of the ridges between two passes of a ball
 ROUND = 0.008       # the same on a rounded edge
 STAIR = 0.03        # and of the stairs an end mill leaves on a slope
-ALONG = 0.4         # spacing of the points along a pass
+ALONG = 0.4         # spacing of the points along a pass, before it is refined
 STRAIGHT = 0.012    # points nearer than this to a straight line are dropped
 
 
 class DropCutter:
-    """Height of the tip of a ball that rests on the solid."""
+    """Height of the tip of a ball that rests on the solid. A grid of cells tells quickly which few triangles matter: each
+    cell knows its highest triangle corner, and one point of the surface for a first guess that is never too high."""
 
     def __init__(self, tris, normal, r):
-        order = np.argsort(tris[:, :, 1].min(1))
-        self.t, self.n, self.r = tris[order], normal[order], r
-        self.lo, self.hi, self.high = self.t[:, :, :2].min(1), self.t[:, :, :2].max(1), self.t[:, :, 2].max(1)
-        self.tall = (self.hi - self.lo)[:, 1].max()
+        self.t, self.n, self.r = tris, normal, r
+        self.size = size = max(0.5, r / 5)
+        lo, hi = tris[:, :, :2].min(1), tris[:, :, :2].max(1)
+        self.lo, self.hi, self.high = lo, hi, tris[:, :, 2].max(1)
+        self.mid = tris.mean(1)
+        self.lean = -normal[:, :2] / normal[:, 2:]                  # slope of the triangle in x and y
+        self.wide = np.linalg.norm(tris[:, :, :2] - self.mid[:, None, :2], axis=2).max(1)
+        self.origin = lo.min(0)
+        a, b = ((lo - self.origin) / size).astype(int), ((hi - self.origin) / size).astype(int)
+        self.shape = b.max(0) + 1
+        small = (hi - lo).max(1) < size                             # a small triangle only into the cell of its middle,
+        a[small] = b[small] = ((self.mid[small, :2] - self.origin) / size).astype(int)
+        wide = b - a + 1                                            # a large one into all cells of its box
+        count = wide.prod(1)
+        tri = np.repeat(np.arange(len(tris)), count)
+        k = np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count)
+        cx, cy = a[tri, 0] + k % wide[tri, 0], a[tri, 1] + k // wide[tri, 0]
+        mid = self.origin + (np.stack([cx, cy], 1) + 0.5) * size
+        cell = cy * self.shape[0] + cx
+        order = np.argsort(cell, kind="stable")
+        self.tri, cell = tri[order], cell[order]
+        self.start = np.searchsorted(cell, np.arange(self.shape.prod() + 1))
+        self.top = np.full(self.shape.prod(), -np.inf)
+        np.maximum.at(self.top, cell, self.high[self.tri])
+        edge = self.origin + np.stack([cell % self.shape[0], cell // self.shape[0]], 1) * size      # what a cell's triangles span
+        big = ~small[self.tri][:, None]
+        self.first, self.last = np.full((self.shape.prod(), 2), np.inf), np.full((self.shape.prod(), 2), -np.inf)
+        np.minimum.at(self.first, cell, np.where(big, np.maximum(lo[self.tri], edge), lo[self.tri]))
+        np.maximum.at(self.last, cell, np.where(big, np.minimum(hi[self.tri], edge + size), hi[self.tri]))
+        # a point of the surface per cell: over its middle if a triangle covers that, else the highest corner in it
+        p, n = tris[tri], normal[tri]
+        inside = np.ones(len(tri), bool)
+        for i in range(3):
+            u, v = p[:, i], p[:, (i + 1) % 3]
+            inside &= (v[:, 0] - u[:, 0]) * (mid[:, 1] - u[:, 1]) - (v[:, 1] - u[:, 1]) * (mid[:, 0] - u[:, 0]) >= 0
+        z = p[:, 0, 2] - (n[:, 0] * (mid[:, 0] - p[:, 0, 0]) + n[:, 1] * (mid[:, 1] - p[:, 0, 1])) / n[:, 2]
+        some = np.vstack([np.column_stack([mid, z])[inside], tris.reshape(-1, 3)])
+        c = ((some[:, :2] - self.origin) / size).astype(int)
+        c = c[:, 1] * self.shape[0] + c[:, 0]
+        order = np.argsort(some[:, 2])                              # the highest is written last
+        self.point = np.full((self.shape.prod(), 3), -1e9)
+        self.point[c[order]] = some[order]
+        reach = math.ceil(r / size) + 2
+        dx, dy = np.meshgrid(np.arange(-reach, reach + 1), np.arange(-reach, reach + 1))
+        near = np.hypot(np.maximum(np.abs(dx) - 1.5, 0), np.maximum(np.abs(dy) - 1.5, 0)) * size < r
+        self.around = np.stack([dx[near], dy[near]], 1)
 
     def __call__(self, pts):
-        """pts: complex positions in order along a pass, so that neighbours need the same triangles."""
+        """pts: complex positions."""
         out = np.full(len(pts), -np.inf)
-        for k in range(0, len(pts), 24):
-            q = pts[k:k + 24]
-            x, y, r = q.real, q.imag, self.r
-            i, j = np.searchsorted(self.lo[:, 1], [y.min() - r - self.tall, y.max() + r])
-            near = np.flatnonzero((self.lo[i:j, 0] <= x.max() + r) & (self.hi[i:j, 0] >= x.min() - r) & (self.hi[i:j, 1] >= y.min() - r)) + i
-            if len(near):
-                out[k:k + 24] = self._rest(x, y, near)
+        for k in range(0, len(pts), 256):
+            out[k:k + 256] = self._rest(pts[k:k + 256].real, pts[k:k + 256].imag)
         return out
 
-    def _rest(self, x, y, near):
-        """First the corners, which come close to the answer; then in full the few triangles that could still be higher."""
-        r, t = self.r, self.t[near]
-        d2 = r * r - (x[:, None] - t[None, :, 0, 0]) ** 2 - (y[:, None] - t[None, :, 0, 1]) ** 2
-        best = np.where(d2 > 0, t[:, 0, 2] + np.sqrt(np.maximum(d2, 0)) - r, -np.inf).max(1)
-        lo, hi = self.lo[near], self.hi[near]
-        dx = np.maximum(np.maximum(lo[:, 0] - x[:, None], x[:, None] - hi[:, 0]), 0)
-        dy = np.maximum(np.maximum(lo[:, 1] - y[:, None], y[:, None] - hi[:, 1]), 0)
-        room = r * r - dx * dx - dy * dy
-        i, j = np.nonzero((room > 0) & (self.high[near] + np.sqrt(np.maximum(room, 0)) - r > best[:, None]))
-        np.maximum.at(best, i, self._touch(x[i], y[i], t[j], self.n[near][j]))
+    def _rest(self, x, y):
+        r, size = self.r, self.size
+        c = np.floor((np.stack([x, y], 1) - self.origin) / size).astype(int)[:, None] + self.around
+        real = ((c >= 0) & (c < self.shape)).all(2)
+        cell = np.where(real, c[..., 1] * self.shape[0] + c[..., 0], 0)
+        p = self.point[cell]
+        d2 = r * r - (x[:, None] - p[..., 0]) ** 2 - (y[:, None] - p[..., 1]) ** 2
+        guess = np.where(real & (d2 > 0), p[..., 2] + np.sqrt(np.maximum(d2, 0)) - r, -np.inf)
+        best, first = guess.max(1), guess.argmax(1)
+        rows = np.flatnonzero(best > -np.inf)
+        self._look(x, y, best, rows, cell[rows, first[rows]])       # where the guess comes from: now nearly the answer
+        away = [np.maximum(np.maximum(self.first[cell, k] - v[:, None], v[:, None] - self.last[cell, k]), 0) for k, v in enumerate((x, y))]
+        room = r * r - away[0] ** 2 - away[1] ** 2
+        i, j = np.nonzero(real & (room > 0) & (self.top[cell] + np.sqrt(np.maximum(room, 0)) - r > best[:, None]))
+        self._look(x, y, best, i, cell[i, j])
         return best
+
+    def _look(self, x, y, best, i, cell):
+        """Raise best[i] to what the triangles in these cells give."""
+        r, count = self.r, self.start[cell + 1] - self.start[cell]
+        i = np.repeat(i, count)
+        k = self.tri[np.arange(count.sum()) - np.repeat(np.cumsum(count) - count, count) + np.repeat(self.start[cell], count)]
+        dx = np.maximum(np.maximum(self.lo[k, 0] - x[i], x[i] - self.hi[k, 0]), 0)
+        dy = np.maximum(np.maximum(self.lo[k, 1] - y[i], y[i] - self.hi[k, 1]), 0)
+        room = r * r - dx * dx - dy * dy
+        use = (room > 0) & (self.high[k] + np.sqrt(np.maximum(room, 0)) - r > best[i])
+        i, k = i[use], k[use]
+        # resting on a point q the ball is at z(q) + root(r^2 - distance^2), which is concave over a triangle: its value and
+        # its slope at the middle of the triangle bound it from both sides
+        dx, dy = x[i] - self.mid[k, 0], y[i] - self.mid[k, 1]
+        room = r * r - dx * dx - dy * dy
+        root = np.sqrt(np.maximum(room, 1e-6))
+        here = self.mid[k, 2] + root - r
+        over = room > 1e-6
+        np.maximum.at(best, i[over], here[over])
+        most = here + np.hypot(dx / root + self.lean[k, 0], dy / root + self.lean[k, 1]) * self.wide[k]
+        use = ~over | (most > best[i])
+        i, k = i[use], k[use]
+        np.maximum.at(best, i, self._touch(x[i], y[i], self.t[k], self.n[k]))
 
     def _touch(self, x, y, t, n):
         """Height of the tip for pairs of a position and a triangle."""

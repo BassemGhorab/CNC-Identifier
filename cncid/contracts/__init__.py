@@ -14,8 +14,14 @@ class ContractError(ValueError):
     """A file or a stage result does not follow its contract."""
 
 
+_VALIDATORS = {}
+
+
 def _errors(data, schema, where):
-    found = jsonschema.Draft202012Validator(schema).iter_errors(data)
+    check = _VALIDATORS.setdefault(id(schema), jsonschema.Draft202012Validator(schema))    # the schemas live as long as we do
+    if check.is_valid(data):
+        return []
+    found = check.iter_errors(data)
     return [f"{where}{''.join(f'[{p!r}]' for p in e.absolute_path)}: {e.message[:300]}" for e in found]
 
 

@@ -280,6 +280,60 @@ def test_round_floor_of_a_bore_gets_the_same_corner_radius(material):
     assert "floor has 1.7 mm" in refusal["reason"] and refusal["closest"].startswith("BULL")
 
 
+def outline(points, op="area", depth=20.5, **more):
+    """Rough and finish around a closed outline of straight lines."""
+    segments = [{"kind": "line", "from": [*a, 0], "to": [*b, 0]} for a, b in zip(points, [*points[1:], points[0]])]
+    f = {"type": "outer_profile", "corner_r": 0, "depth": depth, "contour": {"closed": True, "segments": segments}}
+    return select(*milled(f, {"type": f"{op}_rough", "bottom": -depth, "leave": {"wall": 0.3, "floor": 0}}, {"type": f"{op}_finish", "bottom": -depth}, **more))
+
+
+CROSS = [(-35, -6), (15, -6), (15, -10), (35, -10), (35, 10), (15, 10), (15, 6), (-35, 6)]
+
+
+@pytest.mark.parametrize("op", ["area", "contour"])
+@pytest.mark.parametrize("material", ["aluminium", "steel"])
+def test_outline_with_sharp_inner_corners_gets_a_compromise(op, material):
+    result = outline(CROSS, op, material=material)
+    (rough, a), (finish, b) = by_op(result)[1], by_op(result)[2]
+    assert not result["refused"] and rough["dia"] >= 16 and 8 <= finish["dia"] <= 12
+    assert b["info"]["leaves_corner_r"] == finish["dia"] / 2 and "leaves_corner_r" not in a.get("info", {})
+
+
+@pytest.mark.parametrize("feature", [
+    {"type": "slot", "open": True, "width": 8, "length": 20, "corner_r": 0},
+    {"type": "pocket", "open": True, "size": [20, 20], "corner_r": 0},
+    {"type": "step", "open": True, "size": [20, 20]}])
+def test_recess_with_sharp_corners_keeps_the_small_cutter(feature):
+    """Two sharp corners at the closed end; an outline in the same operation does not change that."""
+    corners = [(20, 4), (0, 4), (0, -4), (20, -4)]
+    walls = [{"kind": "line", "from": [*a, 0], "to": [*b, 0]} for a, b in zip(corners, corners[1:])]
+    feature = {**feature, "depth": 5, "contour": {"closed": False, "segments": walls}}
+    part, features, plan = milled(feature, {"type": "area_rough", "bottom": -5, "leave": {"wall": 0.3}}, {"type": "area_finish", "bottom": -5})
+    outer = {"id": "F2", "type": "outer_profile", "faces": ["f2"], "depth": 20, "at": [[0, 0, 0]], "dir": [0, 0, -1], "contour": rounded(80, 60, 5)}
+    for extra in ([], [outer]):
+        for op in plan["operations"]:
+            op["features"] = ["F1", *(f["id"] for f in extra)]
+        tool, a = by_op(select(part, {**features, "features": [*features["features"], *extra]}, plan))[2]
+        assert tool["dia"] <= 4 and a["info"]["leaves_corner_r"] == tool["dia"] / 2
+
+
+def test_outline_without_inner_corners_is_not_a_compromise():
+    result = outline([(-35, -10), (35, -10), (35, 10), (-35, 10)])
+    assert [t["dia"] for t in result["tools"]] == [20] and "info" not in result["assignments"][1]
+
+
+def test_outline_that_doubles_back_still_gets_a_tool():
+    """A contour with a spike: no circle touches all of it, but the area around the part can be cleared all the same."""
+    result = outline([(-35, -10), (25, -10), (35, 0), (25, 10), (35, 10), (-35, 10)])
+    assert not result["refused"]
+    assert result["assignments"][1]["info"]["leaves_corner_r"] >= 4
+
+
+def test_outline_deeper_than_any_cutter_is_still_refused():
+    result = outline(CROSS, depth=140)
+    assert len(result["refused"]) == 2 and "140 mm deep" in result["refused"][0]["reason"]
+
+
 def rounding(material, contour, depth=1, below=10):
     f = {"type": "fillet", "corner_r": depth, "depth": depth, "contour": contour, "info": {"material": material}}
     return select(*milled(f, {"type": "surface_finish", "name": "ROUNDING", "bottom": -depth - below}))
@@ -405,6 +459,49 @@ def test_countersink_is_sized_by_the_operation():
     assert "does not go into the 1.2 mm hole" in tiny["refused"][0]["reason"]
 
 
+def waist(fall, rise, op="od_finish", listed=True):
+    """A V-shaped recess, a groove feature of its own, between two plain diameters."""
+    a, b = (5 / math.tan(math.radians(x)) if x < 90 else 0 for x in (fall, rise))
+    points = [(20, -20), (15, -20 - a), (15, -30 - a), (20, -30 - a - b)]
+    part, features, plan = turned([(20, 0), *points, (20, -60)], op=op)
+    for s in features["turned_profile"]["outer"][1:4]:
+        s["feature"] = "F2"
+    features["features"].append({"id": "F2", "type": "od_groove", "faces": ["f2"]})
+    if listed:
+        plan["operations"][0]["features"] = ["F2"]
+    return select(part, features, plan)
+
+
+@pytest.mark.parametrize("op", ["od_rough", "od_finish"])
+@pytest.mark.parametrize("fall, rise, insert, lead", [(30, 90, 55, 93), (45, 45, 35, 93), (50, 90, 35, 93), (70, 70, 35, 72.5), (70, 45, 35, 72.5)])
+def test_waist_gets_the_insert_that_clears_its_walls(op, fall, rise, insert, lead):
+    tool = waist(fall, rise, op)["tools"][0]
+    assert (tool["insert_angle"], tool["lead_angle"]) == (insert, lead)
+
+
+def test_waist_limits():
+    cuts = [waist(f, 60, "od_rough")["assignments"][0]["depth_of_cut"] for f in (20, 45)]
+    assert cuts[0] > cuts[1]                                                # the slimmer insert takes less
+    assert "rises by 90" in waist(70, 90)["refused"][0]["reason"]
+    assert "falls by 90" in waist(90, 45)["refused"][0]["reason"]
+    assert waist(70, 70, listed=False)["tools"][0]["insert_angle"] == 55       # not part of the operation: does not count
+
+
+@pytest.mark.parametrize("dia, rim", [(1, 2.12), (1.25, 2.65), (1.6, 3.35), (2, 4.25), (2.5, 5.3), (3.15, 6.7), (4, 8.5), (5, 10.6), (6.3, 13.2), (8, 17), (10, 21.2)])
+def test_pilots_of_din_332_centre_holes_are_stocked(dia, rim):
+    drill = {"type": "drill", "dia": dia, "bottom": -rim}
+    assert select(*milled({"type": "hole", "dia": dia, "depth": rim}, drill))["tools"][0]["dia"] == dia
+
+
+@pytest.mark.parametrize("rim, bore", [(5, 2), (8.4, 4), (13.2, 6.3), (17, 8), (22, 10)])
+def test_centre_hole_gets_a_60_degree_countersink(rim, bore):
+    deep = (rim - bore) / 2 / math.tan(math.radians(30))
+    op = {"type": "chamfer_mill", "name": "COUNTERSINK", "dia": rim, "bottom": -deep, "info": {"angle": 60, "hole_dia": bore}}
+    tool, a = by_op(select(*milled({"type": "hole", "dia": bore, "depth": 2 * rim}, op)))[1]
+    assert tool["point_angle"] == 60 and tool["tip_dia"] < bore and tool["dia"] / 2 * 0.9 - tool["tip_dia"] / 2 >= (rim - bore) / 2
+    assert tool["flute_len"] >= deep
+
+
 def test_the_second_setup_feeds_the_other_way():
     part, features, plan = turned([(10, 0), (10, -20), (16, -30), (16, -60)])                  # rises by 31 degrees in setup 1
     assert select(part, features, plan)["tools"][0]["insert_angle"] == 55
@@ -439,6 +536,22 @@ def test_groove_width_and_depth():
     assert select(part, features, plan)["tools"][0]["max_depth"] >= 10
     groove["width"] = 0.8
     assert "0.8 mm" in select(part, features, plan)["refused"][0]["reason"]
+
+
+def test_groove_beside_a_shoulder_needs_a_longer_insert():
+    groove = {"id": "F2", "type": "od_groove", "faces": ["f2"], "dia": 25, "width": 2.6, "z": [-20, -22.6], "parent": "F3"}
+    step = {"id": "F3", "type": "od_step", "faces": ["f3"], "dia": 28}
+    part, features, plan = turned([(14, 0), (14, -60)], op="od_groove", features=[groove, step])
+    op = plan["operations"][0]
+    op["features"] = ["F2"]
+    plain = select(part, features, plan)
+    assert plain["tools"][0]["width"] == 2.5 and plain["tools"][0]["max_depth"] < 7.5
+    op["info"] = {"reach": 7.5}
+    beside = select(part, features, plan)
+    assert beside["tools"][0]["max_depth"] >= 7.5 and "shoulder" in beside["assignments"][0]["reason"]
+    assert beside["assignments"][0]["depth_of_cut"] == plain["assignments"][0]["depth_of_cut"] == 1.5
+    op["info"] = {"reach": 40}
+    assert "shoulder" in select(part, features, plan)["refused"][0]["reason"]
 
 
 def test_boring_bar_goes_into_the_drilled_hole():

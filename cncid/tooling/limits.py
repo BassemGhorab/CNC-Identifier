@@ -48,6 +48,7 @@ class Job:
         self.op, self.material, self.type = op, material, op["type"]
         self.fs = [f for f in features["features"] if f["id"] in op["features"]]
         self.kinds, self.refuse, self.advice, self.pitch = list(KINDS[self.type]), None, "", None
+        self.loose = self.tight_places = False                              # material may stay where the cutter is too wide
         self.extra = []                                                     # notes that hold for any tool
         turning = self.type in ("face_turn", "cutoff") or self.type[:3] in ("od_", "id_")
         (self._turning if turning else self._milling)(part, features, plan)
@@ -72,6 +73,7 @@ class Job:
             self.depth = max((d for _, d in sizes if d), default=None)
             if not self.width or not self.depth:
                 self.refuse = "The width or depth of the groove is not known."
+            self.stand = op.get("info", {}).get("reach", 0)                 # from a shoulder beside the groove to its floor
         elif self.type.endswith("thread"):
             from .catalogue import tools
             self.dia, self.pitch = pitch_of(op, self.fs, [t for t in tools() if t["kind"] == "tap"])
@@ -148,8 +150,25 @@ class Job:
             self.width = max((min(s) for s in sizes), default=float(min(np.ptp(box[:, :2], axis=0))))
         elif self.floor > 0 and self.type not in ("bore_mill", "surface_finish", "waterline_finish"):
             self.kinds = ["bull_mill", "ball_mill"]
-        if self.sharp:                                                      # a compromise: small enough for the corner, stiff enough
-            self.target = max(3.0, self.depth / 3) * (1 if self.type.endswith("finish") else 2)
+        if self.sharp:
+            self._compromise()
+
+    def _compromise(self):
+        """The size to aim for when no cutter gets into every corner: small enough to leave little, stiff enough to cut."""
+        opened = self.type.startswith(("area", "contour")) and not any(     # around the part, not into it
+            f["type"] in ("slot", "keyway", "t_slot", "pocket")
+            or f["type"] == "step" and any(w.corner is not None for w in needs.outlines(f, self.view)) for f in self.fs)
+        self.loose = opened or self.tight_places
+        size = min(12.0, max(10.0, self.depth / 3)) if opened else max(3.0, self.depth / 3)
+        self.target = size if self.type.endswith("finish") else 2 * size
+
+    def relax(self):
+        """Nothing follows all the walls of an open area: allow a cutter that leaves material in the tight places."""
+        if self.loose or not getattr(self, "walls", None) or not self.type.startswith(("area", "contour")):
+            return False
+        self.tight_places = self.sharp = True
+        self._compromise()
+        return True
 
     def _t_slot(self, plan):
         f = next((f for f in self.fs if f["type"] == "t_slot"), None)
@@ -226,7 +245,9 @@ class Job:
             return []
         p, free = self.profile, 180 - t["lead_angle"] - t["insert_angle"]
         sharp = SHARP_NOSE if p.sharp and self.type.endswith("finish") else None
-        return [over(t["nose_r"], sharp, f"would leave R{t['nose_r']:g} in a sharp inner corner, and at most R{SHARP_NOSE:g} is accepted"),
+        climb = t["lead_angle"] - 0.5 if t["lead_angle"] < 90 else None     # from 90 on it can turn a square shoulder
+        return [over(p.rise, climb, f"turns a rise of {climb or 0:g} degrees and the profile rises by {p.rise:g} degrees at Z{p.rise_z or 0:g}"),
+                over(t["nose_r"], sharp, f"would leave R{t['nose_r']:g} in a sharp inner corner, and at most R{SHARP_NOSE:g} is accepted"),
                 over(t["nose_r"], p.fillet, f"has a nose radius of {t['nose_r']:g} mm and the smallest inner fillet is {p.fillet or 0:g} mm"),
                 over(p.slope, free, f"clears a fall of {free:g} degrees behind its nose and the profile falls by {p.slope:g} degrees "
                                     f"at Z{p.slope_z or 0:g}"), *self._bar(t)]
@@ -237,7 +258,9 @@ class Job:
             return [over(self.pitch, hi, f"cuts pitches up to {hi:g} mm, not {self.pitch:g} mm"),
                     over(lo, self.pitch, f"cuts pitches from {lo:g} mm, not {self.pitch:g} mm"), *self._bar(t)]
         width = None if self.type == "cutoff" else self.width
+        stand = getattr(self, "stand", 0) if self.depth <= t["max_depth"] else 0
         return [over(t["width"], width, f"is {t['width']:g} mm wide and the groove is {width or 0:g} mm"),
+                over(stand, t["max_depth"], f"reaches {t['max_depth']:g} mm and the shoulder beside the groove stands {stand:g} mm above its floor"),
                 over(self.depth, t["max_depth"], f"cuts {t['max_depth']:g} mm deep and {self.depth:g} mm is needed"), *self._bar(t)]
 
     def _holder(self, t, path, deep, tip=0.0):
@@ -315,7 +338,7 @@ class Job:
             left = f" with {self.wall:g} mm left on each wall" if self.wall else ""
             tight = (2 * r / self.gap - 0.99, f"is {dia:g} mm wide and does not pass the {self.gap:g} mm gap between the bosses{left}")
         touch = r if self.type == "chamfer_mill" else dia / 2
-        if not tight and any(touch > w.widest + 1e-6 for w in self.walls):
+        if not tight and not self.loose and any(touch > w.widest + 1e-6 for w in self.walls):
             tight = (1, f"at {dia:g} mm is too wide to follow all the walls")
         return tight
 
@@ -355,7 +378,8 @@ class Job:
         if self.type in ("surface_finish", "waterline_finish"):             # a big one takes fewer passes, a small one gets further
             return math.exp(-2 * abs(math.log(t["dia"] / (10 if self.edge else 12)))) / t["stickout"]
         if self.sharp:
-            return math.exp(-4 * abs(math.log(t["dia"] / self.target))) * math.sqrt(10 / t["stickout"]) * (0.05 if info.get("rare") else 1)
+            wide = self.loose and any(t["dia"] / 2 > w.widest for w in self.walls)
+            return math.exp(-4 * abs(math.log(t["dia"] / self.target))) * math.sqrt(10 / t["stickout"]) * (0.05 if info.get("rare") else 1) * (0.1 if wide else 1)
         r = t["dia"] / 2 + self.wall
         # better if the cutter does not fill an inner corner or a slot, also with the material left for finishing
         snug = self.corner and r > self.corner - 0.05 or self.width and 2 * r > self.width - 0.1 or any(r > w.widest for w in self.walls)
@@ -381,7 +405,8 @@ class Job:
             return text + (f"; goes into the {self.bore:g} mm hole and reaches {self.deep:g} mm" if "min_bore" in t else "")
         if kind in ("groove_od", "groove_id"):
             same = "as wide as the groove" if abs(t["width"] - self.width) < 1e-3 else f"widest that fits the {self.width:g} mm groove"
-            return f"Insert {same}, deep enough for {self.depth:g} mm"
+            beside = f" and the shoulder {self.stand:g} mm above its floor" if self.stand > self.depth else ""
+            return f"Insert {same}, deep enough for {self.depth:g} mm{beside}"
         if kind == "cutoff":
             return f"Narrowest blade that reaches {self.depth:g} mm to the centre"
         if kind.startswith("thread") or kind == "tap":
@@ -406,6 +431,8 @@ class Job:
             text += f" ball rolls over the {self.edge:g} mm rounding" + (f" and fits its {self.corner:g} mm inner corners" if self.corner else "")
         elif self.type == "surface_finish":
             text += " ball: large enough for few passes, small enough to get close to the foot of the surface"
+        elif self.tight_places:
+            text += " is a compromise: no cutter gets into the tightest places of the outline, so material stays there. It"
         elif self.sharp and self.type.endswith("finish"):
             text += f" leaves R{t['dia'] / 2:g} in the inner corners, which are drawn sharp and cannot be milled sharp; a smaller one would bend. It"
         elif self.sharp:

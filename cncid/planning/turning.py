@@ -33,16 +33,17 @@ def _points(seg):
 def _hidden(walk, sign):
     """Runs of features that a tool feeding along `walk` cannot follow, because the surface turns away from it again.
 
-    sign: 1 outside, -1 inside. -> [([features], [z, z], depth)]"""
+    sign: 1 outside, -1 inside. -> [([features], [z, z], depth, steepest fall in degrees from the axis)]"""
     runs, top, before = [], -math.inf, None
     for i, (fid, points) in enumerate(walk):
         if any(sign * r < top - EPS for r, _ in points):
             zs, low = [z for _, z in points], min(sign * r for r, _ in points)
+            fall = max(math.degrees(math.atan2(max(0, sign * (a[0] - b[0])), abs(a[1] - b[1]))) if a != b else 0 for a, b in zip(points, points[1:]))
             if before == i - 1:
-                ids, span, depth = runs[-1]
-                runs[-1] = (ids + [fid] * (fid not in ids), [span[0], zs[-1]], max(depth, top - low))
+                ids, span, depth, steep = runs[-1]
+                runs[-1] = (ids + [fid] * (fid not in ids), [span[0], zs[-1]], max(depth, top - low), max(steep, fall))
             else:
-                runs.append(([fid], [zs[0], zs[-1]], top - low))
+                runs.append(([fid], [zs[0], zs[-1]], top - low, fall))
             before = i
         top = max(top, *(sign * r for r, _ in points))
     return runs
@@ -62,6 +63,7 @@ class Turning:
         self.side = Side(self.length, front_first)
         self.fs = {f["id"]: f for f in features["features"]}
         self.why, self.notes, self.low = {}, [], {1: [], 2: []}         # low: heights in the setup frame that the jaws stay below
+        self.slim = {}
         self.outer, self.inner = (self._walk(features["turned_profile"].get(k, [])) for k in ("outer", "inner"))
         ends = {e: [i for i, f in self.fs.items() if end_of(f, self.length) == e] for e in ("front", "back")}
         self.ends = {1: ends[self.side.first], 2: ends[self.side.second]}
@@ -79,6 +81,13 @@ class Turning:
     def _is(self, fid, kinds):
         return fid in self.fs and self.fs[fid]["type"] in kinds
 
+    def _narrow(self, fid):
+        """A groove for a grooving insert, not a wide or V-shaped one whose walls a slim profile insert can follow."""
+        if fid not in self.slim:
+            walls = [(abs(b[0] - a[0]), abs(b[1] - a[1])) for i, points in self.outer if i == fid for a, b in zip(points, points[1:])]
+            self.slim[fid] = self._is(fid, GROOVES) and not (walls and max(math.degrees(math.atan2(*w)) for w in walls) <= RULE["vee_slope"])
+        return self.slim[fid]
+
     def _z(self, n, z):
         """local <-> setup n"""
         return z if n == 1 else -self.length - z
@@ -89,28 +98,60 @@ class Turning:
 
     def _split(self, walk, sign):
         """What setup 1 and setup 2 see of a profile, and where they meet: at the end of the radius that both reach."""
-        peak = max(sign * r for fid, points in walk if not self._is(fid, GROOVES) for r, _ in points)
+        peak = max(sign * r for fid, points in walk if not self._narrow(fid) for r, _ in points)
         k = max(i for i, (_, points) in enumerate(walk) if any(abs(sign * r - peak) < EPS for r, _ in points[1:]))
         return {1: walk[:k + 1], 2: [(fid, points[::-1]) for fid, points in walk[k + 1:][::-1]]}, walk[k][1][-1][1]
 
+    def _over_grooves(self, walk, sign):
+        """The walk without its grooves. A shoulder that starts at the floor of a groove starts at the surface beside it."""
+        out, jump = [], False
+        for fid, points in walk:
+            if self._narrow(fid):
+                jump = True
+                continue
+            if jump and out:
+                before = out[-1][1][-1][0]
+                if len({round(z, 4) for _, z in points}) == 1 and sign * points[-1][0] >= sign * before - EPS:
+                    points = [(r if sign * r > sign * before else before, z) for r, z in points]
+            jump = False
+            out.append((fid, points))
+        return out
+
     def _surfaces(self, n, walk, sign, kinds, groove, deepest):
         """(features to turn along the profile, groove jobs) for one setup."""
-        hidden = _hidden([w for w in walk if not self._is(w[0], GROOVES)], sign)
-        gone, seen, jobs = {i for ids, _, _ in hidden for i in ids}, list(dict.fromkeys(fid for fid, _ in walk)), []
-        cut = [([i], [self.side.z(z) for z in self.fs[i]["z"]], "GROOVE", {}) for i in seen if self._is(i, (groove,))]
-        for ids, span, depth in hidden:
+        hidden = _hidden(self._over_grooves(walk, sign), sign)
+        gone, seen, jobs = {i for ids, *_ in hidden for i in ids}, list(dict.fromkeys(fid for fid, _ in walk)), []
+        cut = [([i], [self.side.z(z) for z in self.fs[i]["z"]], "GROOVE", self._beside(i, walk, sign)) for i in seen if self._is(i, (groove,)) and self._narrow(i)]
+        for ids, span, depth, steep in hidden:
             own = next((g for g in cut if min(g[1]) <= max(span) + EPS and max(g[1]) >= min(span) - EPS), None)
             if own and all(self._is(i, ("od_chamfer", "od_fillet", *EDGES)) for i in ids):        # the broken rim of a groove
                 own[0].extend(ids)
                 own[1][:] = [max(own[1] + span), min(own[1] + span)]
                 continue
             width = abs(span[0] - span[1])
+            slopes = [math.degrees(math.atan2(abs(b[0] - a[0]), abs(b[1] - a[1]))) for i, points in walk if i in ids for a, b in zip(points, points[1:]) if a != b]
+            if None not in ids and (steep <= RULE["profile_fall"] or max(slopes) <= RULE["vee_slope"]):     # a slim insert can follow it
+                jobs.append((sorted(ids, key=list(self.fs).index), span, "WAIST", {}))
+                continue
             if depth > deepest or width < 1 or None in ids:
                 self.why.update(dict.fromkeys(ids, "It lies in a recess that is too deep or too narrow for a grooving insert."))
             else:
                 info = {"recess": True, "width": num(width), "depth": num(depth)}
                 jobs.append((sorted(ids, key=list(self.fs).index), span, "RECESS", {"info": info}))
         return [i for i in self.fs if i in seen and i not in gone and self._is(i, kinds) and not end_of(self.fs[i], self.length)], jobs + cut
+
+    def _beside(self, fid, walk, sign):
+        """How deep the insert must reach if a shoulder rises right at the edge of a groove, else nothing."""
+        own = [r for i, points in walk if i == fid for r, _ in points]
+        z0, z1 = sorted(self.side.z(z) for z in self.fs[fid]["z"])
+        high = [sign * r for i, points in walk if i != fid and all(min(abs(z - z0), abs(z - z1)) < 0.05 for _, z in points) for r, _ in points]
+        depth = max(sign * r for r in own) - min(sign * r for r in own)
+        reach = max(high, default=-math.inf) - min(sign * r for r in own)
+        return {"info": {"reach": num(reach)}} if reach > depth + 0.05 else {}
+
+    def _follow(self, ops, n, kind, ids, zs, more):
+        ops.add(n, f"{kind}_rough", "WAIST_ROUGH", ids, "turn", z_range=self._feed(n, zs), leave=dict(RULE["leave"]), **more)
+        ops.add(n, f"{kind}_finish", "WAIST_FINISH", ids, "turn", z_range=self._feed(n, zs), **more)
 
     def _outside(self):
         parts, meet = self._split(self.outer, 1)
@@ -145,7 +186,7 @@ class Turning:
     def _bore(self, n, near, far=None, meet=None):
         """near: what setup n sees of the bore; far: what is left for the other setup if the bore goes through."""
         through = far is not None
-        smallest = 2 * min(r for fid, points in near for r, _ in points if r > EPS and not self._is(fid, GROOVES))
+        smallest = 2 * min(r for fid, points in near for r, _ in points if r > EPS and not self._narrow(fid))
         if not through:                                         # not the edge of a rounded floor
             smallest = min((self.fs[i]["dia"] for i, _ in near if self._is(i, ("bore",)) and "dia" in self.fs[i]), default=smallest)
         rounding = next((i for i, points in near if self._is(i, ("id_fillet",)) and any(r < smallest / 2 - EPS for r, _ in points)), None)
@@ -189,6 +230,9 @@ class Turning:
                 self.bore_jobs[m].append(("id_finish", "ID_FINISH" if big else "ID_CHAMFER", ids, {"mode": "turn", "z_range": list(zone)}))
                 self.low[m].append(stop - RULE["bar_overrun"])
             for g_ids, zs, name, more in grooves:
+                if name == "WAIST":
+                    self.why.update(dict.fromkeys(g_ids, "This bore widens behind a narrower place; not planned yet."))
+                    continue
                 self.bore_jobs[m].append(("id_groove", f"ID_{name}", g_ids, {"mode": "turn", "z_range": self._feed(m, zs), **more}))
                 self.low[m].append(min(self._z(m, z) for z in zs) - RULE["bar_overrun"])
 
@@ -205,8 +249,17 @@ class Turning:
             try:
                 if f["id"] in done:
                     continue
+                if f["type"] == "freeform_surface" and (f.get("dir") or f.get("info", {}).get("dirs")):
+                    for n, cut in self.live.surfaces(f, f.get("info", {}).get("dirs") or [f["dir"]]):
+                        self.cuts[n].append(cut)
+                        self.low[n].append(cut.low)
+                    zs = [self.side.z(p[2]) for p in self.live._corners(f)]
+                    self.occupied.append((max(zs), min(zs)))
+                    continue
                 if "at" not in f or "dir" not in f and f["type"] != "flat":
                     raise Refuse(f"Milling this {f['type'].replace('_', ' ')} on a turned part is not planned yet.")
+                if f["type"] != "flat" and abs(f["dir"][2]) < 0.1 and sum(-a * b for a, b in zip(f["at"][0][:2], f["dir"][:2])) < -EPS:
+                    raise Refuse("It lies inside the bore, where no tool from outside gets to; a keyway there has to be broached.")
                 ways = self.live.options(f)
                 if not ways:
                     raise Refuse("No setup reaches this direction.")
@@ -257,7 +310,7 @@ class Turning:
         out, reach, last = [], 0.0, None
         for fid, points in self.steps:
             (r0, z0), (r1, z1) = points[0], points[-1]
-            if self._is(fid, ("od_groove",)):
+            if self._narrow(fid):
                 continue
             if fid in self.od[1] and self._is(fid, ("od_step",)) and len(points) == 2 and abs(r0 - r1) < EPS and r0 > reach - EPS \
                     and (broken or not self.fs[fid].get("interrupted")):
@@ -307,9 +360,10 @@ class Turning:
             setups.append(side.setup(2, "3_jaw_chuck", self.grip[3], f"finished {num(2 * self.grip[2]):g} mm diameter"))
         start = {1: float(RULE["face_allowance"]), 2: self._z(2, self.stock_end)}
         for n in (1, 2)[:len(setups)]:
-            if self.ends[n]:
-                ops.add(n, "face_turn", "FACE_TURN", self.ends[n], "turn", z_range=[side.z(self._z(n, start[n])), side.z(self._z(n, 0))])
-            zone = [side.z(self._z(n, 0.0 if self.ends[n] else start[n])), side.z(self.cut_end[n])]
+            facing = self.ends[n] or self.od[n][:1]             # a round or pointed end: at least the spare stock comes off
+            if facing:
+                ops.add(n, "face_turn", "FACE_TURN", facing, "turn", z_range=[side.z(self._z(n, start[n])), side.z(self._z(n, 0))])
+            zone = [side.z(self._z(n, 0.0 if facing else start[n])), side.z(self.cut_end[n])]
             if self.od[n]:
                 ops.add(n, "od_rough", "OD_ROUGH", self.od[n], "turn", z_range=zone, leave=dict(RULE["leave"]))
             for cut in self.centre[n]:
@@ -319,6 +373,9 @@ class Turning:
             if self.od[n]:
                 ops.add(n, "od_finish", "OD_FINISH", self.od[n], "turn", z_range=list(zone))
             for ids, zs, name, more in self.od_grooves[n]:
+                if name == "WAIST":
+                    self._follow(ops, n, "od", ids, zs, more)
+                    continue
                 ops.add(n, "od_groove", f"OD_{name}", ids, "turn", z_range=self._feed(n, zs), **more)
             for kind, name, ids, more in [j for j in self.bore_jobs[n] if j[0] == "id_groove"]:
                 ops.add(n, kind, name, ids, **more)

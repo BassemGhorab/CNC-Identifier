@@ -41,7 +41,7 @@ class Scene:
         self.before = [o for o in self.plan["operations"][:done] if o["id"] in cut]     # refused operations cut nothing
         self.memory = _remember(job)
         self.gone = self.memory["gone"]                     # op id -> (op, its plane, what it has removed)
-        self.gone[op["id"]] = (op, self.m, [])
+        self.gone[op["id"]] = (op, self.m, stock.Levels())
         self.solid_top = self._solid_top()
         self.safe = max(self.corners[:, 2].max(), op["top"]) + SAFE
         self.air = max(self.solid_top, op["top"]) + AIR
@@ -94,13 +94,9 @@ class Scene:
 
     def removed(self, z, polygon):
         """Remember that the material inside the polygon is gone down to z."""
-        levels = self.gone[self.op["id"]][2]
-        if polygon.is_empty:
-            return
-        if levels and levels[-1][0] > z and levels[-1][1].symmetric_difference(polygon).area < 1e-3:
-            levels.pop()
-        levels.append((z, polygon))
-        self.stock.own = levels
+        if not polygon.is_empty:
+            self.stock.own = self.gone[self.op["id"]][2]
+            self.stock.own.add(z, polygon)
 
     def section(self, z):
         """Outline, seen from the tool, of the stock above height z (the stock is convex)."""

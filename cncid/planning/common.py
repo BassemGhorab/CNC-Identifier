@@ -65,11 +65,23 @@ class Side:
         return {"id": n, "setup_from_part": self.matrix[n], "holding": {"kind": kind, "z": [self.z(v) for v in z], "note": note}}
 
 
+def merged(cuts):
+    """Area cuts that differ in nothing but the feature become one."""
+    out = {}
+    for i, c in enumerate(cuts):
+        key = repr((c.kind, c.name, c.plane, num(c.top), num(c.bottom), c.more)) if c.kind.startswith("area") else i
+        if key in out:
+            out[key].features = [*out[key].features, *(f for f in c.features if f not in out[key].features)]
+        else:
+            out[key] = c
+    return list(out.values())
+
+
 class Operations(list):
     def add(self, setup, kind, name, features, mode="mill", plane=None, **more):
         self.append({"id": len(self) + 1, "setup": setup, "type": kind, "mode": mode, "name": name, "features": list(features),
                      "plane": plane or {"B": 0, "C": 0}, **more})
 
     def add_cuts(self, setup, cuts):
-        for c in sorted(cuts, key=lambda c: c.rank):
+        for c in merged(sorted(cuts, key=lambda c: c.rank)):
             self.add(setup, c.kind, c.name, c.features, plane=c.plane, top=num(c.top), bottom=num(c.bottom), **c.more)

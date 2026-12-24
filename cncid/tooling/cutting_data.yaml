@@ -13,7 +13,7 @@ finish_fz: 0.8                                          # of the roughing feed; 
 slender: {ratio: [3.5, 5, 6, 10, 15], speed: [1, 0.9, 0.8, 0.6, 0.45], cut: [1, 0.7, 0.5, 0.2, 0.1]}
 slender_drill: {ratio: [10, 14], speed: [1, 0.8]}       # flute length / diameter; own choice
 scallop: 0.015                                          # mm, ridge between two passes of a ball mill
-level: 0.05                                             # mm, level step of waterline_finish
+level: 0.2                                              # mm, largest level step of waterline_finish; Milling takes less where the wall slopes
 hss: 0.3                                                # speed of an HSS end mill as a share of carbide; handbook ratio
 
 aliases: {aluminum: aluminium, alu: aluminium, stainless steel: stainless, stainless_steel: stainless, carbon steel: steel}

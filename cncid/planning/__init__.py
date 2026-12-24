@@ -14,6 +14,7 @@ What an operation carries in `info`:
   t_slot_mill    part: "head", head_height, neck_width, head_width
   tap            pitch, thread_dia
   od/id_groove   recess: true, width, depth, when it clears a recess between larger diameters; `features` are all that lie in it
+  od/id_groove   reach: how deep the insert must reach, where a shoulder rises right beside the groove
   chamfer_mill   countersinks only, which also have `dia`: angle (included), hole_dia
 surface_finish and waterline_finish span the heights top..bottom of their free-form surface; for a rounded edge `bottom` leaves room
 for the ball below the rounding.
@@ -44,10 +45,33 @@ def classify(part, features):
     return "turning", "Every feature turns about the Z axis."
 
 
+def _for_milling(features, length):
+    """Turned features in the words of milled ones. What a mill cannot make keeps its type and is refused by name."""
+    out = []
+    steps = [f for f in features["features"] if f["type"] == "od_step" and "dia" in f and "z" in f]
+    for f in features["features"]:
+        if f["type"] == "face" and "z" in f:
+            up = f.get("side", "front" if abs(f["z"][0]) < EPS else "back") == "front"
+            f = {**f, "type": "flat_face", "normal": [0, 0, 1 if up else -1], "at": [[0, 0, f["z"][0]]]}
+        elif f in steps:
+            up = not any(g["dia"] > f["dia"] and g["z"][0] > f["z"][0] for g in steps)     # nothing wider stands in front of it
+            f = {**f, "type": "boss", "dir": [0, 0, -1 if up else 1], "at": [[0, 0, f["z"][0 if up else 1]]], "depth": abs(f["z"][0] - f["z"][1])}
+        elif f["type"] == "bore" and "dia" in f and "z" in f:
+            up = f.get("through") or f["z"][0] > -length / 2
+            f = {**f, "type": "hole", "on_axis": True, "dir": [0, 0, -1 if up else 1], "at": [[0, 0, f["z"][0 if up else 1]]],
+                 "depth": abs(f["z"][0] - f["z"][1])}
+        out.append(f)
+    return {**features, "features": out}
+
+
 def make_plan(part, features, material="aluminium", tap=False):
     c.check("part", part), c.check("features", features)
     process, reason = classify(part, features)
-    body = (milling if process == "milling" else turning).plan(part, features, tap)
+    if process != "milling" and not features.get("turned_profile", {}).get("outer"):
+        process, reason = "milling", "The outside is round, but its half-section is not known, so it is milled instead of turned."
+        body = milling.plan(part, _for_milling(features, -part["envelope"]["min"][2]), tap)
+    else:
+        body = (milling if process == "milling" else turning).plan(part, features, tap)
     notes = [f"The material is {material}; the .stp file does not say.", *body.pop("notes")]
     tapped = {i for o in body["operations"] if o["type"] == "tap" for i in o["features"]}
     hints = {f["id"]: f"{f['id']} matches {f['thread_hint']}" for f in features["features"] if f.get("thread_hint")}

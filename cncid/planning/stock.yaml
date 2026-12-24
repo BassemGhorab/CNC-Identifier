@@ -21,6 +21,8 @@ turning:
   max_pilot: 30         # largest drill before boring
   bore_overrun: 0.5     # through bores are bored this far past the end of the part ...
   bar_overrun: 3        # ... and a boring bar needs this much room behind the end of its cut
+  profile_fall: 50      # steepest fall of the profile, in degrees from the axis, that a slim profile insert follows
+  vee_slope: 70         # the same where the walls on both sides are no steeper than this
   recess_depth: 25      # deepest recess that a grooving insert reaches
   recess_depth_inside: 4.5
   leave: {x: 0.4, z: 0.1}
@@ -38,13 +40,17 @@ milling:
   side_clearance: 32    # from the axis of a tool at B90 to the grip; less for smaller B
   side_reach: 32        # the same from the edge of an area that is cleared, where the cutter overhangs
   min_grip: [6, 0.15]   # setup 1: at least this deep, and this share of the part's height
-  min_grip_finished: [3, 0.2]
+  min_grip_finished: [3, 0.15]
   squeezed_bore: 0.4    # jaws that press across a bore wider than this share of their distance are avoided
   max_drill: 20         # larger holes are milled
   deep_mouth: 3         # a through hole whose mouth lies deeper than this many diameters is drilled from the other end
   wide_gap: 26          # bosses closer than this get a second pass with a cutter that fits between them
   ball_overrun: 10      # how far a ball mill goes below a rounded edge, so that it meets the wall
-  foot: 9               # height of the foot of a free-form wall that the ball cannot reach; enough for a 20 mm ball
+  halves: 0.3           # a surface seen half from each side is cut this far past its widest place
+  wall_room: 12         # clearing in front of a wall that is cut with the side of the tool
+  into_raw: 11          # an area that ends at the raw stock is cleared up to this far into it: the radius of a 20 mm cutter and a bit
+  into_raw_free: 6      # of that, what side_reach covers already; the rest moves the jaws further away
+  foot: 3               # least height of the foot of a steep wall for the end mill; Milling goes higher if its ball stood off there
   leave: {wall: 0.3, floor: 0.1}
 
 thread_pitch: {2: 0.4, 2.5: 0.45, 3: 0.5, 4: 0.7, 5: 0.8, 6: 1, 8: 1.25, 10: 1.5, 12: 1.75, 14: 2, 16: 2, 18: 2.5, 20: 2.5, 24: 3}

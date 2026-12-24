@@ -173,7 +173,7 @@ def milling(tool, a, op, feats, plan, part):
         ridge = r - math.sqrt(r * r - (a["stepover"] / 2) ** 2)
         assert tool["kind"] == "ball_mill" and ridge < 0.02
     if kind == "waterline_finish":
-        assert tool["kind"] == "end_mill" and tool["corner_r"] == 0 and 0 < a["depth_of_cut"] <= 0.1
+        assert tool["kind"] == "end_mill" and tool["corner_r"] == 0 and 0 < a["depth_of_cut"] <= 0.2        # Milling makes it smaller on a slope
     if kind == "t_slot_mill":
         f = mine[0]
         side = (f["head_width"] - tool["dia"]) / 2

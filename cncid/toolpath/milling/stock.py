@@ -2,6 +2,7 @@
 
 It is never smaller than the truth. Each milling operation leaves a list of (height, polygon) in its own plane: the
 material inside the polygon is gone down to that height. A section across the current plane needs only 2D geometry."""
+import bisect
 import math
 
 import numpy as np
@@ -66,10 +67,34 @@ def _profile(features):
     return out
 
 
+class Levels(list):
+    """[(height, polygon)] that one operation has cleared, in its own plane."""
+
+    def __init__(self, levels=()):
+        super().__init__(levels)
+        self.log, self.known = list(self), {}
+
+    def add(self, z, polygon):
+        if self and self[-1][0] > z and self[-1][1].symmetric_difference(polygon).area < 1e-3:
+            self.pop()                                              # the same place, only deeper
+        self.append((z, polygon))
+        self.log.append((z, polygon))
+
+    def below(self, z):
+        """Everything that is gone at height z. What was found before is only brought up to date."""
+        key = max((h for h, _ in self.log if h < z), default=None)
+        gone, seen = self.known.get(key, (Polygon(), 0))
+        new = [p for h, p in self.log[seen:] if h < z]
+        if new:
+            gone = shapely.union_all([gone, *new], grid_size=1e-6)
+        self.known[key] = gone, len(self.log)
+        return gone
+
+
 class Material:
     def __init__(self, m, stock, outline, removed):
         """`removed`: [(plane_from_part, [(height, polygon)])] of the earlier operations; `outline` of a turned bar."""
-        self.m, self.own, self.cache = np.asarray(m, float), [], {}
+        self.m, self.own, self.cache = np.asarray(m, float), Levels(), {}
         if "min" in stock:
             lo, hi = stock["min"], stock["max"]
             pts = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
@@ -85,19 +110,23 @@ class Material:
                            for z0, r0, z1, r1 in outline]
         self.bodies = [(p @ self.m[:, :3].T + self.m[:, 3], e) for p, e in self.bodies]
         back = frames.invert(self.m)
-        self.cuts = [(frames.compose(m_i, back), levels) for m_i, levels in removed if levels]
+        self.cuts = [(frames.compose(m_i, back), levels if isinstance(levels, Levels) else Levels(levels)) for m_i, levels in removed if levels]
         self.top = max(p[:, 2].max() for p, _ in self.bodies)
         self.low = min(p[:, 2].min() for p, _ in self.bodies)
         stops = {round(float(z), 6) for p, _ in self.bodies for z in p[:, 2]} if "min" in stock else \
             {round(float(z), 6) for p, _ in self.bodies for z in (p[:, 2].min(), p[:, 2].max())}
-        smooth = "min" in stock and np.abs(self.m[:, :3]).max(axis=1).min() > 1 - 1e-9
+        square = np.abs(self.m[:, :3]).max(axis=1).min() > 1 - 1e-9     # else sections of the raw material change gradually
+        axial = abs(self.m[2, 2]) > 1 - 1e-9
+        graded = [] if "min" in stock and square else [(self.low, self.top)]
+        if "min" not in stock and axial:                                # along a turned part only its tapers do
+            graded = [(p[:, 2].min(), p[:, 2].max()) for (p, _), (_, r0, _, r1) in zip(self.bodies, outline) if abs(r0 - r1) > 1e-6]
         for a, levels in self.cuts:
             if abs(a[2, 2]) > 1 - 1e-9:
                 stops |= {round(float((z - a[2, 3]) * a[2, 2]), 6) for z, _ in levels}
             else:
-                smooth = False
+                graded = [(self.low, self.top)]
         self.stops = sorted((z for z in stops if self.low <= z <= self.top), reverse=True)
-        self.step = None if smooth else STEP
+        self.rising, self.graded = self.stops[::-1], graded
 
     def heights(self, low, high):
         """Heights between low and high at which to look, falling."""
@@ -105,12 +134,19 @@ class Material:
         out = {high - EPS, low + EPS} if high > low else set()
         for z in [*self.stops, *(h for h, _ in self.own)]:
             out |= {h for h in (z + EPS, z - EPS) if low < h < high}
-        if self.step:
-            out |= {z for z in self.step * np.arange(math.ceil(low / self.step), math.floor(high / self.step) + 1) if low < z < high}
+        for a, b in self.graded:
+            a, b = max(a, low), min(b, high)
+            out |= {z for z in STEP * np.arange(math.ceil(a / STEP), math.floor(b / STEP) + 1) if low < z < high}
         return sorted(out, reverse=True)
 
     def section(self, z):
-        key = round(z, 6)
+        g = self._before(z)
+        return g.difference(self.own.below(z)) if self.own else g
+
+    def _before(self, z):
+        """The section when the operation starts. Between two stops it does not change, unless the shape is graded there."""
+        graded = any(a <= z <= b for a, b in self.graded)
+        key = round(z, 6) if graded else -bisect.bisect_left(self.rising, z) - 1e6
         if key not in self.cache:
             parts = []
             for p, e in self.bodies:
@@ -126,23 +162,20 @@ class Material:
                     break
                 g = g.difference(_across(a, levels, z, g))
             self.cache[key] = g
-        g = self.cache[key]
-        for h, p in self.own:
-            if h < z:
-                g = g.difference(p)
-        return g
+        return self.cache[key]
 
     def above(self, z):
-        """Outline of all material above z."""
-        g = shapely.union_all([self.section(h) for h in self.heights(z, self.top)] or [Polygon()])
-        return thick(g)
+        """Outline of all material above z. Of heights with the same section before the operation the lowest is enough: higher
+        up the operation has taken at least as much."""
+        lowest = {id(self._before(h)): h for h in self.heights(z, self.top)}
+        return thick(shapely.union_all([self.section(h) for h in lowest.values()] or [Polygon()]))
 
     def height(self, shape, floor=-math.inf):
         """Top of the material under a shape seen from the tool, or `floor` if there is none above it."""
         last = None
         for z in self.heights(max(floor, self.low), self.top):
             if self.section(z).intersection(shape).area > 1e-3:
-                return float(last if last is not None and self.step else z) + EPS
+                return float(last if last is not None and self.graded else z) + EPS
             last = z
         return float(floor if floor > -math.inf else self.low)
 
@@ -157,11 +190,11 @@ def _across(a, levels, z, g):
     if abs(det) > 0.02:
         inv = np.linalg.inv(lin)
         move = -inv @ shift
+        if steep < 1e-7:
+            return affinity.affine_transform(levels.below(base + 1e-9), [*inv[0], *inv[1], *move])
         for h, p in levels:
-            if steep < 1e-7 and base <= h - 1e-9:
-                continue
             q = affinity.affine_transform(p, [*inv[0], *inv[1], *move])
-            out.append(q if steep < 1e-7 else q.intersection(_half_plane(slope, base - h)))
+            out.append(q.intersection(_half_plane(slope, base - h)))
     elif abs(det) < 1e-6:                                           # the other tool stood square to this one
         u, _, v = np.linalg.svd(lin)
         along, across = v[0], np.array([-v[0][1], v[0][0]])

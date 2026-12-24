@@ -1,4 +1,5 @@
 """Turns the tables of catalogue.yaml into tools: the fields of the contract, everything else in `info`."""
+import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def _rows(family, sizes):
         base = {**family["common"], **dict(zip(family["fields"], row, strict=True))}
         if "sizes" in family:
             lo, hi = base.pop("from"), base.pop("to")
-            yield from ({**base, "dia": d} for d in sizes[family["sizes"]] if lo <= d <= hi)
+            yield from ({**base, "dia": d} for d in sorted({*sizes[family["sizes"]], *family.get("also", [])}) if lo <= d <= hi)
             continue
         many = next((k for k in LISTS if k in base), None)
         yield from ({**base, LISTS[many]: v} for v in base.pop(many)) if many else [base]
@@ -39,6 +40,8 @@ def _rows(family, sizes):
 def _length(t, shank):
     """Fill in how far the tool sticks out of the holder, how deep it can work (`reach`) and the holder's diameter."""
     kind, l1 = t["kind"], t.pop("l1", None)
+    if t.get("plunge_only"):                                                # a countersink: the cone itself, no more
+        t["flute_len"] = round((t["dia"] - t["tip_dia"]) / 2 / math.tan(math.radians(t["point_angle"] / 2)), 2)
     if t.get("indexable"):
         pass                                                                # everything is in its row
     elif kind == "drill":

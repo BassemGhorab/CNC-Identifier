@@ -204,7 +204,7 @@ class Cut:
         out, own = [], {None, "face", *self.op["features"]}
         while chain:
             s, *chain = chain
-            if s.tag in own or s.b.real > s.a.real - 1e-6:
+            if s.tag in own or s.b.real > s.a.real - 1e-6 or s.b.imag > self.start - 1e-3:       # or in front of the range
                 out.append(s)
                 continue
             n = next((i for i, t in enumerate(chain) if t.tag in own), len(chain))
@@ -224,7 +224,8 @@ class Cut:
         """Path of the programmed point along the profile (+ leave), over the grooves, and `beyond` past the range."""
         chain = self.profile()
         self.open = self.start >= chain[0].a.imag - 0.01                            # begins at the free end
-        chain = self.without_recesses(straight_after_peak(self.without_grooves(chain), self.op["features"]))
+        mine = self.op["features"]
+        chain = self.without_recesses(straight_after_peak(self.without_grooves(chain, keep=mine), mine))
         chain, first = shift(chain, leave), self.start + 0.5
         if not self.open:
             chain_x, top = height(chain, self.start), self.stock_box(self.start, self.start + 2)

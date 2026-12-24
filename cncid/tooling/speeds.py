@@ -46,7 +46,8 @@ class Speeds:
             css, feed = row[:2]
             left = job.op.get("info", {}).get("depth_of_cut", 0.4)
             stiff = min(2, max(1, t["shank_dia"] / 12)) if inside else 1    # a thick bar takes more; own choice
-            depth = left if finish else min(row[2] * stiff, t["edge_len"] / 2)
+            slim = {55: 0.75, 35: 0.5}.get(t["insert_angle"], 1)            # a sharp point takes less; own choice
+            depth = left if finish else min(row[2] * stiff * slim, t["edge_len"] / 2)
         return {"css": css, "max_rpm": self.turn_rpm, "feed": feed, "feed_unit": "mm/rev", "depth_of_cut": round(depth, 3)}
 
     def _hole(self, job, t):

@@ -300,6 +300,26 @@ def test_a_neck_is_followed_only_if_the_operation_lists_it():
         assert gouge < GOUGE and (uncut < UNCUT if listed else uncut > 3)
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_a_waist_behind_the_largest_diameter_has_its_own_pair(over):
+    """A sloped groove is turned: roughed and finished in its z_range only, which starts in the middle of the part."""
+    neutral = {**CNMG, "catalogue": "V", "insert_angle": 35, "lead_angle": 72.5, "edge_len": 16, "nose_r": 0.4}
+    waist = line((18, -22), (13, -29), (13, -34), (18, -41))
+    outer = [{**s, "feature": "F1"} for s in line((0, 0), (20, 0), (20, -15), (18, -15), (18, -22))] + [{**s, "feature": "F2"} for s in waist]
+    outer += [{**s, "feature": "F1"} for s in line((18, -41), (18, -80), (0, -80))]
+    ops = [*SHAFT[:3], (2, "face_turn", (-82, -80), CNMG), (2, "od_rough", (-80, -14), CNMG), (2, "od_finish", (-80, -14), DNMG),
+           (1, "od_rough", (-22, -41), neutral), (1, "od_finish", (-22, -41), neutral)]
+    job = make_job(outer, 45, 80, ops, features=[{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-22, -41], "parent": "F1"}])
+    job["features"]["features"][0]["z"] = [0, -80]
+    for op in job["plan"]["operations"][-2:]:
+        op["features"] = ["F2"]
+    corners = [(18, -15, 0.4), (13, -29, 0.4), (13, -34, 0.4)]
+    job, corners = (swapped(job, 80.0), [(r, -80 - z, n) for r, z, n in corners]) if over else (job, corners)
+    _, left, ops = run(job)
+    assert_clean(left, job, corners)
+    assert errors(ops[6], section(job["features"]["turned_profile"]), corners)[1] > 3               # nothing of it before its own pair
+
+
 def test_two_setups_meet_inside_a_cylinder_and_work_starts_in_the_middle():
     outer = line((0, 0), (10, 0), (10, -30), (20, -30), (20, -80), (0, -80))
     ops = [SHAFT[0], (1, "od_rough", (0, -30), CNMG), (1, "od_finish", (0, -30), DNMG), (1, "od_rough", (-30, -50), CNMG),

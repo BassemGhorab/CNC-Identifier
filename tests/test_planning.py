@@ -46,6 +46,8 @@ def heights(op, features, setup):
     back, lift = c.frames.invert(c.frames.plane_from_part(setup, op["plane"])), math.sin(math.radians(op["plane"]["B"]))
     if lift < 1e-6:
         return deepest(op), op["top"], 0.0
+    if any("at" not in f for f in features):                # a free-form surface has no single place
+        return math.inf, math.inf, lift
     view, z = c.frames.plane_from_part(setup, op["plane"]), []
     ways = [np.negative(n) for f in features for n in f.get("info", {}).get("normals", [])]
     points = [p for f in features for p in f["at"]]
