@@ -97,7 +97,10 @@ def describe(face):
     elif name == "cone":
         half = np.degrees(s.SemiAngle())                                        # always given as widening along `axis`
         axis = axis if half > 0 else -axis
-        d.update(radius=s.RefRadius(), half_angle=abs(half))
+        radius = s.RefRadius()
+        if radius < 1e-6:                                                       # placed at its tip, which STEP allows
+            o, radius = o + axis * ((p - o) @ axis), np.linalg.norm(away)
+        d.update(radius=radius, half_angle=abs(half))
     else:
         d.update(radius=s.Radius())
     return {**d, "axis": axis, "origin": o, "outward": bool(n @ away > 0)}

@@ -462,3 +462,17 @@ def test_clear_errors_and_silence(tmp_path, capfd):
     geometry.load(ROOT / "samples/parts/E01_tslot_sharp_pocket.stp")
     out = capfd.readouterr()
     assert out.out == "" and out.err == ""
+
+
+def test_a_cone_placed_at_its_tip(tmp_path):
+    """STEP allows a cone whose location is its tip, with radius 0 there; the part file needs a real radius."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    tip = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 9), gp_Dir(0, 0, -1)), 0.0, 60.0, 60.0).Shape()      # 45 degrees, tip at Z9
+    rod = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(0, 0, -1)), 10.0, 40.0).Shape()
+    build.write_step(BRepAlgoAPI_Common(rod, tip).Shape(), tmp_path / "rod.stp", "MM", "AP214IS")         # a 1 mm chamfer
+    data = geometry.load(tmp_path / "rod.stp").data
+    (cone,) = [f for f in data["faces"] if f["surface"] == "cone"]
+    where = abs(cone["origin"][2] - min((f["origin"][2] for f in data["faces"] if f["surface"] == "plane"), key=lambda z: abs(z - cone["origin"][2])))
+    assert cone["half_angle"] == pytest.approx(45) and cone["radius"] == pytest.approx(9 + where, abs=1e-6)
