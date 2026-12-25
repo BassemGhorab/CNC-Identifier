@@ -1,14 +1,15 @@
 """One turning operation: its tool, the stock as it is now, and the moves that are written.
 
 Everything is in the setup frame with x = radius outside and x = -radius inside a bore, so that boring is outside turning
-seen in a mirror: the tool always has its tip at (-1, -1), feeds to -Z and retracts to (+1, +1)."""
+seen in a mirror: the tool always has its tip at (-1, -1), feeds to -Z and retracts
+to (+1, +1), or steeper if the insert is so slim that its back edge would touch there."""
 import math
 
 import shapely
 from shapely import affinity
 
 from .geometry import (Seg, above, at, below, chords, cut, envelope, heading, height, length, material, meet, merge, offset,
-                       points, reachable, shift, split_valleys, straight_after_peak, where)
+                       one_way, points, reachable, shift, split_valleys, straight_after_peak, upright, where)
 
 SAFE = 3.0              # home position beyond the raw stock, in x and z
 FRONT = 1.5             # approach in front of the current stock
@@ -32,14 +33,20 @@ class Cut:
         self.home = complex(self.sign * (raw[2] + SAFE), raw[3] + SAFE)
         self.start, self.end = sorted((self.z(z) for z in op["z_range"]), reverse=True) if "z_range" in op else (None, None)
         hold = max(self.z(z) for z in setup["holding"]["z"])
-        self.floor = max(hold, min(hold + 1, math.inf if self.end is None else self.end))
         self.back_off = 0.4 if self.inside else 1.0
+        # 45 degrees back, but always between the two edges of the insert: there it moves in what it has already cut
+        back = min(135, tool.get("lead_angle", 95) + tool.get("insert_angle", 80) - 2)
+        self.out = 1 - 1j / math.tan(math.radians(back))
         self.body, self.behind, self.bars = self._shapes()
+        hold -= min(0, self.behind.bounds[1])               # a neutral insert leans ahead of its tip
+        self.floor = max(hold, min(hold + 1, math.inf if self.end is None else self.end))
         self.hole = 0
         if self.inside:
             self._milled_above()
             self._find_hole()
         self.moves, self.pos, self.left = [], None, []      # left: what the operation should cut and cannot
+        if self.end is not None and hold > self.end + 1e-3:
+            self.left.append(f"it stops {hold - self.end:.2f} mm before the end of its range, where the insert would enter the grip")
         self.go(self.home)
 
     def z(self, part_z):
@@ -203,7 +210,7 @@ class Cut:
             if s.turn or abs(s.a.imag - front) + abs(s.b.imag - front) > 1e-6:
                 break
             chain[i] = s._replace(tag="face")
-        return chain
+        return one_way(chain)
 
     def grooves(self, chain):
         """[(feature, first index, last index)] of the grooves on this side."""
@@ -231,7 +238,14 @@ class Cut:
                 return chain
             f, i, j = min(found, key=lambda g: g[2] - g[1])
             done.add(f["id"])
-            p, q, own, parent = chain[i].a, chain[j].b, chain[i:j + 1], f.get("parent")
+            parent = f.get("parent")
+            while i < j and chain[i].b.real > chain[i].a.real + 1e-6:       # a rim that swells first stays as it is
+                chain[i] = chain[i]._replace(tag=parent)
+                i += 1
+            while i < j and chain[j].b.real < chain[j].a.real - 1e-6:
+                chain[j] = chain[j]._replace(tag=parent)
+                j -= 1
+            p, q, own = chain[i].a, chain[j].b, chain[i:j + 1]
             falls = p.real > q.real + 1e-6
             low, way = (q, 1j) if falls else (p, -1j)
             hits = [(abs(h - low), k, h) for k, s in enumerate(own) for h in meet(Seg(low, low + 1000 * way), s) if abs(h - low) > 1e-5]
@@ -316,11 +330,11 @@ class Cut:
             self.line(q)
         else:
             steps = [self.back_off + i / 2 for i in range(200)]
-            self.go(p + next((d for d in steps if self.clear(p + d * OUT)), self.back_off) * OUT)
+            self.go(p + next((d for d in steps if self.clear(p + d * self.out)), self.back_off) * self.out)
         self.line(p)
         for s in path:
             self.feed(s)
-        self.line(self.pos + self.back_off * OUT)
+        self.line(self.pos + self.back_off * self.out)
 
     # ---- the operations
 
@@ -341,6 +355,7 @@ class Cut:
     def rough(self):
         leave = self.op.get("leave", {})
         path, deep = self.contour(complex(leave.get("x", 0), leave.get("z", 0)), 2.0), self.a.get("depth_of_cut", 1)
+        whole, path = path, one_way(path)
         front = max(self.stock.bounds[3], path[0].a.imag) if self.open else path[0].a.imag
         box = self.stock_box(path[-1].b.imag, front)
         if box:
@@ -349,7 +364,7 @@ class Cut:
                 for entry, stop in self.free_runs(path, x, upper):
                     self.rough_pass(x, entry, stop, front)
                 upper = x
-        self.follow(path)
+        self.follow(whole)
 
     def levels(self, path, top, deep):
         """x of the passes: just above every cylinder, and evenly between them. The last bit is for follow()."""
@@ -394,14 +409,14 @@ class Cut:
         if not box:
             return
         if entry:
-            self.go(entry[0].a + self.back_off * OUT)
+            self.go(entry[0].a + self.back_off * self.out)
             self.line(entry[0].a)
             for s in entry:
                 self.feed(s)
         else:
             self.go(complex(x, box[3] + FRONT))
         self.line(complex(x, max(stop, box[1] - 1)))
-        self.line(self.pos + self.back_off * OUT)
+        self.line(self.pos + self.back_off * self.out)
 
     def finish(self):
         leave = self.op.get("leave", {})
@@ -433,8 +448,8 @@ class Cut:
         if low < self.floor:
             raise ValueError(f"operation {self.op['id']}: groove {name} is in the holding zone or below the hole")
         # the path of each corner of the insert, both given for the programmed corner
-        around = [*before, *(s._replace(tag=own) for s in own), *after]
-        ring, solid = offset(around, self.nose), material(around)
+        around = [*before, *(s._replace(tag=own) for s in upright(own)), *after]
+        ring, solid, true = offset(around, self.nose), material(around), material([*before, *own, *after])
         back, front = shift(ring, -self.nose * OUT), shift(ring, -self.nose - 1j * (width - self.nose))
 
         def depth(z):
@@ -484,10 +499,13 @@ class Cut:
             self.line(self.pos + 0.2)
             self.go(complex(top, self.pos.imag))
         # the nose leaves its radius in sharp corners, as any insert does; anything else that is left is reported
-        round_nose = solid.buffer(self.nose, quad_segs=64).buffer(0.02 - self.nose, quad_segs=64)
-        rest = self.stock.intersection(shapely.box(min(p.real for p in points(own)), low, 1e4, high)).difference(round_nose)
+        round_nose = true.buffer(self.nose, quad_segs=64).buffer(0.02 - self.nose, quad_segs=64)
+        shape, rims = points(own), min(own[0].a.real, own[-1].b.real)
+        floor, zs = min(p.real for p in shape), [p.imag for p in shape]
+        inside = shapely.union(shapely.box(floor, low, 1e4, high), shapely.box(floor, min(zs), rims, max(zs)))      # with undercuts
+        rest = self.stock.intersection(inside).difference(round_nose)
         if rest.area > 1e-3:
-            far = max(solid.distance(shapely.Point(q)) for q in shapely.get_coordinates(rest.segmentize(0.2)))
+            far = max(true.distance(shapely.Point(q)) for q in shapely.get_coordinates(rest.segmentize(0.2)))
             self.left.append(f"up to {far:.2f} mm stays in groove {name}, where an insert {width:g} mm wide with nose radius "
                              f"{self.nose:g} mm cannot reach")
 

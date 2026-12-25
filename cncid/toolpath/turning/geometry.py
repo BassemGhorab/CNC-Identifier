@@ -195,6 +195,14 @@ def reachable(chain, lead, insert, limit):
     return mirror(shadow(mirror(chain), complex(-math.sin(lead), -math.cos(lead))))
 
 
+def upright(chain):
+    """A groove as far as an insert with parallel sides gets: where a wall undercuts its rim, straight down instead."""
+    out = shadow(chain, complex(-1, 0))
+    out = mirror(shadow(mirror(out), complex(-1, 0)))
+    same = abs(out[0].a - chain[0].a) + abs(out[-1].b - chain[-1].b) < 1e-6
+    return [s._replace(tag=chain[0].tag) if s.tag == "ray" else s for s in out] if same else chain
+
+
 def below(chain, z):
     """The part of a chain after it first goes under z."""
     for i, s in enumerate(chain):
@@ -248,12 +256,24 @@ def _peak(chain):
 
 
 def merge(chain):
-    """Lines that continue in the same direction become one."""
+    """Lines that continue in the same direction become one, and so do arcs of one circle, up to half of it."""
     out = []
     for s in chain:
-        if out and not s.turn and not out[-1].turn and abs(heading(s, 0) - heading(out[-1], 0)) < 1e-7:
+        last = out[-1] if out else None
+        if last and s.turn == last.turn and abs(last.b - s.a) < 1e-6 and (
+                abs(s.c - last.c) < 1e-6 and sweep(s) + sweep(last) < math.pi if s.turn else abs(heading(s, 0) - heading(last, 0)) < 1e-7):
             s = out.pop()._replace(b=s.b)
         out.append(s)
+    return out
+
+
+def one_way(chain):
+    """Arcs cut where x is largest or smallest, so that every segment only rises or only falls."""
+    out = []
+    for s in chain:
+        r = abs(s.a - s.c) if s.turn else 0
+        ends = sorted(u for u in (where(s, s.c + r), where(s, s.c - r)) if 1e-3 < u * length(s) < length(s) - 1e-3) if s.turn else []
+        out += [cut(s, u, v) for u, v in zip([0, *ends], [*ends, 1])]
     return out
 
 

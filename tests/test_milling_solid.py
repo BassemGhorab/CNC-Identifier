@@ -703,3 +703,151 @@ def test_neck_of_a_ball_mill_stays_out_of_standing_stock(flutes, sound):
     else:
         with pytest.raises(ValueError, match="shank .7.6 mm wide, 5 mm above the tip. would run into material"):
             records_of(job)
+
+
+@pytest.mark.parametrize("shape", [box(0, 0, 30, 0.3), box(0, 0, 20, 20), shapely.Polygon([(0, 0), (20, 0.5), (0, 1)]), shapely.Point(0, 0).buffer(0.2)])
+def test_shrunk_walls_lose_neither_crests_nor_corners(shape):
+    """A cutter of radius r that is d narrower at some height has to stay r - d from the shape there, whatever its form."""
+    d, r = 0.5, 6.0
+    out, need = solid._shrunk(shape, d, r), shape.buffer(r - d, 64)
+    assert need.difference(out.buffer(r, 64).buffer(0.004)).area < 1e-3
+    assert out.buffer(r, 64).difference(shape.buffer(r, 64).buffer(0.004)).area < 1e-3        # never further off than a square cutter
+    if shape.area > 100:                                                        # along straight sides it is exact
+        side = out.buffer(r, 64).intersection(box(5, -9, 15, 9)).bounds
+        assert side[1] == pytest.approx(d - r, abs=2e-3)
+
+
+@pytest.mark.parametrize("corner", [0.5, 2.0])
+def test_rounded_cutter_beside_a_crest_that_ends_just_above_its_tip(corner):
+    """A roof whose ridge stands only 0.12 above a level: there it is far narrower than the rounded corner of the cutter."""
+    roof = cad.prism([(-3, -8), (3, -8), (0.05, -1.88), (-0.05, -1.88)], (0, 25, 0), (1, 0, 0), (0, -1, 0), 50)
+    part = cad.fuse(cad.box(-30, 30, -25, 25, -20, -8), roof, cad.box(20, 29, -9, 9, -9, -2))      # its top makes that level
+    tool = {**EM10, "kind": "bull_mill", "corner_r": corner, "flute_len": 30}
+    job = with_solid(part, job_for(["area_finish"], {"type": "step"}, ([-30, -25, -20], [30, 25, 0]), tools=[tool], bottom=-8, top=0))
+    job["tools"]["assignments"][0]["depth_of_cut"] = 2.0
+    sim = Sim(cloud((-4, -4, 4, 4), step=0.05), 0)
+    sim.run(records_of(job))
+    x = np.abs(sim.pts[:, 0])
+    true = np.where(x < 0.05, -1.88, np.where(x < 3, -1.88 - (x - 0.05) * (6.12 / 2.95), -8))
+    assert (sim.h - true).min() > -0.04                                         # at a slope of 64 degrees 0.012 square to it is 0.028
+
+
+BALL = {**EM10, "kind": "ball_mill"}
+
+
+def _face(shape, kind):
+    """Number of the only face of this kind (as the Geometry stage names it by its surface)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    e, out, k = TopExp_Explorer(shape, TopAbs_FACE), [], 0
+    while e.More():
+        k += 1
+        out += [f"f{k}"] if kind in str(BRepAdaptor_Surface(TopoDS.Face(e.Current())).GetType()) else []
+        e.Next()
+    assert len(out) == 1
+    return out[0]
+
+
+def test_ball_in_a_half_round_seat_touches_the_upright_wall_at_the_mouth():
+    """Radius 12.5 and a ball of 12: only the row 6.5 beside the middle touches the wall up at the mouth."""
+    part = cad.cut(cad.box(-30, 30, -12, 12, -30, 0), cad.drill(25, (0, -12, 0), (0, 1, 0), 24.5))
+    job = with_solid(part, job_for(["surface_finish"], {"type": "freeform_surface", "faces": [_face(part, "Cylinder")]},
+                                   ([-30, -12, -30], [30, 12, 0]), tools=[{**BALL, "dia": 12, "corner_r": 6}], bottom=-12.5))
+    x = [r["p"][0] for r in moves(records_of(job)) if r["rec"] == "line"]
+    assert all(min(abs(v - side) for v in x) < 0.003 for side in (6.495, -6.495))
+
+
+def waist_job(dia, bottom=-1.0):
+    """A neck of 24, waisted by 2, between two shoulders of 44, from the side: the axis lies at height 0."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    bar = cad.drill(44, (-30, 0, 0), (1, 0, 0), 60)
+    ring = cad.cut(cad.drill(60, (-19.5, 0, 0), (1, 0, 0), 39.5), cad.drill(24, (-22, 0, 0), (1, 0, 0), 44))
+    hollow = cad.cut(BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), 60, 50).Shape(),
+                     cad.box(14, 99, -120, 120, -120, 120), cad.box(-99, -14, -120, 120, -120, 120))
+    part = cad.cut(bar, ring, hollow)
+    f = {"type": "freeform_surface", "faces": [_face(part, "Torus")]}
+    job = with_solid(part, job_for(["area_rough", "waterline_finish"], f, ([-30.5, -22, -22], [30, 22, 22]),
+                                   tools=[{**EM10, "dia": 10, "flute_len": 60}, {**EM10, "t": 2, "dia": dia, "flute_len": 60}],
+                                   top=22, bottom=bottom, holding=(-60, -90), leave={"wall": 0.3, "floor": 0.1}))
+    job["plan"]["operations"][1]["top"] = 2
+    return job
+
+
+def test_end_mill_goes_on_past_the_axis_of_a_waisted_neck():
+    """The neck faces away from the tool below its axis; the plan goes 1 further, so that nothing is left between two sides."""
+    records = records_of(waist_job(8))
+    for side in (1, -1):
+        low = [r["p"] for r in moves(records, 2) if r["rec"] in ("line", "arc") and side * r["p"][1] > 0]
+        assert min(p[2] for p in low) == -1 and max(p[0] for p in low if p[2] < 0) > 12 and min(p[0] for p in low if p[2] < 0) < -12
+
+
+@pytest.mark.parametrize("dia, told", [(8, False), (26, True)])
+def test_waterline_tells_what_its_cutter_is_too_wide_for(dia, told):
+    records = records_of(waist_job(dia))
+    assert any("does not fit where the material is" in w and "misses" in w for w in records[0]["info"]["warnings"]) == told
+
+
+def test_ball_tells_when_the_plan_keeps_it_from_going_down_far_enough():
+    part = cad.cut(cad.box(-20, 20, -20, 20, -20, 0), cad.turned([(0, 0), (9, 0), (9, -21), (0, -21)]),
+                   cad.cut(cad.turned([(8, 0), (10, 0), (9, -1), (8, -1)]), cad.drill(0.1, (0, 0, 0), (0, 0, -1), 1)))
+    cone = {"type": "freeform_surface", "faces": [_face(part, "Cone")]}
+    for bottom, told in ((-1, True), (-9, False)):
+        job = with_solid(part, job_for(["surface_finish"], cone, ([-20, -20, -20], [20, 20, 0]), tools=[{**BALL, "dia": 12, "corner_r": 6}], bottom=bottom))
+        assert any("the plan allows only" in w for w in records_of(job)[0]["info"]["warnings"]) == told
+
+
+def test_countersink_runs_high_enough_to_stay_out_of_the_holding_zone():
+    part = cad.cut(cad.box(-20, 20, -20, 20, -20, 0), cad.drill(12, (0, 0, 0), (0, 0, -1), 21), cad.turned([(0, 0), (6.5, 0), (6, -0.5), (0, -0.5)]))
+    low = {}
+    for zone in (-15, -3):
+        job = with_solid(part, job_for(["chamfer_mill"], {"type": "hole"}, ([-20, -20, -20], [20, 20, 0]), tools=[{**V90, "dia": 12}], bottom=-0.5, holding=(zone, -20)))
+        job["plan"]["operations"][0].update(dia=13, info={"angle": 90, "hole_dia": 12})
+        low[zone] = min(r["p"][2] for r in moves(records_of(job)))
+    assert low[-15] < -4 and -3 <= low[-3] < -0.5
+
+
+@pytest.mark.parametrize("stickout, sound", [(9.05, True), (8.9, False)])
+def test_holder_may_not_go_even_a_tenth_into_material(stickout, sound):
+    """A slot 9 deep; the holder passes just above the top, or 0.1 into it."""
+    part = cad.cut(cad.box(-30, 30, -20, 20, -20, 0), cad.box(-31, 31, -8, 8, -9, 1))
+    tool = {**EM10, "flute_len": 8.8, "shank_dia": 9, "stickout": stickout, "holder_dia": 30}
+    job = with_solid(part, job_for(["area_finish"], {"type": "slot"}, ([-30, -20, -20], [30, 20, 0]), tools=[tool], bottom=-9))
+    job["tools"]["assignments"][0]["depth_of_cut"] = 3.0
+    if sound:
+        records_of(job)
+    else:
+        with pytest.raises(ValueError, match="holder .30 mm wide, 8.9 mm above the tip. would run into material"):
+            records_of(job)
+
+
+def test_ball_is_lifted_where_its_holder_would_touch():
+    """Beside a wall 30 high the short holder cannot follow the dome down to its foot: that place is left and named, not all of it."""
+    job, dome = dome_job(["surface_finish"], [{**BALL, "dia": 8, "corner_r": 4, "flute_len": 12, "shank_dia": 6, "stickout": 14, "holder_dia": 24}])
+    part = cad.fuse(job["solid"].shape, cad.box(23, 28, -24, 24, -30, 20))
+    top = _face(part, "Sphere")
+    job = with_solid(part, job_for(["surface_finish"], {"type": "freeform_surface", "faces": [top]}, ([-24, -24, -30], [28, 24, 20]),
+                                   tools=[job["tools"]["tools"][0]], bottom=-9, top=0))
+    job["plan"]["operations"].insert(0, {**job["plan"]["operations"][0], "id": 7, "type": "area_finish", "name": "CLEAR", "top": 20, "bottom": -9})
+    job["tools"]["tools"].append({**EM10, "t": 9, "dia": 10, "flute_len": 40})
+    job["tools"]["assignments"].insert(0, {**job["tools"]["assignments"][0], "op": 7, "t": 9, "depth_of_cut": 5})
+    records = pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"], job["solid"])
+    skipped = records[0]["info"]["skipped"]
+    assert len(skipped) == 1 and skipped[0]["partly"] and "holder" in skipped[0]["reason"]
+    points = [r["p"] for r in moves(records, 1) if r["rec"] == "line"]
+    assert points and all(p[2] + 14 >= 20 for p in points if p[0] + 12 > 23.03)          # the holder stays above the wall beside it
+    assert min(p[2] for p in points if p[0] < -5) < -8                          # and the far side is cut down to its foot
+
+
+@pytest.mark.parametrize("plane, feed", [((60, 0), True), ((0, 0), False)])
+def test_last_bit_beside_sloping_stock_goes_at_feed(plane, feed):
+    """A rapid straight to the level brushed a ridge 0.02 high, too flat to count as material there (gen/v2/0041)."""
+    part = cad.box(-20, 20, -15, 15, -60, -12)
+    job = with_solid(part, job_for(["area_rough"], {"type": "step"}, ([-20, -15, -60], [20, 15, 0]), plane=plane,
+                                   tools=[{**EM10, "flute_len": 40}], bottom=-4 if feed else -12, top=2, holding=(-50, -60)))
+    job["tools"]["assignments"][0]["depth_of_cut"] = 4
+    m = list(moves(records_of(job)))
+    downs = [(q["p"][2], n["p"][2], n["rec"]) for p, q, n in zip(m, m[1:], m[2:]) if q["rec"] == "rapid" and q["p"][2] < p["p"][2] - 1e-6]
+    assert downs and all((rec == "line" and z == pytest.approx(to + 0.5, abs=1e-3)) if feed else z == pytest.approx(to, abs=2e-3) for z, to, rec in downs)

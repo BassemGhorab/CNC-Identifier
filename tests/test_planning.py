@@ -79,10 +79,11 @@ def verify(part, features, plan):
             assert end >= grip + (3 if o["type"].startswith("id_") else 1.5) - 1e-6, (o, setup)
         else:
             assert o["top"] > o["bottom"]
-            low, _, lift = heights(o, [by_id[i] for i in o["features"]], setup)
+            some = {"at": o["info"]["at"]} if "at" in o.get("info", {}) else {}             # only these copies of the feature
+            low, _, lift = heights(o, [{**by_id[i], **some} for i in o["features"]], setup)
             assert low >= grip - 1e-6, (o, setup)
             if lift and o["type"] in ("drill", "bore_mill", "tap"):         # room for the holder beside the part
-                mouths = [c.frames.point(setup["setup_from_part"], p)[2] for i in o["features"] for p in by_id[i]["at"]]
+                mouths = [c.frames.point(setup["setup_from_part"], p)[2] for i in o["features"] for p in {**by_id[i], **some}["at"]]
                 assert min(mouths) - 32 * lift >= grip - 1e-6, (o, setup)
             if lift and o["type"].startswith("area"):
                 assert "limit" in o["info"]

@@ -71,6 +71,8 @@ heights along the tool axis in the **PLANE** frame.
   upright `freeform_surface` or `fillet`. `contour` is missing, with a warning, when no clean outline exists.
 - `floor_r` is the smallest fillet at the foot of the walls; `info.sharp_foot` when another part of the foot is sharp.
 - `info.open_floor`: a closed pocket, slot or keyway whose floor is partly open, because it breaks into a bore.
+- A hole with several countersinks has the further ones in `info.sinks`: `at`, `dir`, `csink_dia`, `csink_angle`, `dia` each.
+  The edge where it opens into the floor of a larger hole belongs to the smaller one.
 - `flat`: `at` lies on the round envelope, `info.normals` has the directions.
 - `thread_hint`: such as `"M6 tap drill"`. A hint only.
 
@@ -80,7 +82,7 @@ heights along the tool axis in the **PLANE** frame.
 - Every feature is in an operation or in `not_planned` with a reason. One operation uses one tool.
 - `info.reach`: how far a grooving insert must reach so that its holder clears a shoulder beside the groove.
 - `info.long`, `info.narrow`: this way was tried and the holder, or the width of the tool, was in the way: take a longer or
-  slimmer one. `info.faces`: only these faces. `info.half`: one of two halves that meet in the middle of the part.
+  slimmer one; on finish turning `narrow` is the next smaller nose. `info.faces`: only these faces. `info.half`: one of two halves that meet in the middle of the part.
 - `info.gap`: narrowest gap between bosses that the cutter must pass; `info.floor_r`: radius at the foot of a wall that the
   cutter must have. The header of `cncid/planning/__init__.py` lists every other `info` field.
 - `holding.z` is the gripped zone, PART frame. No part of a tool may enter it, a drill's tip

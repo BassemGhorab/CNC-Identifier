@@ -12,11 +12,15 @@ turning:
   overlap: 2            # setup 1 cuts this far past the largest diameter
   across_groove: [8, 1.5]    # ... unless they reach over a groove: so long, with that much contact, for light cuts
   jaw_clearance: [5, 1.5]   # between the deepest cut and the jaws: wanted, and least if the grip is short otherwise
+  waist_room: 14        # the same for the neutral insert that follows a hollow: so far its holder stands out ahead of its tip
   jaw_margin: 1         # the jaws stay this far from shoulders, chamfers and grooves
   min_grip: [15, 0.3]   # raw bar: at least this long, and this share of the free length
   min_grip_finished: [8, 0.25]
   min_grip_dia: 0.1     # ... and this share of the diameter
   least_contact: 3      # a finished cylinder that touches the jaws over less than this cannot be held at all
+  held_slope: 25        # soft jaws bored to the shape hold a cone or an arc up to this slope against the axis, in degrees ...
+  held_groove: 5        # ... or a waist from this width on ...
+  least_shaped: 2.5     # ... if they touch it over at least this length, and a quarter of its radius
   max_overhang: 4       # free length / diameter above which a tailstock is advised
   min_bored: 14         # smaller bores are drilled to size
   max_pilot: 30         # largest drill before boring
@@ -43,6 +47,7 @@ milling:
   drill_clearance: 0.5  # between the tip of a drill and the gripped zone
   jaw_clearance: 5      # wanted between the last cut and the jaws on finished sides
   jaw_height: 50
+  least_shared: 25      # ... in the middle if no cutter reaches that far, but never an outline that is lower than this
   max_depth: 90         # a deeper outline is cut in two halves, one from each end
   side_clearance: 32    # from the axis of a tool at B90 to the grip; less for smaller B
   swing: 8              # a bore that is milled needs that clearance from its middle, and what its radius exceeds this by
@@ -52,6 +57,9 @@ milling:
   squeezed_bore: 0.4    # jaws that press across a bore wider than this share of their distance are avoided
   max_drill: 20         # larger holes are milled
   deep_mouth: 3         # a through hole whose mouth lies deeper than this many diameters is drilled from the other end
+  crowded: 5            # an edge is rounded with a leaning ball if something higher stands nearer to it than this
+  neck_lean: 30         # so many degrees the tool leans up from the ground for a neck that it does not reach lying flat
+  long_way_in: 40       # ... or that is further than this from the edge of the ground
   wide_gap: 26          # bosses closer than this get a second pass with a cutter that fits between them
   ball_overrun: 10      # how far a ball mill goes below a rounded edge, so that it meets the wall
   halves: 0.3           # a surface seen half from each side is cut this far past its widest place

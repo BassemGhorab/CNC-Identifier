@@ -10,10 +10,13 @@ stock.yaml  standard sizes, allowances and clearances
 What an operation carries in `info`:
   drill          pilot: true before a bore_mill
   drill, pocket_*  half: true when the other half is cut from the far end
-  any            long: true asks for the tool whose holder stays highest, narrow: true for the slimmest one, after the first ran into something
-  any hole op    at: [[x, y, z], ...] in the PART frame where it is not the feature's own: a turned bore, a countersink at the far end
+  any            long: true asks for the tool whose holder stays highest, narrow: true for the slimmest one, after the first ran into something;
+                 on od/id_finish narrow asks for the next smaller nose
+  surface_finish, waterline_finish   faces: only these faces of the feature; gap, as for area_*
+  any hole op    at: [[x, y, z], ...] in the PART frame where it is not the feature's own: a turned bore, a countersink at the far end,
+                 those copies of a row of holes that belong to this setup
   area_*         limit: [xmin, ymin, xmax, ymax] in the PLANE frame; gap: the narrowest gap that the cutter
-                 has to pass, between bosses or between the shoulders beside a flat
+                 has to pass, between bosses or between the shoulders beside a flat; floor_r: 0 asks for a square end mill
   bore_mill      floor_r: radius between wall and floor of a blind bore, for a bull-nose cutter
   t_slot_mill    part: "head", head_height, neck_width, head_width
   tap            pitch, thread_dia
@@ -25,7 +28,7 @@ for the ball below the rounding.
 """
 from .. import contracts as c
 from . import milling, turning
-from .common import EPS, Failures, end_of
+from .common import EPS, Failures, end_of, tool_way
 
 __all__ = ["classify", "failures", "leftovers", "make_plan"]
 
@@ -81,20 +84,35 @@ def leftovers(plan, verify):
     Corners that only keep a tool's radius are left out: another way would leave them too."""
     lost = {}
     for f in verify["features"]:
-        if not f["passed"] and "corner left with" not in f.get("note", ""):
+        note = f.get("note", "")
+        if not f["passed"] and "smaller nose" in note:          # a turned corner: only the finishing insert is to blame
+            lost.update({o["id"]: f"{f['id']}: {note}" for o in plan["operations"] if f["id"] in o["features"] and o["type"] in ("od_finish", "id_finish")})
+        elif not f["passed"] and "corner left with" not in note:
             lost.update({o["id"]: f"{f['id']}: {f.get('note', 'not as drawn')}" for o in plan["operations"] if f["id"] in o["features"]})
     lost.update({c["op"]: c["info"].get("note", c["kind"]) for c in verify["collisions"]})
     return _entries(plan, lost)
 
 
+def _stuck(plan, avoid):
+    """Would every feature that was lost before be tried again in the very same way?"""
+    key = lambda e: (e["type"], tuple(sorted(e["features"])), e.get("front"), repr((e.get("dir"), e.get("range"))), repr(sorted((e.get("info") or {}).items())))      # noqa: E731
+    tried, again = {key(e) for e in avoid}, _entries(plan, {o["id"]: "" for o in plan["operations"]})
+    same = {i for e in again if key(e) in tried for i in e["features"]}
+    return {i for e in avoid for i in e["features"]} <= same
+
+
 def _entries(plan, lost):
     front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
-    return [{"type": o["type"], "features": o["features"], "front": front[o["setup"]], "info": o.get("info", {}), "reason": lost[o["id"]]}
+    way = {s["id"]: s for s in plan["setups"]}
+    return [{"type": o["type"], "features": o["features"], "front": front[o["setup"]], "info": o.get("info", {}), "reason": lost[o["id"]],
+             "range": o.get("z_range") or [o.get("top"), o.get("bottom")],
+             **({} if o["mode"] == "turn" else {"dir": tool_way(o, way[o["setup"]])})}
             for o in plan["operations"] if o["id"] in lost]
 
 
 def make_plan(part, features, material="aluminium", tap=False, avoid=()):
-    """avoid: what failed in earlier rounds, from failures(); such operations are replaced by another way if there is one."""
+    """avoid: what failed in earlier rounds, from failures(); such operations are replaced by another way if there is one.
+    If there is none for any of them, that is a ValueError: the earlier plan stands."""
     failed = Failures(avoid)
     c.check("part", part), c.check("features", features)
     process, reason = classify(part, features)
@@ -120,4 +138,6 @@ def make_plan(part, features, material="aluminium", tap=False, avoid=()):
     plan = c.check("plan", {"contract": "plan/1", "part": part["id"], "process": process, "reason": reason,
                             "material": material, **body, "assumptions": notes})
     c.check_chain(part, features, plan)
+    if avoid and _stuck(plan, avoid):
+        raise ValueError(f"there is no other way to cut {part['id']} than those that failed")
     return plan

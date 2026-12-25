@@ -121,6 +121,7 @@ class View:
         up = n[:, 2] > 1e-7 * np.maximum(size, 1e-12)               # whatever is above a height has such a face above it
         self.all, self.tris = t, t[up]
         self.face, self.normal = face[up], n[up] / size[up][:, None]
+        self.round = set(face[n[:, 2] < -0.01 * size].tolist())     # faces that also look away from the tool, at least partly
         self.low, self.high = self.tris[:, :, 2].min(1), self.tris[:, :, 2].max(1)
         self.flat = self.high - self.low < 1e-6
         self.shadows, self.open_tops = {}, {}
@@ -263,8 +264,23 @@ def wall(s, z):
     narrow that much less. So a rounded cutter follows a rounded foot, and a square one stays off it."""
     *rounded, (corner, _) = profile(s.tool)
     clean = s.view.shadow(z + corner + SKIN / 4)                    # above its rounded corner: the true line of the wall
-    foot = [s.view.shadow(z + h + FOOT).buffer(-inset - _play(h, s.tool), 32) for h, inset in rounded]
+    foot = [_shrunk(s.view.shadow(z + h + FOOT), inset + _play(h, s.tool), s.r) for h, inset in rounded]
     return union([clean, *foot]) if foot else clean
+
+
+def _shrunk(g, d, r):
+    """A shape made smaller by d, so that r from it is r - d from the true one. That is exact along its sides, but a crest less
+    than 2 d wide would be lost, and a sharp corner lies too far back: such places are shrunk only as much as they can bear."""
+    out = g.buffer(-d, 32)
+    lost = thick(g.difference(out.buffer(d + 5e-4, 32)), 5e-4)
+    if lost.is_empty:
+        return out
+    keep_off = lost.buffer(r - d, 32)
+    for part in (0.7, 0.5, 0.3, 0.1, 0):
+        if keep_off.difference(out.buffer(r, 32)).area < 1e-3 * (1 + keep_off.length):
+            break
+        out = union([out, g.buffer(-d * part, 32).intersection(lost.buffer(1e-3))])
+    return out
 
 
 def bites(s, centres, z):

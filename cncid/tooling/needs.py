@@ -226,13 +226,26 @@ class Grip:
 
 # ---- turning: the half-section as the tool meets it, feeding towards the chuck
 
-def _directions(kind, a, b, centre, ccw):
+def _walk(kind, a, b, centre, ccw):
+    """Points along a segment, (height, z), and the direction at each."""
     if kind == "line":
-        return [(b - a) / max(math.dist(a, b), 1e-9)]
+        return np.array([a, b]), np.tile((b - a) / max(math.dist(a, b), 1e-9), (2, 1))
     a0, a1 = (math.atan2(p[0] - centre[0], p[1] - centre[1]) for p in (a, b))      # Z towards X, as in CONTRACTS.md
     sign = 1 if ccw else -1
-    sweep = sign * ((sign * (a1 - a0)) % math.tau)
-    return [sign * np.array([math.cos(w), -math.sin(w)]) for w in np.linspace(a0, a0 + sweep, 9)]
+    w = np.linspace(a0, a0 + sign * ((sign * (a1 - a0)) % math.tau), 721)
+    return centre + math.dist(a, centre) * np.stack([np.sin(w), np.cos(w)], 1), sign * np.stack([np.cos(w), -np.sin(w)], 1)
+
+
+def _inside(points, ways, lo, hi):
+    """The part of a walk between two heights z; a line is cut at them, an arc keeps those of its points that lie between."""
+    if len(points) == 2:
+        (a, b), long = points, points[1, 1] - points[0, 1]
+        if abs(long) > 1e-9:
+            t0, t1 = sorted(((lo - a[1]) / long, (hi - a[1]) / long))
+            points = np.array([a + max(0, t0) * (b - a), a + min(1, t1) * (b - a)])
+        return points, ways
+    keep = (points[:, 1] >= lo - 1e-6) & (points[:, 1] <= hi + 1e-6)
+    return points[keep], ways[keep]
 
 
 class Profile:
@@ -252,51 +265,76 @@ class Profile:
                if m[2][2] * p[1] + m[2][3] >= end - 1e-6]
         self.way_in = min((r for r, _ in way), default=None)                # tightest place on the way into a bore, and whose it is
         self.way_owner = {f for r, f in way if r < self.way_in + 1e-6}
-        before, up_to = None, (0, 0)
-        profile = features.get("turned_profile", {}).get("inner" if inner else "outer", [])
-        for s in profile[::-1] if turned else profile:
+        up_to, profile = (0, 0), features.get("turned_profile", {}).get("inner" if inner else "outer", [])
+        profile = profile[::-1] if turned else profile
+        walks = []                                                          # seen from inside an arc changes its sense; turned over it does so twice
+        for s in profile:
+            p, q = (to_setup(s[k]) for k in (("to", "from") if turned else ("from", "to")))
+            walks.append(_walk(s["kind"], p, q, to_setup(s["centre"]) if s["kind"] == "arc" else None, s.get("ccw", False) ^ inner))
+        corner = [False] * (len(walks) + 1)                                 # is there an inner corner before a segment, whoever cuts its other side?
+        for i, ((_, one), (_, two)) in enumerate(zip(walks, walks[1:]), 1):
+            corner[i] = two[0] @ (-one[-1][1], one[-1][0]) > SHARP
+        for i, s in enumerate(profile):
             a, b = (s["to"], s["from"]) if turned else (s["from"], s["to"])
             low, high = sorted((a[1], b[1]))
             owner = s.get("feature")
             mine = owner is None or owner in op["features"]
             if not mine or min(high, hi) - max(low, lo) < (-1e-6 if low == high else 1e-6):
-                before = None
                 continue
-            self.radii += [a[0], b[0]]
             centre = to_setup(s["centre"]) if s["kind"] == "arc" else None
             p, q = to_setup(a), to_setup(b)
-            # seen from inside an arc changes its sense; turned over it does so twice
-            ds = _directions(s["kind"], p, q, centre, s.get("ccw", False) ^ inner)
-            if p[0] > self.widest - 1e-6:
-                self.widest, up_to = max(p[0], self.widest), (len(self.falls), len(self.sharp))
-            for d in ds:
+            points, ways = _inside(*walks[i], *sorted(m[2][2] * v + m[2][3] for v in (lo, hi)))
+            if not len(points):
+                continue
+            if corner[i] and lo - 1e-6 <= a[1] <= hi + 1e-6 and self.sharp[-1:] != [a[1]]:
+                self.sharp.append(a[1])
+            self.radii += [float(sign * points[k, 0]) for k in (0, -1)]
+            for (height, z), d in zip(points, ways):
+                place = (z - m[2][3]) / m[2][2] if centre is not None else a[1]
+                if height > self.widest - 1e-6:
+                    self.widest, up_to = max(height, self.widest), (len(self.falls), len(self.sharp))
                 fall = math.degrees(math.atan2(-d[0], -d[1])) if d[0] < -1e-6 else 0.0
                 if fall > self.slope + 1e-6:
-                    self.slope, self.slope_z = round(fall, 3), a[1]
+                    self.slope, self.slope_z = round(fall, 3), place
                 if fall:
-                    self.falls.append((round(fall, 3), a[1]))
+                    self.falls.append((round(fall, 3), place, owner))
                 climb = math.degrees(math.atan2(d[0], -d[1])) if d[0] > 1e-6 else 0.0
                 if climb > self.rise + 1e-6:
-                    self.rise, self.rise_z = round(climb, 3), a[1]
+                    self.rise, self.rise_z = round(climb, 3), place
             chord = q - p
             if centre is not None and (centre - (p + q) / 2) @ (-chord[1], chord[0]) > 0:
                 r = round(math.dist(p, centre), 4)
                 self.fillet = r if self.fillet is None else min(r, self.fillet)
-            if before is not None and ds[0] @ (-before[1], before[0]) > SHARP:
-                self.sharp.append(a[1])
-            before = ds[-1]
-            if q[0] > self.widest - 1e-6:
-                self.widest, up_to = max(q[0], self.widest), (len(self.falls), len(self.sharp))
-        self.falls, self.sharp_before = self.falls[:up_to[0]], self.sharp[:up_to[1]]
+            if corner[i + 1] and lo - 1e-6 <= b[1] <= hi + 1e-6:
+                self.sharp.append(b[1])
+        lines = [(_along(s) * (sign, m[2][2]) + (0, m[2][3]), s.get("feature")) for s in profile]
+        self.ahead = self._ahead([p for p, _ in lines], [p for p, f in lines if f in op["features"]], *sorted(m[2][2] * v + m[2][3] for v in (lo, hi)))
+        self.behind = {owner for _, _, owner in self.falls[up_to[0]:]}      # whose falls come after the last widest place
+        self.falls, self.sharp_before = [f[:2] for f in self.falls[:up_to[0]]], self.sharp[:up_to[1]]
+
+    @staticmethod
+    def _ahead(every, mine, lo, hi):
+        """Fall from the highest places in front of the operation down to its surface: the insert has to pass under that line behind its nose."""
+        if not every or not mine:
+            return 0.0
+        every, own = (np.concatenate([np.stack([np.interp(np.linspace(0, len(p) - 1, 31), np.arange(len(p)), p[:, k]) for k in (0, 1)], 1)
+                                      for p in lines]) for lines in (every, mine))
+        front, own = every[every[:, 1] >= hi - 1e-6], own[(own[:, 1] <= hi + 1e-6) & (own[:, 1] >= lo - 1e-6)]
+        rise, run = front[:, None, 0] - own[None, :, 0], front[:, None, 1] - own[None, :, 1]
+        return round(float(np.degrees(np.arctan2(rise, run))[(rise > 1e-3) & (run > 1e-3)].max(initial=0.0)), 3)
 
 
 class Groove:
     """width at the deepest level, depth, radius of a round floor or None; from the half-section if the groove is in it."""
 
-    def __init__(self, f, features):
+    def __init__(self, f, features, op=None):
+        """f = the feature, or None for the hollow that the operation itself describes: its features within its z_range."""
+        info = op.get("info", {}) if op else {}
+        f = f or {"type": op["type"], "width": info.get("width"), "depth": info.get("depth")}
+        ids, (lo, hi) = (op["features"], sorted(op["z_range"])) if op else ([f["id"]], (-math.inf, math.inf))
         inner = f["type"] == "id_groove"
         profile = features.get("turned_profile", {}).get("inner" if inner else "outer", [])
-        mine = [i for i, s in enumerate(profile) if s.get("feature") == f["id"]]
+        mine = [i for i, s in enumerate(profile) if s.get("feature") in ids and _between(s, lo, hi)]
         self.z = self.h = self.round = None
         self.width = f.get("width")
         if not mine:
@@ -307,6 +345,9 @@ class Groove:
         for i in range(mine[0], mine[-1] + 1):
             s = profile[i]
             p = _along(s) * (sign, 1)
+            if op and s["from"][1] != s["to"][1]:                           # only the part within the operation
+                z = np.unique(np.clip(np.r_[p[:, 1], lo, hi], max(lo, p[:, 1].min()), min(hi, p[:, 1].max())))[::-1]
+                p = np.stack([np.interp(z, p[::-1, 1], p[::-1, 0]), z], 1)
             if i not in mine:                                               # a smaller groove in this one: the tool passes over it
                 level = p[0, 0] if level is None else level
                 p = np.array([[level, p[0, 1]], [level, p[-1, 1]]])
@@ -322,6 +363,7 @@ class Groove:
         flat = float(max((self.z[j] - self.z[i] for i, j in _runs(low)), default=0.0))
         if flat <= 0.5:
             self.round = min((r for g, r in arcs if g < floor + 1e-3), default=None)
+        self.depth = f.get("depth") or self.depth if op else self.depth     # beside a higher shoulder the hollow itself is less deep
         self.width = 2 * self.round if self.round else min([x for x in (f.get("width"), flat) if x], default=None)
 
     def misses(self, width, nose):
@@ -372,13 +414,19 @@ def _runs(flags):
     return [(a, b - 1) for a, b in edges.reshape(-1, 2)]
 
 
+def _between(s, lo, hi):
+    """Does a segment lie in this range of z, with more than one end?"""
+    low, high = sorted((s["from"][1], s["to"][1]))
+    return min(high, hi) - max(low, lo) > (-1e-6 if low == high else 1e-6)
+
+
 def _along(s):
     """A segment of the half-section as (radius, z) points."""
     a, b = np.array(s["from"], float), np.array(s["to"], float)
     if s["kind"] == "line":
         return np.array([a, b])
     m, size = np.array(s["centre"], float), math.dist(a, s["centre"])
-    a0, a1 = (math.atan2(*(p - m)) for p in (a, b))                          # Z towards X, as in _directions
+    a0, a1 = (math.atan2(*(p - m)) for p in (a, b))                          # Z towards X, as in _walk
     turn = 1 if s.get("ccw") else -1
     w = a0 + turn * ((turn * (a1 - a0)) % math.tau) * np.linspace(0, 1, 181)
     return m + size * np.stack([np.sin(w), np.cos(w)], 1)

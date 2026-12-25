@@ -2,6 +2,7 @@
 import math
 from types import SimpleNamespace
 
+import shapely
 from shapely.geometry import Point
 
 from ...contracts import frames
@@ -127,7 +128,7 @@ def _countersink(s, path):
                 into, out = Seg(a - size - 1j * size, a, a - size), Seg(a, a - size + 1j * size, a - size)
                 segs = [into, Seg(a, 2 * c - a, c), Seg(2 * c - a, a, c), out]
             line = Point(c.real, c.imag).buffer(1e-3) if off < 0.05 else curves.line_string(segs)
-            if _fits(s, line, low):
+            if _fits(s, line, low) and _above_grip(s, line, low):
                 break
         else:
             raise ValueError(f"operation {s.op['id']}: the {s.tool['dia']:g} mm countersink does not fit between the walls beside the hole near "
@@ -140,6 +141,14 @@ def _countersink(s, path):
             path.down(segs[0].a, low, clear)                        # the cone is wider than the hole: down at feed
             path.loop(segs)
         path.rapid(z=clear)
+
+
+def _above_grip(s, line, z):
+    """The tip stays out of the gripped zone; if no height does, `check_holding` says so with the figures."""
+    row, top, hang = s.grip
+    xy = shapely.get_coordinates(line)
+    least = s.op["top"] - z <= 0.05 + 1e-9
+    return least or float((xy @ row[:2]).min()) + row[2] * z + row[3] - hang >= top - 1e-6
 
 
 def _disc(c, r):

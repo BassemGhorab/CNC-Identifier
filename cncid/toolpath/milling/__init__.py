@@ -23,7 +23,7 @@ from .area import clear_area
 from .edges import chamfer, t_slot
 from .holes import bore_mill, drill
 from .regions import contour, pocket
-from .scene import AIR, Path, Scene, body_in_material, key, remember
+from .scene import AIR, Path, Scene, body_in_material, body_lift, key, remember
 from .solid import bites
 from .surface import raster, waterline
 
@@ -49,7 +49,9 @@ def make(op, assignment, tool, job):
     if warnings:
         job.setdefault("warnings", []).extend(warnings)
     if trouble:
-        raise trouble
+        new = type(trouble)(*trouble.args)                          # its own for every caller, moves included
+        new.moves = copy.deepcopy(getattr(trouble, "moves", None))
+        raise new
     return copy.deepcopy(moves)
 
 
@@ -66,8 +68,27 @@ def _make(op, assignment, tool, job):
     scene.check_holding(moves)
     trouble = body_in_material(scene, moves)
     if trouble:
-        raise ValueError(f"operation {op['id']}: {trouble}")
+        e = ValueError(f"operation {op['id']}: {trouble}")
+        if maker is raster:
+            e.moves = _lifted(op, assignment, tool, job)
+        raise e
     return moves
+
+
+def _lifted(op, assignment, tool, job):
+    """The passes over a surface once more, but higher wherever shank or holder would touch. What stays there is for a longer
+    tool; None if this does not work either."""
+    scene = Scene(op, assignment, tool, {**job, "warnings": []})
+    scene.lift = body_lift(scene)
+    path = Path(scene)
+    try:
+        raster(scene, path)
+        moves = path.end()
+        scene.check_holding(moves)
+    except ValueError:
+        return None
+    cuts = any(m["rec"] != "rapid" for m in moves)
+    return moves if cuts and not body_in_material(scene, moves) else None
 
 
 def _open(s):

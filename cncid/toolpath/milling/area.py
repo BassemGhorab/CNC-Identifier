@@ -65,6 +65,14 @@ class Level:
             missed = thick(floor.difference(cut), 0.05)
             if missed.area < 0.05:
                 return                                              # later operations may rely on this material being gone
+        # a gap in which the centre has only a hair of room is no way for a path: what is reached from there alone stays, and is named
+        ways = thick(centres, 0.02)
+        if missed.area < 0.1 * floor.area + 1 and thick(missed.intersection(ways.buffer(flat, 32)), 0.05).area < 0.05:
+            self.reached = ways.buffer(flat, 32)
+            self.left = self.left.difference(missed)
+            self.cleared = [(z, self.reached), *([(z + corner, ways.buffer(s.r, 32))] if corner else [])]
+            self.tight += [missed] if missed.area > 1 else []
+            return
         x, y = missed.representative_point().coords[0]
         raise ValueError(f"operation {s.op['id']}: no complete path was found at height {z:.3f}, near X{x:.1f} Y{y:.1f} of its plane")
 
@@ -248,15 +256,26 @@ def _heights(s, floor, fine):
     limit = getattr(s.limit, "bounds", s.limit)
     stops = [z + floor for z in s.view.floors(limit) if s.bottom + 1e-4 < z] + [s.bottom + floor]
     stops += [z for z in s.view.slope_tops(limit, s.bottom + floor + 1e-4, s.top) if all(abs(z - v) > 0.05 for v in stops)]
+    if s.top > s.op["top"] + 1e-4:                                  # begun higher than planned
+        stops.append(s.op["top"])
     stops = sorted((z for z in stops if z < s.top - 1e-4 or z == s.bottom + floor), reverse=True)
     out, last = [], s.top
     for z in stops:
         if last - z > 1e-4:
-            for level in s.levels(z, last):
+            for level in s.levels(z, last, _deepest(s) if z > s.op["top"] - 1e-4 else None):
                 out.append(level)
                 out += s.levels(level, last, fine)[-2::-1] if fine else []
                 last = level
     return out
+
+
+def _deepest(s):
+    """Depth of cut above the planned top. That of the operation itself may be small only because it was planned to be shallow:
+    so what the same tool may do in the other operations of its kind."""
+    kinds = {o["id"]: o["type"].endswith("rough") for o in s.plan["operations"]}
+    own = [a.get("depth_of_cut", 0) for a in s.job["tools"]["assignments"]
+           if a["t"] == s.a["t"] and kinds.get(a["op"]) == kinds[s.op["id"]]]
+    return min(max(own + [s.a.get("depth_of_cut", 0)]), s.edge) or None
 
 
 def _clear(path, level, finish):
@@ -334,6 +353,12 @@ def stretches(level, loop, rest):
     return [curves.merge([s for s, _ in r]) for r in runs if any(c for _, c in r)]
 
 
+def _rapid_to(level):
+    """How far down at rapid beside the material. Where that slopes to the tool (tilted planes, round bars from the side) it may
+    rise above the level in a ridge so flat that it does not count as material there: the last bit goes at feed."""
+    return level.z + (0.5 if level.s.stock.graded else 0)
+
+
 def _open(path, level, run, rest, wall):
     """From air to air. Along a finished wall the cutter comes and goes on a small arc instead of straight down beside it."""
     z, into, out = level.z, None, None
@@ -351,7 +376,7 @@ def _open(path, level, run, rest, wall):
     if link and (link.length < 1e-3 or link.length < 3 * level.s.tool["dia"] and level.walls.free(link, level.d0)):
         path.line(segs[0].a)
     else:
-        path.down(segs[0].a, z, z)
+        path.down(segs[0].a, z, _rapid_to(level))
     path.loop(segs)
 
 
@@ -365,7 +390,7 @@ def _closed(path, level, loop, k, rest, wall):
         if link and link.length < 3 * level.s.tool["dia"] and (link.length < 1e-3 or level.walls.free(link, level.d0)):
             path.line(a)
         else:
-            path.down(a, z, z)
+            path.down(a, z, _rapid_to(level))
         path.line(segs[0].a)
         path.loop(segs)
         path.line(b)

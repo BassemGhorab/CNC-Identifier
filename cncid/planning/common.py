@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from ..contracts import frames
@@ -65,27 +66,42 @@ class Side:
         return {"id": n, "setup_from_part": self.matrix[n], "holding": {"kind": kind, "z": [self.z(v) for v in z], "note": note}}
 
 
+def tool_way(op, setup):
+    """The way a milling tool goes, in the part frame; None for a turning tool."""
+    return None if op["mode"] == "turn" else (-np.array(frames.plane_from_part(setup, op["plane"]))[2][:3]).round(4).tolist()
+
+
 class Failures:
     """Operations that a later stage refused or could not make in an earlier round, so that this plan can try something else."""
 
     def __init__(self, entries=()):
+        self.ways = [(set(e["features"]), e["dir"]) for e in entries if "dir" in e and e["type"] in ("surface_finish", "waterline_finish")
+                     and "of material is left" not in e.get("reason", "")]
+        left = "of material is left"
+        smooth = {e["reason"] for e in entries if left in e.get("reason", "") and e["type"] in ("surface_finish", "waterline_finish")}
+        entries = [e for e in entries if e.get("reason") not in smooth or e["type"] in ("surface_finish", "waterline_finish")]     # clearing is not to blame
         self.entries, self.other = [], []                       # other: the same operation once more with another tool comes first
         for e in entries:
-            info, reason = e.get("info") or {}, e.get("reason", "")
+            info, reason = {**(e.get("info") or {}), "dir": e.get("dir")}, e.get("reason", "")
             wish = "long" if "would run into" in reason else "narrow" if "does not fit between" in reason or "does not fit where" in reason else None
             entry = e["type"], set(e["features"]), e.get("front"), info
+            if "smaller nose" in reason:
+                wish = "narrow"
+            if left in reason and e["type"] in ("surface_finish", "waterline_finish"):
+                wish = "narrow"                                 # a slimmer ball gets further into the corners
             if "groove" in e["type"]:                           # an insert has one reach; only its width can change
                 wish = "narrow" if "cannot reach" in reason else None
             if wish and not info.get(wish):
-                self.other.append((*entry[:3], wish))
+                self.other.append((*entry[:3], wish, e.get("dir")))
             else:
                 self.entries.append(entry)
 
     def other_tools(self, plan):
         """Ask for a longer or a narrower tool where the first one ran into something."""
-        front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
+        setups = {s["id"]: s for s in plan["setups"]}
         for o in plan["operations"]:
-            wishes = {wish: True for t, fs, seen, wish in self.other if t == o["type"] and fs & set(o["features"]) and seen == front[o["setup"]]}
+            front, way = setups[o["setup"]]["setup_from_part"][2][2] > 0, tool_way(o, setups[o["setup"]])
+            wishes = {wish: True for t, fs, seen, wish, d in self.other if t == o["type"] and fs & set(o["features"]) and seen == front and d in (None, way)}
             if wishes:
                 o["info"] = {**o.get("info", {}), **wishes}
 
@@ -94,11 +110,24 @@ class Failures:
         return any((kinds is None or t in kinds) and fid in fs and (front is None or seen is None or seen == front)
                    and all(i.get(k) == v for k, v in info.items()) for t, fs, seen, i in self.entries)
 
+    def along(self, fid, d):
+        """Has finishing this surface failed for a tool that came this way?"""
+        return any(fid in fs and sum(a * b for a, b in zip(d, seen)) > 0.999 for fs, seen in self.ways)
+
+    def alone(self, kinds, ids):
+        """Has an operation of one of these types failed that had none but these features? One for narrow places only does not count."""
+        return any(t in kinds and fs <= set(ids) and "gap" not in i for t, fs, _, i in self.entries)
+
+    def lost(self, plan):
+        """How much a plan leaves undone: a feature that is not planned at all weighs more than an operation that failed before."""
+        return 3 * len(plan["not_planned"]) + self.repeated(plan)
+
     def repeated(self, plan):
         """How many operations of a plan have failed before."""
-        front = {s["id"]: s["setup_from_part"][2][2] > 0 for s in plan["setups"]}
-        return sum(any(t == o["type"] and fs & set(o["features"]) and seen == front[o["setup"]] and i.get("half") == o.get("info", {}).get("half")
-                       for t, fs, seen, i in self.entries) for o in plan["operations"])
+        setups = {s["id"]: s for s in plan["setups"]}
+        front = {i: s["setup_from_part"][2][2] > 0 for i, s in setups.items()}
+        return sum(any(t == o["type"] and fs == set(o["features"]) and seen == front[o["setup"]] and i.get("half") == o.get("info", {}).get("half")
+                       and i.get("dir") in (None, tool_way(o, setups[o["setup"]])) for t, fs, seen, i in self.entries) for o in plan["operations"])
 
 
 def merged(cuts):
@@ -111,6 +140,29 @@ def merged(cuts):
         else:
             out[key] = c
     return list(out.values())
+
+
+def clear_of_jaws(plan, length):
+    """The plan without operations whose own depths lead into the jaws of their setup, tip of a drill included.
+
+    The grip is chosen so that there are none. Should one slip through, its features are listed as not planned."""
+    lost = {}
+    for s in plan["setups"]:
+        up, (low, high) = s["setup_from_part"][2][2] > 0, sorted(s["holding"]["z"])
+        for o in plan["operations"]:
+            if o["setup"] != s["id"] or "z_range" not in o and (o["plane"]["B"] or o.get("bottom") is None):
+                continue
+            deep = o["bottom"] - (tip(o["dia"]) if o["type"] == "drill" else 0) if "z_range" not in o else None
+            ends = o["z_range"] if deep is None else [deep if up else -length - deep]
+            into = high - min(ends) if up else max(ends) - low
+            if into > 10 * EPS:
+                lost[o["id"]] = f"{o['name']} would go {num(into):g} mm into the jaws of setup {s['id']}."
+    if not lost:
+        return plan
+    why = {i: lost[o["id"]] for o in plan["operations"] if o["id"] in lost for i in o["features"]}
+    known = {n["feature"] for n in plan["not_planned"]}
+    left = [{**o, "id": i} for i, o in enumerate((o for o in plan["operations"] if o["id"] not in lost), 1)]
+    return {**plan, "operations": left, "not_planned": [*plan["not_planned"], *({"feature": i, "reason": r} for i, r in why.items() if i not in known)]}
 
 
 class Operations(list):

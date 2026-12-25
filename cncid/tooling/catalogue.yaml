@@ -11,6 +11,7 @@
 #   [T] Tungaloy internal toolholders 2023-24 (boring bars, min bore)    checked
 #   [K] Kyocera grooving chapter (edge widths, depths, min bore)         checked
 #   [TD] Tungaloy report 377, indexable drills TDX, 3 x D                checked
+#   [KB] Kyocera turning inserts 2021 (which inserts exist with nose 0.2)  checked
 #   UNVERIFIED = from memory or our own choice; check against the tool in the drawer before relying on it.
 
 # Length of a DIN 6535 shank that sits in the holder. Follows from l1 - l3 of all the [G] end mills.
@@ -25,46 +26,47 @@ slim_holders: [[5, 12, ER8M], [7, 16, ER11M], [10, 22, ER16M], [13, 28, ER20M]]
 families:
 
   # ---- turning, outside. 95 / 93 degree holders as PCLN, PDJN, MVJN; 72.5 as MVVN. Insert codes are ISO 1832.
+  # Nose 0.2 [KB] is weak: `fine` keeps it for finishing passes that a bigger nose has failed.
   # edge_len is the two digits in the code. The free angle is 180 - lead_angle - insert_angle.
   - id: "{shape}{size}{nn}"
     name: "OD_{use}_{shape}"
-    common: {kind: turn_od, tip: [-1, -1]}
+    common: {kind: turn_od, tip: [-1, -1], fine: 0.2}
     fields: [shape, size, insert_angle, lead_angle, edge_len, holder, uses, noses]
     rows:
       - [CNMG, "1204", 80, 95, 12, "PCLN 95 deg", [rough, face], [0.4, 0.8, 1.2]]
-      - [DNMG, "1104", 55, 93, 11, "PDJN 93 deg", [rough, finish], [0.4, 0.8, 1.2]]
-      - [VNMG, "1604", 35, 93, 16, "MVJN 93 deg", [rough, finish], [0.4, 0.8, 1.2]]
+      - [DNMG, "1104", 55, 93, 11, "PDJN 93 deg", [rough, finish], [0.2, 0.4, 0.8, 1.2]]
+      - [VNMG, "1604", 35, 93, 16, "MVJN 93 deg", [rough, finish], [0.2, 0.4, 0.8, 1.2]]
   - id: "{shape}{size}{nn}_NEUTRAL"
     name: "OD_{use}_{shape}_NEUTRAL"
-    common: {kind: turn_od, tip: [-1, -1]}
+    common: {kind: turn_od, tip: [-1, -1], fine: 0.2}
     fields: [shape, size, insert_angle, lead_angle, edge_len, holder, uses, noses]
     rows:
-      - [VNMG, "1604", 35, 72.5, 16, "MVVN 72.5 deg", [rough, finish], [0.4, 0.8, 1.2]]
+      - [VNMG, "1604", 35, 72.5, 16, "MVVN 72.5 deg", [rough, finish], [0.2, 0.4, 0.8, 1.2]]
 
   # ---- boring bars [T]: shank, min bore, f = tip to the bar's axis. At the min bore 0.5 to 1 mm is left behind the bar to
   # come off the wall. Overhang: 4 x shank for steel (A), 6 x for carbide (E) (handbook rule)
   - id: "{shape}{size}{nn}_{bar}{shank_dia}"
     name: "ID_{use}_{shape}"
-    common: {kind: turn_id, tip: [1, -1], uses: [rough, finish]}
+    common: {kind: turn_id, tip: [1, -1], uses: [rough, finish], fine: 0.2}
     fields: [shape, size, insert_angle, lead_angle, edge_len, noses, bar, shank, min_bore, f]
     rows:
-      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], A, 8, 10, 5.5]
-      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], A, 10, 12, 6]
-      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], A, 12, 14, 7]
-      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], A, 16, 18, 9]
-      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], A, 20, 22, 11]
-      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], A, 25, 27, 13.5]
-      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], E, 8, 10, 5.5]
-      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], E, 10, 12, 6]
-      - [CCMT, "0602", 80, 95, 6, [0.4, 0.8], E, 12, 14, 7]
-      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], E, 16, 18, 9]
-      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], E, 20, 22, 11]
-      - [CCMT, 09T3, 80, 95, 9, [0.4, 0.8], E, 25, 27, 13.5]
-      - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 10, 13, 7]
-      - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 12, 16, 9.3]
-      - [DCMT, "0702", 55, 93, 7, [0.4, 0.8], A, 16, 20, 11.3]
-      - [DCMT, 11T3, 55, 93, 11, [0.4, 0.8], A, 20, 27, 16.1]
-      - [DCMT, 11T3, 55, 93, 11, [0.4, 0.8], A, 25, 32, 18.6]
+      - [CCMT, "0602", 80, 95, 6, [0.2, 0.4, 0.8], A, 8, 10, 5.5]
+      - [CCMT, "0602", 80, 95, 6, [0.2, 0.4, 0.8], A, 10, 12, 6]
+      - [CCMT, "0602", 80, 95, 6, [0.2, 0.4, 0.8], A, 12, 14, 7]
+      - [CCMT, 09T3, 80, 95, 9, [0.2, 0.4, 0.8], A, 16, 18, 9]
+      - [CCMT, 09T3, 80, 95, 9, [0.2, 0.4, 0.8], A, 20, 22, 11]
+      - [CCMT, 09T3, 80, 95, 9, [0.2, 0.4, 0.8], A, 25, 27, 13.5]
+      - [CCMT, "0602", 80, 95, 6, [0.2, 0.4, 0.8], E, 8, 10, 5.5]
+      - [CCMT, "0602", 80, 95, 6, [0.2, 0.4, 0.8], E, 10, 12, 6]
+      - [CCMT, "0602", 80, 95, 6, [0.2, 0.4, 0.8], E, 12, 14, 7]
+      - [CCMT, 09T3, 80, 95, 9, [0.2, 0.4, 0.8], E, 16, 18, 9]
+      - [CCMT, 09T3, 80, 95, 9, [0.2, 0.4, 0.8], E, 20, 22, 11]
+      - [CCMT, 09T3, 80, 95, 9, [0.2, 0.4, 0.8], E, 25, 27, 13.5]
+      - [DCMT, "0702", 55, 93, 7, [0.2, 0.4, 0.8], A, 10, 13, 7]
+      - [DCMT, "0702", 55, 93, 7, [0.2, 0.4, 0.8], A, 12, 16, 9.3]
+      - [DCMT, "0702", 55, 93, 7, [0.2, 0.4, 0.8], A, 16, 20, 11.3]
+      - [DCMT, 11T3, 55, 93, 11, [0.2, 0.4, 0.8], A, 20, 27, 16.1]
+      - [DCMT, 11T3, 55, 93, 11, [0.2, 0.4, 0.8], A, 25, 32, 18.6]
 
   # Small bores: [T] again, with the smallest inserts and nose 0.2 ...
   - id: "{shape}{size}{nn}_{bar}{shank_dia}"
@@ -339,12 +341,13 @@ families:
     fields: [dia, shank_dia, l1, flute_len]
     rows: [[6, 6, 75, 30], [8, 8, 100, 40], [10, 10, 100, 40], [12, 12, 150, 45]]
 
-  # with a long ground neck [G] (articles 3855 and 3360)
+  # with a long ground neck [G] (articles 3855 and 3360; below 6 mm 3360 and 3849). The small ones widen to the shank in a
+  # long cone behind the neck. Here the full shank begins where the neck ends, so the real tool is slimmer than this
   - id: "BALL_D{dia}_NECK{reach}"
     name: "D{dia}_BALLMILL_LONG_NECK"
     common: {kind: ball_mill, flutes: 2}
     fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
-    rows: [[6, 6, 5.6, 80, 6, 39], [8, 8, 7.6, 100, 7, 59], [10, 10, 9.6, 120, 8, 73], [12, 12, 11.5, 120, 10, 68], [12, 12, 11.5, 150, 18, 103]]
+    rows: [[3, 6, 2.7, 75, 5, 20], [4, 6, 3.8, 80, 4, 20], [5, 6, 4.7, 80, 5, 25], [6, 6, 5.6, 80, 6, 39], [8, 8, 7.6, 100, 7, 59], [10, 10, 9.6, 120, 8, 73], [12, 12, 11.5, 120, 10, 68], [12, 12, 11.5, 150, 18, 103]]
 
   # ---- indexable face mills, 90 degrees. Diameters are ISO 6462; teeth, insert depth, height and arbor are UNVERIFIED
   - id: "FACE_D{dia}_R{corner_r}"

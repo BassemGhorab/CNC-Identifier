@@ -64,8 +64,12 @@ def _longer(tools, first, share):
 
 
 def _narrower(tools, first, job):
-    """One tool that is slimmer than the first choice: the next narrower grooving insert, the best of the more pointed turning
+    """One tool that is slimmer than the first choice: in finish turning the next smaller nose if there is one, the next narrower grooving insert, the best of the more pointed turning
     inserts, the slimmest cone or drill, and of other cutters the best one of half the size, else the slimmest."""
+    if job.type in ("od_finish", "id_finish"):
+        better = [t for t in tools if t["nose_r"] < first["nose_r"] - 1e-6]
+        most = max((t["nose_r"] for t in better), default=0)
+        return [max((t for t in better if t["nose_r"] == most), key=lambda t: (job.score(t), t["catalogue"]))] if better else [first]
     for key in ("width", "insert_angle") if first["kind"].startswith(("groove", "turn")) else ():
         if key in first:
             better = [t for t in tools if t[key] < first[key] - 1e-6]
@@ -106,7 +110,9 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
         good, refusal = _judge(job, fit)
         if refusal:                                         # the same again in slim holders, then with less asked of the walls
             good, _ = _judge(job, [t for t in catalogue.slim() if t["kind"] in job.kinds and job.suits(t)])
-        if not good and job.relax():
+        for _ in range(2):
+            if good or not job.relax():
+                break
             good, second = _judge(job, fit)
             refusal = second and refusal
         if not good and job.advice and job.advice not in refusal["reason"]:
@@ -121,7 +127,9 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
         info = op.get("info", {})
         if (info.get("long") or info.get("narrow")) and op["id"] in scores:
             job, usual = jobs[op["id"]], by_id[first[op["id"]]]
-            slim, _ = _judge(job, [t for t in catalogue.slim() if t["kind"] in job.kinds and job.suits(t)])
+            job.fine = bool(info.get("narrow"))
+            more = catalogue.slim() + (catalogue.tools() if op["type"] in ("od_finish", "id_finish") else [])
+            slim, _ = _judge(job, [t for t in more if t["kind"] in job.kinds and job.suits(t)])
             fit, why = {k: by_id[k] for k in {**scores[op["id"]], **(slim or {})}}, []
             if info.get("long"):
                 fit = {t["catalogue"]: t for t in _longer(list(fit.values()), usual, 0 if info.get("narrow") else 0.9)}
@@ -159,9 +167,10 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
         reason = job.reason(entry)
         if not first:
             reason += "; already in use, so no extra tool"
+        small = "a small nose, to leave less in the inner corners"
         if op.get("info", {}).get("long") or op.get("info", {}).get("narrow"):
             reason += "; " + " and ".join(v for k, v in (("long", "a long one, to keep the holder clear of the part"),
-                                                         ("narrow", "a slim one, to get where the first choice could not")) if op["info"].get(k))
+                                                         ("narrow", small if job.type in ("od_finish", "id_finish") else "a slim one, to get where the first choice could not")) if op["info"].get(k))
         elif first and cid != max(scores[op["id"]], key=scores[op["id"]].get):
             reason += "; not the stiffest that fits, but it also serves another operation"
         assignments.append({"op": op["id"], "t": numbers[cid], **speed.cut(job, entry), "reason": reason,

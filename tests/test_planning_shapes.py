@@ -391,3 +391,180 @@ def test_contours_are_walked_in_order():
     circle = {"segments": [{"kind": "arc", "from": [0, s, 0], "to": [0, -s, 0], "centre": [0, 0, 0], "ccw": True} for s in (-10, 10)]}
     for d in (UP, DOWN):
         assert abs(shapely.Polygon(live._trace(circle, d)[:, :2]).area - 100 * math.pi) < 3
+
+
+def common_ball(r, half, bore):
+    disc = cad.cut(cad.turned([(0, half), (2 * r, half), (2 * r, -half), (0, -half)]), cad.box(-3 * r, 3 * r, -3 * r, 3 * r, half, half + 1))
+    outer = cad.cut(disc, cad.cut(cad.turned([(0, half + 1), (3 * r, half + 1), (3 * r, -half - 1), (0, -half - 1)]), ball(0, 0, 0, r)))
+    return cad.cut(outer, cad.turned([(0, half + 1), (bore / 2, half + 1), (bore / 2, -half - 1), (0, -half - 1)]))
+
+
+def test_a_ball_is_held_by_its_finished_half(tmp_path):
+    """No cylinder anywhere: each setup turns its half up to the widest place, and soft jaws hold the first one."""
+    solid, features = load("ball", tmp_path, common_ball(25, 20, 24))
+    plan = verify(solid.data, features, make_plan(solid.data, features))
+    assert plan["not_planned"] == [] and "bored to it" in plan["setups"][1]["holding"]["note"]
+    first, second = (next(o["z_range"] for o in plan["operations"] if o["name"] == "OD_FINISH" and o["setup"] == n) for n in (1, 2))
+    middle = -20 if min(p[2] for p in solid.data["envelope"].values() if isinstance(p, list)) < -30 else 0
+    assert min(max(first), max(second)) - 3 < middle < max(min(first), min(second)) + 3
+    assert not tooling.select(solid.data, features, plan)["refused"]
+
+
+def test_no_operation_leads_into_the_jaws(tmp_path):
+    """What the choice of the grip should have prevented is taken out here at the latest, and said."""
+    from cncid.planning.common import clear_of_jaws
+    solid, features = load("stepped", tmp_path, bar(profile=STEPPED))
+    plan = make_plan(solid.data, features)
+    length = -solid.data["envelope"]["min"][2]
+    assert clear_of_jaws(plan, length) is plan
+    s = plan["setups"][1]
+    ids = {i for o in plan["operations"] if o["setup"] == 2 and "z_range" in o and o["type"] != "face_turn" for i in o["features"]}
+    s["holding"]["z"] = sorted((plan["operations"][-1]["z_range"][0], plan["operations"][-1]["z_range"][1]), reverse=True)
+    left = clear_of_jaws(plan, length)
+    assert len(left["operations"]) < len(plan["operations"]) and [o["id"] for o in left["operations"]] == list(range(1, len(left["operations"]) + 1))
+    assert ids & {n["feature"] for n in left["not_planned"]} and "into the jaws of setup 2" in left["not_planned"][-1]["reason"]
+
+
+def test_a_steep_bead_beside_a_waist_does_not_hold_up_the_outside(tmp_path):
+    """Its far side is too steep for the insert of the outside, so the whole bead goes with the waist."""
+    r, half = 4, 3.2
+    centre = 16
+    neck = cad.fuse(cad.turned([(8, 0), (30, 0), (30, -12), (13, -12), (13, -50), (8, -50)]),
+                    cad.cut(cad.turned([(8, -40 + half), (24, -40 + half), (24, -40 - half), (8, -40 - half)]),
+                            cad.cut(cad.turned([(12, -30), (40, -30), (40, -50), (12, -50)]), torus(centre, -40, r), cad.turned([(8, -30), (centre, -30), (centre, -50), (8, -50)]))))
+    solid, features = load("neck", tmp_path, neck)
+    plan = verify(solid.data, features, make_plan(solid.data, features))
+    assert plan["not_planned"] == [] and not tooling.select(solid.data, features, plan)["refused"]
+
+
+def torus(centre, z, r):
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeTorus
+    return BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), centre, r).Shape()
+
+
+def test_a_rim_that_is_not_round_is_cleared_from_the_end(tmp_path):
+    """The outline of a two-bolt flange on a turned neck: one area for all its walls, not one cut from the side for each."""
+    rim = cad.prism([(-45, -10, "r", 9), (-20, -28, "r", 12), (20, -28, "r", 12), (45, -10, "r", 9), (45, 10, "r", 9), (20, 28, "r", 12), (-20, 28, "r", 12), (-45, 10, "r", 9)],
+                    (0, 0, -10), (1, 0, 0), UP, 10)
+    neck = cad.turned([(0, 0), (18, 0), (18, -50), (0, -50)])
+    part = cad.cut(cad.fuse(rim, neck), cad.drill(20, (0, 0, 0), DOWN, 51), *(cad.drill(9, (x, 0, 0), DOWN, 11) for x in (-34, 34)))
+    solid, features = load("flange", tmp_path, part)
+    plan = verify(solid.data, features, make_plan(solid.data, features))
+    if plan["process"] == "mill_turn":
+        area = [o for o in plan["operations"] if o["name"] == "AREA_FINISH"]
+        assert area and area[0]["plane"]["B"] == 0 and len(area[0]["features"]) >= 3
+
+
+def test_one_refused_area_is_taken_apart(tmp_path):
+    """An outline and a deep narrow slot have no cutter in common: each gets its own area, the slot only to its own depth."""
+    part = block(cad.box(-51, 51, -2.5, 2.5, -14, 1), x=50, y=16, h=40)
+    solid, features = load("jaw", tmp_path, part)
+    plan = make_plan(solid.data, features)
+    body = [o for o in plan["operations"] if o["type"] == "area_rough" and o["plane"]["B"] == 0 and len(o["features"]) > 1]
+    if not body:
+        pytest.skip("outline and slot are apart already")
+    front = plan["setups"][body[0]["setup"] - 1]["setup_from_part"][2][2] > 0
+    again = make_plan(solid.data, features, avoid=[{"type": "area_rough", "features": body[0]["features"], "front": front, "info": {}, "reason": "No tool fits."}])
+    slot = next(f["id"] for f in features["features"] if f["type"] == "slot")
+    assert again["not_planned"] == []
+    assert min(o["bottom"] for o in again["operations"] if slot in o["features"] and o["plane"]["B"] == 0) >= -14.5
+
+
+def test_a_notch_from_the_side_is_part_of_the_outline(tmp_path):
+    """Slots open at both ends of the main axis, whose corners stand upright, are cut with the outline from the ends."""
+    part = cad.cut(cad.box(-60, 60, -20, 20, -40, 0), cad.box(20, 61, -8, 10, -41, 1, r=5), cad.box(40, 61, -8, 10, -41, 1))
+    ops = planned(part, tmp_path)
+    assert any(o["name"].startswith(("AREA", "CONTOUR", "OUTSIDE")) and o["plane"]["B"] == 0 for o in ops)
+
+
+def test_rows_of_side_holes_on_a_tall_part_are_shared_between_the_setups(tmp_path):
+    tall = cad.cut(cad.box(-20, 20, -20, 20, -150, 0), *(cad.drill(8, (20, 0, z), (-1, 0, 0), 15) for z in (-20, -75, -130)))
+    drills = [o for o in planned(tall, tmp_path) if o["type"] == "drill"]
+    at = [p for o in drills for p in o.get("info", {}).get("at", [[20, 0, z] for z in (-20, -75, -130)])]
+    assert len(at) == 3 and sorted(p[2] for p in at) == [-130, -75, -20]
+
+
+def hub_on_a_plate(x=50.0, edge=None):
+    """A plate with a waisted hub on it, `x` from its middle."""
+    waist = cad.cut(cad.turned([(0, 0), (12, 0), (12, -30), (0, -30)]), torus(42, -14, 34))
+    return cad.fuse(cad.box(-60, 60, -45, 45, -42, -30), moved(waist, x))
+
+
+def moved(shape, x):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Trsf, gp_Vec
+    way = gp_Trsf()
+    way.SetTranslation(gp_Vec(x, 0, 0))
+    return BRepBuilderAPI_Transform(shape, way, True).Shape()
+
+
+def test_a_neck_on_a_plate_is_finished_with_a_leaning_ball(tmp_path):
+    """From the far side of the plate a tool lying flat would lay its holder on it."""
+    plan = make_plan(*_loaded(hub_on_a_plate(0.0), tmp_path))
+    neck = [o for o in plan["operations"] if o["name"].startswith("NECK")]
+    assert plan["not_planned"] == [] and {o["type"] for o in neck} == {"area_rough", "surface_finish"}
+    assert len({o["plane"]["C"] for o in neck}) == 4 and all(o["plane"]["B"] == 60 for o in neck)
+
+
+def _loaded(shape, folder):
+    solid, features = load("made", folder, shape)
+    return solid.data, features
+
+
+def test_an_edge_beside_a_hub_is_rounded_with_a_leaning_ball(tmp_path):
+    plate = edges(cad.box(-40, 40, -30, 30, -52, -40), 2, lambda x, y, z: z > -40.01, BRepFilletAPI_MakeFillet)
+    shape = cad.fuse(plate, moved(cad.turned([(0, 0), (12, 0), (12, -41), (0, -41)]), 25))
+    data, features = _loaded(shape, tmp_path)
+    if not any(f["type"] == "fillet" for f in features["features"]):
+        pytest.skip("the rounding is not one feature")
+    rounding = [o for o in make_plan(data, features)["operations"] if o["name"] == "ROUNDING"]
+    assert {o["plane"]["B"] for o in rounding} >= {45}
+
+
+def test_the_same_plan_is_not_made_twice(tmp_path):
+    """If all that failed would be tried again the very same way, the earlier plan stands."""
+    data, features = _loaded(block(cad.box(-20, 20, -10, 10, -5, 1, r=5)), tmp_path)
+    plan = make_plan(data, features)
+    bad = failures(plan, {"refused": [{"op": plan["operations"][0]["id"], "reason": "No tool fits."}]})
+    with pytest.raises(ValueError, match="no other way"):
+        make_plan(data, features, avoid=bad)
+
+
+def test_a_turned_corner_is_tried_again_with_a_smaller_nose(tmp_path):
+    data, features = _loaded(bar(profile=STEPPED), tmp_path)
+    plan = make_plan(data, features)
+    finish = next(o for o in plan["operations"] if o["type"] == "od_finish")
+    result = {"features": [{"id": finish["features"][0], "passed": False, "note": "corner left with R0.4: needs a smaller nose radius"}], "collisions": []}
+    found = leftovers(plan, result)
+    assert {e["type"] for e in found} == {"od_finish"}
+    again = make_plan(data, features, avoid=found)
+    assert any(o["type"] == "od_finish" and o.get("info", {}).get("narrow") for o in again["operations"])
+
+
+def test_every_broken_edge_of_a_stepped_hole_is_countersunk(tmp_path):
+    shape = block(cad.drill(8, (0, 0, 0), DOWN, 21), cad.drill(18, (0, 0, 0), DOWN, 9), cone((0, 0, 0), 9.5, 9, 0.5), cone((0, 0, -9), 5, 4, 1), h=20)
+    sinks = [o for o in planned(shape, tmp_path) if o["name"] == "COUNTERSINK"]
+    assert sorted((o["top"], o["info"]["hole_dia"]) for o in sinks) == [(-9, 8), (0, 18)]
+
+
+def test_a_dished_end_is_cut_with_a_ball(tmp_path):
+    shape = cad.cut(bar(), ball(0, 0, 20, 22))
+    ops = planned(shape, tmp_path)
+    assert any(o["type"] == "surface_finish" and o["plane"]["B"] == 0 for o in ops)
+
+
+def test_square_wall_and_slope_of_one_hollow_get_an_insert_each(tmp_path):
+    profile = [(0, 0), (30, 0), (30, -20), (18, -20), (18, -40), (34, -49), (34, -60), (10, -90), (0, -90)]
+    ops = planned(cad.turned(profile), tmp_path)
+    names = [o["name"] for o in ops]
+    square = next(i for i, name in enumerate(names) if name in ("OD_RECESS", "OD_GROOVE"))
+    assert "WAIST_FINISH" in names and square < names.index("WAIST_ROUGH")
+
+
+def test_a_countersink_in_the_floor_of_a_recess_waits_for_the_recess(tmp_path):
+    shape = cad.cut(cad.turned([(0, 0), (12, 0), (12, -10), (50, -10), (50, -30), (0, -30)]), cad.turned([(0, -26), (40, -26), (40, -31), (0, -31)]),
+                    cad.drill(6.8, (0, 0, -26), UP, 9, 118), cone((0, 0, -26), 3.9, 3.4, 0.5, UP))
+    ops = planned(shape, tmp_path)
+    sink = next(i for i, o in enumerate(ops) if o["name"] == "COUNTERSINK")
+    room = [i for i, o in enumerate(ops) if o["setup"] == ops[sink]["setup"] and (o.get("dia", 0) > 70 or o["type"] in ("id_rough", "area_rough"))]
+    assert room and min(room) < sink

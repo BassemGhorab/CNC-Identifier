@@ -290,6 +290,10 @@ LYING = {
     "tall housing": (lambda: cut(box(-50, 50, -60, 60, -140, 0, r=6), box(-42, 42, -52, 52, -60, 1, r=8)), (0, 0, 1), True),
     "block with a tilted pocket": (lambda: cut(box(-50, 50, -35, 35, -50, 0), box(-51, 51, -6, 6, -12, 1), prism(
         [(-15, -12), (15, -12), (15, 12), (-15, 12)], (50, 0, 0), (0, 1, 0), (math.sin(0.5), 0, math.cos(0.5)), -30)), (0, 0, 1), False),
+    # the outline leans in every other direction, though no end sees the neck of the hub
+    "plate with a waisted hub": (lambda: cut(fuse(prism([(-50, -30), (50, -30, "r", 12), (35, 30, "r", 12), (-35, 30, "r", 12)], (0, 0, -12),
+                                                       (1, 0, 0), (0, 0, 1), 12), turned([(0, 40), (24, 40), (24, 32), (14, 24, "r", 6),
+                                                       (24, 8), (24, -1), (0, -1)])), drill(16, (0, 0, 40), DOWN, 60)), (0, 0, 1), False),
     "cleat": (_cleat, (0, 1, 0), False),                                                        # one outline from both ends
 }
 
@@ -302,8 +306,23 @@ def test_lying_down_and_undercuts(name, tmp_path):
     low, high = d["envelope"]["min"], d["envelope"]["max"]
     assert abs(m[:, :3] @ axis @ np.array(d["file_from_part"])[:, 2]) == pytest.approx(1, abs=1e-6), d["orientation"]
     assert (high[2] - low[2] > high[0] - low[0]) == stands
-    if name.startswith("long"):                                         # the second choice lies as well
-        assert abs(np.array(d["orientation"]["runner_up"]["axis_in_file"]) @ m[:, 1]) < 1e-6
+    second = np.array(d["orientation"]["runner_up"]["axis_in_file"])
+    assert abs(second @ np.array(d["file_from_part"])[:, 2]) < 0.999    # another way up, not the other end of the same
+    if name.startswith("long"):
+        assert abs(second @ m[:, 1]) < 1e-6                             # and lying as well
+
+
+def test_the_walls_of_a_section_stand_upright(tmp_path):
+    """Both ends are cut 10 degrees off: their normals are flat faces, but in that direction every wall would lean."""
+    tee = prism([(-25, 0), (25, 0), (25, 10, "r", 4), (6, 10, "r", 4), (6, 40), (-6, 40), (-6, 10, "r", 4), (-25, 10, "r", 4)],
+                (0, 0, -50), (1, 0, 0), (0, 0, 1), 100)
+    square = [(-60, -60), (60, -60), (60, 60), (-60, 60)]
+    for up in (1, -1):
+        tee = cut(tee, prism(square, (0, 20, 40 * up), (1, 0, 0), (0, 0.17, up), 40))
+    t, m = tumbled(11)
+    d = geometry.load(write(clean(tee), tmp_path / "p.stp", t)).data
+    z = np.abs(m[:, :3].T @ np.array(d["file_from_part"])[:, 2])
+    assert z.max() == pytest.approx(1, abs=1e-6), d["orientation"]
 
 
 def test_axis_override():

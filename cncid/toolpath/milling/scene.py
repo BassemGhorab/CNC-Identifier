@@ -15,6 +15,7 @@ from .curves import Seg
 SAFE = 10.0     # height of the first and the last point above all stock
 SPECK = 0.02    # an arc of a smaller radius is written as short lines
 RUB = 0.04      # a shank as wide as the cutter must not even come this close to a wall
+NEAR = 0.02     # how deep shank, neck or holder may seem to go into material: no more than what the model is wrong by
 AIR = 2.0       # gap to solid material at rapid
 
 
@@ -57,6 +58,7 @@ class Scene:
         self.m = frames.plane_from_part(self.setup, op["plane"])
         self.features = {f["id"]: f for f in job["features"]["features"]}
         self.limit = op.get("info", {}).get("limit")
+        self.lift = None                                    # see `body_lift`
         self.corners = self._stock_corners() @ self.m[:, :3].T + self.m[:, 3]
         done = [o["id"] for o in self.plan["operations"]].index(op["id"])
         cut = {a["op"] for a in job["tools"]["assignments"]}
@@ -269,18 +271,17 @@ def _bodies(t, r, slim=False):
 
 def _hit(s, z, lines, h, wide, rub):
     """A point of the material that a part of the tool h above the tip would go into along the lines, or None."""
-    if z + h >= s.stock.top - 0.1:
+    if z + h >= s.stock.top - NEAR:
         return None
-    there = s.stock.above(z + h + 0.1)
+    there = s.stock.above(z + h + NEAR)
     if s.view is not None:
-        there = there.union(s.view.shadow(z + h + 0.1))
-    near = 0.02 if rub else 0.2                                     # how deep it has to be to count; a shank must not even rub
-    there = solid.thick(there, near / 2)
+        there = there.union(s.view.shadow(z + h + NEAR))
+    there = solid.thick(there, NEAR / 2)
     if there.is_empty:
         return None
     gap = shapely.distance(there, lines)
     k = int(gap.argmin())
-    return shapely.shortest_line(there, lines[k]).coords[0] if gap[k] < wide + rub - near else None
+    return shapely.shortest_line(there, lines[k]).coords[0] if gap[k] < wide + rub - NEAR else None
 
 
 def between(p, q):
@@ -312,14 +313,14 @@ def body_in_material(s, moves):
         a = p if last is None else last
         way = [a[:2], p[:2]]
         if m["rec"] == "arc":
-            g = Seg(complex(*a[:2]), complex(*p[:2]), complex(*m["centre"][:2]), m["ccw"]).samples(1.0)
+            g = Seg(complex(*a[:2]), complex(*p[:2]), complex(*m["centre"][:2]), m["ccw"]).samples(0.3)
             way = list(zip(g.real, g.imag))
         add(min(a[2], p[2]), LineString(way) if tuple(way[0]) != tuple(way[-1]) else Point(way[0]))
         last = p
     # levels are checked one by one in `cut`; the other operations must find free what stands higher than the flutes reach
     for name, h, wide, rub in _bodies(s.tool, s.r, slim=not s.stock.own):
         bands = {}
-        for z in sorted(z for z in ways if z + h < s.stock.top - 0.1):
+        for z in sorted(z for z in ways if z + h < s.stock.top - NEAR):
             bands.setdefault(math.floor(z), []).append(z)
         for band in bands.values():                                 # all at the lowest height first: that hits at least as much
             if _hit(s, band[0], [w for z in band for w in ways[z]], h, wide, rub) is None:
@@ -330,6 +331,26 @@ def body_in_material(s, moves):
                     return (f"the {name} ({2 * wide:g} mm wide, {h:g} mm above the tip) would run into material near X{at[0]:.1f} Y{at[1]:.1f} "
                             f"of its plane at height {z:.2f}")
     return None
+
+
+def body_lift(s, step=0.5):
+    """A function that gives for points of the plane the lowest height of the tip at which shank and holder are free there."""
+    bans = []
+    for _, h, wide, rub in _bodies(s.tool, s.r, slim=True):
+        z = s.bottom
+        while z + h < s.stock.top:                                  # what is free at one height is free at all above
+            there = s.stock.above(z + h).union(s.view.shadow(z + h))
+            if there.is_empty:
+                break
+            bans.append((z + step, there.buffer(wide + rub + NEAR)))
+            z += step
+
+    def lift(q):
+        out = np.full(np.shape(q), -math.inf)
+        for z, ban in bans:
+            out = np.where(shapely.intersects_xy(ban, q.real, q.imag), np.maximum(out, z), out)
+        return out
+    return lift
 
 
 def _round(p, z):

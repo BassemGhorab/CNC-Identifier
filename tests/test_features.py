@@ -516,6 +516,16 @@ def test_countersinks_and_floors_with_holes():
     assert pick(h, "cbore_dia", "cbore_depth", "csink_dia") == (14, 5, 10)
     _, (h,) = only(block(six, wide, cone((0, 0, 0), 8, 7, 1)))
     assert pick(h, "cbore_dia", "cbore_depth", "csink_dia") == (14, 5, 16)
+    # one at the mouth, one on the floor of the counterbore, and one where the hole comes out in a blind hole from behind
+    _, f = only(block(six, wide, cone((0, 0, 0), 8, 7, 1), cone((0, 0, -5), 4, 3, 1), cad.drill(12, (0, 0, -20), (0, 0, 1), 6), cone((0, 0, -14), 3.5, 3, 0.5, (0, 0, 1))))
+    h, far = (next(x for x in f if x["dia"] == k) for k in (6, 12))
+    assert pick(h, "cbore_dia", "csink_dia", "depth") == (14, 16, 14) and len(far["faces"]) == 2 and "info" not in far
+    assert h["info"]["sinks"] == [{"at": [[0, 0, -5]], "dir": [0, 0, -1], "csink_dia": 8, "csink_angle": 90, "dia": 6},
+                                  {"at": [[0, 0, -14]], "dir": [0, 0, 1], "csink_dia": 7, "csink_angle": 90, "dia": 6}]
+    # an edge on the floor of the upper of three steps belongs to the step below it
+    _, f = only(block(cad.drill(5, (0, 0, 0), DOWN, 21), cad.drill(12, (0, 0, 0), DOWN, 8), cad.drill(20, (0, 0, 0), DOWN, 4), cone((0, 0, -4), 6.5, 6, 0.5)))
+    h = next(x for x in f if x["dia"] == 5)
+    assert "csink_dia" not in h and [(k["at"], k["csink_dia"], k["dia"]) for k in h["info"]["sinks"]] == [([[0, 0, -4]], 13, 12)]
     ring = [cad.drill(5, (*xy, 0), DOWN, 21) for xy in ((12, 0), (0, 12), (-12, 0), (0, -12))]
     _, (big, bolts) = only(block(cad.drill(40, (0, 0, 0), DOWN, 8), *ring))
     assert pick(big, "dia", "depth", "through") == (40, 8, False) and pick(bolts, "count", "pcd", "depth") == (4, 24, 12)

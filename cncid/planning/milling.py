@@ -9,8 +9,8 @@ from dataclasses import replace
 import numpy as np
 
 from ..contracts import schemas
-from .common import EPS, Failures, SIZES, Operations, Side, at_least, end_of, num, standard, tip
-from .live import BODY, FACE, Cut, Live, Refuse, as_wall, axial, channel, hollow, is_closed, remains, upright
+from .common import EPS, Failures, SIZES, Operations, Side, at_least, clear_of_jaws, end_of, num, standard, tip
+from .live import AREA_FINISH, BODY, FACE, Cut, Live, Refuse, along_outline, as_wall, axial, channel, hollow, is_closed, remains, upright
 
 RULE = SIZES["milling"]
 UP = {"B": 0, "C": 0}
@@ -33,9 +33,13 @@ class Milling:
         """swap: the other end first than the depth of the features suggests."""
         self.part, self.features, self.tap = part, features, tap
         self.length, self.not_planned, self.notes = -part["envelope"]["min"][2], [], []
-        self.fs = []
+        self.fs, self.by_copy, self.notched = [], set(), set()                       # by_copy: features whose copies go to different setups
+        whole = any(f["type"] == "outer_profile" and axial(f) and f.get("contour", {}).get("closed") for f in features["features"])
         for f in features["features"]:
             f = {**f, "dir": _facing(f)} if f["type"] == "flat_face" and "normal" in f else f
+            if whole and along_outline(f, part["faces"]):       # a notch in the outline, seen from the side
+                f = {**as_wall(f, part["faces"]), "dir": [0.0, 0.0, -1.0]}
+                self.notched.add(f["id"])
             f = as_wall(f, part["faces"]) if upright(f, part["faces"]) else self.rounded_edge(f)
             why = self.refusal(f)
             if why:
@@ -47,6 +51,8 @@ class Milling:
         self.contact, self.sound = 0.0, True                    # what the jaws of setup 2 get hold of
         self.ends = {n: [f["id"] for f in self.fs if end_of(f, self.length) == e] for n, e in ((1, self.side.first), (2, self.side.second))}
         self.cut_to = min(self.length, RULE["max_depth"])       # depth of the outside made in setup 1
+        if failed.alone(("area_rough", "contour_rough"), [f["id"] for f in self.fs if f["type"] == "outer_profile"]):
+            self.cut_to = min(self.cut_to, max(self.length / 2 + RULE["halves_meet"], RULE["least_shared"]))         # no cutter is that long
         self.live = Live(part, features, self.side, RULE["face_allowance"] + 1, tap, self.cut_to if self.cut_to < self.length else math.inf, failed)
 
     def rounded_edge(self, f):
@@ -59,8 +65,11 @@ class Milling:
             return f
         if min(zs) > 1 - self.length or max(zs) < -1:           # only at one end: that end goes first and is open
             return f
-        mid = f["at"][0][2]
-        ways = [(d, mid) for d, there in (([0, 0, -1.0], max(zs) > mid + EPS), ([0, 0, 1.0], min(zs) < mid - EPS)) if there]
+        mid = up = down = f["at"][0][2]
+        if np.ptp([p[2] for p in f["at"]]) > EPS:               # separate pieces at both ends
+            mid, spans = (min(zs) + max(zs)) / 2, list(zip(zs[::2], zs[1::2]))
+            up, down = min((a for a, b in spans if a + b > 2 * mid), default=mid), max((b for a, b in spans if a + b < 2 * mid), default=mid)
+        ways = [(d, end) for d, end, there in (([0, 0, -1.0], max(up, mid), max(zs) > mid + EPS), ([0, 0, 1.0], min(down, mid), min(zs) < mid - EPS)) if there]
         return {**f, "type": "freeform_surface", "dir": ways[0][0], "z": [max(zs), min(zs)],
                 "info": {"dirs": [d for d, _ in ways], "levels": [z for _, z in ways]}}
 
@@ -135,6 +144,7 @@ class Milling:
             else:
                 areas[n].append(f)
 
+        tall = [f for f in outlines if max(-side.z(f["at"][0][2]), -side.z(f["at"][0][2] + f["depth"] * f["dir"][2])) > self.cut_to + EPS]
         if len(outlines) > 1 or any("levels" in f.get("info", {}) for f in outlines):       # not one shape from end to end
             areas[1], outlines = [*outlines, *areas[1]], []
 
@@ -146,15 +156,25 @@ class Milling:
 
         def cleared(n, fs, top, low, floor):
             """One area for all of these; then what its cutter cannot do in one go: tight corners, rounded feet, edges on a wall."""
+            if len(fs) > 1 and all(self.live.failed(("area_rough",), f["id"], self.live.front(n)) for f in fs):
+                out = []                                        # no cutter suits them all: the outline first, then each one to its own depth
+                around = [f for f in fs if f["type"] == "outer_profile"]
+                around = around if len(around) < len(fs) else fs[:1]
+                for own in [around, *([f] for f in sorted((f for f in fs if f not in around), key=lambda f: -deepest(n, [f])))]:
+                    if own:
+                        out += cleared(n, own, top, low if own is around or not around else max(low, deepest(n, own)), floor)
+                return out
             made = pair(n, "area", fs, top, low, floor=floor)
             deep, more = min(-low, self.length), []
             round_feet = [f for f in fs if f.get("floor_r") and "depth" in f]
-            if round_feet and (max(f["floor_r"] for f in round_feet) > rule["large_foot"] or deep > rule["slender"] * min(f["floor_r"] for f in round_feet) or any(
+            refused = [f for f in round_feet if self.live.failed(("area_rough", "area_finish"), f["id"], self.live.front(n))]
+            if round_feet and (refused or max(f["floor_r"] for f in round_feet) > rule["large_foot"] or deep > rule["slender"] * min(f["floor_r"] for f in round_feet) or any(
                     f["type"] in ("pocket", "slot", "step") and (not f.get("floor_r") or f.get("info", {}).get("sharp_foot")) for f in fs)):
                 for _, c in made:
                     c.more["info"] = {"floor_r": 0}
                 for f in round_feet:
-                    more += self.live.foot(f, n) or [(n, replace(pair(n, "area", [f], None, num(deepest(n, [f])))[1][1], name="AREA_FOOT", rank=BODY + 0.2,
+                    level = num(deepest(n, [f]))                # no cutter has that radius and is wide enough: down the foot in steps
+                    more += self.feet(n, f, level) if f in refused or self.no_room_for_foot(n, f) else self.live.foot(f, n) or [(n, replace(pair(n, "area", [f], None, num(deepest(n, [f])))[1][1], name="AREA_FOOT", rank=BODY + 0.2,
                                                                   top=num(deepest(n, [f]) + f["depth"]), more={"info": {"floor_r": f["floor_r"]}}))]
             for f in self.fs:                                   # where a slope meets a wall, the steps of the area would show
                 if f["type"] == "angled_face" and 0.1 < -self.live.tilt(n, f["dir"]) < 0.99 and not f.get("info", {}).get("wall"):
@@ -201,7 +221,7 @@ class Milling:
             low = min(-max([b for _, b in spans], default=self.length), deepest(1, areas[1]))
             low = -self.cut_to if low < -self.cut_to else low
             out += cleared(1, [*outlines, *areas[1]], level[1], low - (rule["overcut"] if low < -self.cut_to + EPS else 0), rule["leave"]["floor"])
-        rest = [f for f, (_, b) in zip(outlines, spans) if b > self.cut_to + EPS]
+        rest = tall
         if areas[2] and not surfaces[2] or rest:
             low = deepest(2, areas[2]) if areas[2] and not surfaces[2] else 0.0
             low = min(low, -(self.length - self.cut_to) - rule["overcut"] if rest else 0)
@@ -226,8 +246,11 @@ class Milling:
                 if r and rule["least_hollow"] <= r < self.length / rule["slender"]:        # its inner corners with a cutter of their own
                     a, b = sorted(-side.z(f["at"][0][2] + k * f["depth"] * f["dir"][2]) for k in (0, 1))
                     deep = min(b, self.cut_to)
-                    out += [(1, replace(c, name=f"AREA_REST_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": num(2 * r + 0.1), "floor_r": 0}}))
-                            for _, c in pair(1, "area", [f], level[1] if a < EPS else -a, num(-deep - (rule["overcut"] if deep > self.length - EPS else 0)))]
+                    ends = [(1, level[1] if a < EPS else -a, num(-deep - (rule["overcut"] if deep > self.length - EPS else 0)))]
+                    if a < EPS and b > self.length - EPS and any(self.live.failed(("area_rough",), f["id"], end, gap=num(2 * r + 0.1)) for end in (True, False)):
+                        ends = [(n, level[n], -num(self.length / 2 + rule["halves_meet"])) for n in (1, 2)]        # too deep for so slim a cutter: from both ends
+                    out += [(n, replace(c, name=f"AREA_REST_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": num(2 * r + 0.1), "floor_r": 0}}))
+                            for n, top, low in ends for _, c in pair(n, "area", [f], top, low)]
         for n in (1, 2):
             if surfaces[n]:
                 out += self.surface(n, surfaces[n], areas[n], level[n], deepest, n == 1 and not outlines)
@@ -249,17 +272,51 @@ class Milling:
         base = through if outside else low
         out = [(n, Cut(BODY - 0.5, "area_rough", "AREA_ROUGH", every, UP, top, base, base - clear, {"leave": dict(RULE["leave"])}))]
         if outside:
-            out.append((n, Cut(BODY + 0.4, "area_finish", "OUTSIDE_FINISH", every, UP, low, through, through - clear)))
+            out.append((n, Cut(BODY + 0.55, "area_finish", "OUTSIDE_FINISH", every, UP, low, through, through - clear)))
         if areas or outer:                                      # upright walls among them are finished from the top
             walls = outer or any("depth" not in f and f["type"] != "flat_face" for f in areas)
             out.append((n, Cut(BODY + 0.5, "area_finish", "FLOOR_FINISH", [f["id"] for f in [*outer, *areas]], UP, top if walls else max(floors) + RULE["leave"]["floor"],
                                low if walls else min(floors), low - clear)))
+        round_feet = [f for f in areas if f.get("floor_r") and "depth" in f]
+        for _, c in out if round_feet else []:                  # these feet are cut on their own, down in steps
+            c.more["info"] = {"floor_r": 0}
+        for f in round_feet:
+            level = num(deepest(n, [f]))
+            out += self.feet(n, f, level)
         for f, a, b, past in spans:
-            out.append((n, Cut(BODY + 0.6, "surface_finish", "SURFACE_FINISH", [f["id"]], UP, a, b, b - clear)))
+            out.append((n, Cut(AREA_FINISH + 0.3, "surface_finish", "SURFACE_FINISH", [f["id"]], UP, a, b, b - clear)))
             # the end mill goes where the ball leaves a fillet: at the lowest place, and where a higher floor runs into the surface
             for z in [past, *sorted(z for z in floors if b + 0.01 < z < a - 0.01)]:
-                out.append((n, Cut(BODY + 0.7, "waterline_finish", "FOOT_FINISH", [f["id"]], UP, min(a, z + RULE["foot"]), z, z - clear)))
+                out.append((n, Cut(AREA_FINISH + 0.4, "waterline_finish", "FOOT_FINISH", [f["id"]], UP, min(a, z + RULE["foot"]), z, z - clear)))
+            z = max(b, a - RULE["foot"])
+            if z > past + EPS and self.wall_above(n, f, a):
+                out.append((n, Cut(AREA_FINISH + 0.4, "waterline_finish", "FOOT_FINISH", [f["id"]], UP, a, z, z - clear)))
         return out
+
+    def no_room_for_foot(self, n, f):
+        """Would the tilted tool for this foot come so low that nothing is left for the jaws of setup 2?"""
+        return n == 2 and any(c.low < RULE["min_grip_finished"][0] - self.length for _, c in self.live.foot(f, n))
+
+    def feet(self, n, f, level):
+        """Rounded feet, down in steps, and the strip of floor between them if the cutter for the rest may be too wide for it."""
+        out = self.live.foot(f, n)
+        if out and not self.no_room_for_foot(n, f):
+            return out
+        out, strip = self.live.larger_feet(f, n, level, level - RULE["cutter_clearance"], 0), f.get("width", 0) - 2 * f["floor_r"]
+        if out and 2 <= strip < RULE["wide_gap"]:
+            out.append((n, Cut(BODY + 0.3, "area_finish", "AREA_REST_FLOOR", [f["id"]], UP, num(level + f["depth"]), level, level - RULE["cutter_clearance"],
+                               {"info": {"gap": num(strip), "floor_r": 0}})))
+        return out
+
+    def wall_above(self, n, f, top):
+        """Does an upright wall rise from the upper edge of this slope? The ball does not get into that corner."""
+        view, own = self.live.view(n, [0, 0, -1.0 if (n == 1) == self.side.front_first else 1.0])[1], [g for g in self.part["faces"] if g["id"] in f["faces"]]
+        if any(g["surface"] not in ("cone", "plane") for g in own):
+            return False
+        lo, hi = (pick([g["box"][k] for g in own], 0)[:2] for k, pick in ((0, np.min), (1, np.max)))
+        return any((g["surface"] == "cylinder" and abs(g["axis"][2]) > 0.9999 or g["surface"] == "plane" and abs(g["normal"][2]) < 1e-4)
+                   and abs(min(view(p)[2] for p in g["box"]) - top) < 0.01 and (np.array(g["box"][0][:2]) < hi).all() and (np.array(g["box"][1][:2]) > lo).all()
+                   for g in self.part["faces"])
 
     def singles(self, forced):
         """[(setup, Cut)] of the features that are cut one by one. `forced`: ids that must not go to setup 2."""
@@ -276,6 +333,9 @@ class Milling:
                 continue
             try:
                 ways = self.live.options(f)
+                if f["type"] == "hole" and not axial(f) and len(f.get("at", [])) > 1 and (not ways or f["id"] in self.by_copy):
+                    out += self.each_copy(f)
+                    continue
                 if not ways:
                     raise Refuse("No setup reaches this direction.")
                 made = {n: self.live.plan(f, n) for n in ways}
@@ -289,6 +349,21 @@ class Milling:
                 out += made[n]
             except (Refuse, KeyError, ValueError) as why:
                 self.refuse(f, str(why) if isinstance(why, Refuse) else f"Its description does not fit together ({why}).")
+        return out
+
+    def each_copy(self, f):
+        """A row of side holes along a tall part: each one in the setup that works on its end."""
+        groups, out = {}, []
+        for p in f["at"]:
+            z, one = self.side.z(p[2]), {**f, "at": [p]}
+            ways = self.live.options(one)
+            if not ways:
+                raise Refuse("No setup reaches this direction.")
+            groups.setdefault(ways[0] if len(ways) == 1 else 1 if z > -self.length / 2 else 2, []).append(p)
+        for n, at in groups.items():
+            for m, cut in self.live.plan({**f, "at": at}, n):
+                cut.more["info"] = {"at": at, **cut.more.get("info", {})}
+                out.append((m, cut))
         return out
 
     # ---- holding
@@ -378,13 +453,23 @@ class Milling:
         while True:
             del self.not_planned[count:]
             cuts = [*body, *self.singles(forced)]
+            for _, c in body:                                   # what their description calls a floor radius is an upright corner here
+                if self.notched & set(c.features) and c.kind.startswith("area"):
+                    c.more["info"] = {"floor_r": 0, **c.more.get("info", {})}
             for n in (1, 2):
                 if self.ends[n]:
                     cuts.append((n, Cut(FACE, "face_mill", "FACE_MILL", self.ends[n], UP, None, 0.0, -rule["cutter_clearance"])))
             keep = at_least(rule["min_grip_finished"], length)
             deep = {i for n, c in cuts if n == 2 and c.low < keep - length for i in c.features}
-            movable = {f["id"] for f in self.fs if "at" in f and f["type"] == "hole" and 1 in self.live.options(f)}
+            rows = {f["id"] for f in self.fs if f["type"] == "hole" and not axial(f) and np.ptp([p[2] for p in f["at"]]) > 1}
+            if deep & rows - self.by_copy:
+                self.by_copy |= deep & rows
+                continue
+            movable = {f["id"] for f in self.fs if "at" in f and f["type"] != "freeform_surface" and (
+                f["type"] in ALONE or is_closed(f) or not axial(f)) and 1 in self.live.options(f)}
             if deep & movable <= forced:
+                if deep:                                        # rather a short grip than a feature left out; grip() says that it is short
+                    deep = {i for n, c in cuts if n == 2 and c.low < min(keep, rule["min_grip_finished"][0]) - length for i in c.features}
                 break
             forced |= deep & movable
         for f in [f for f in self.fs if f["id"] in deep]:
@@ -433,8 +518,8 @@ class Milling:
             notes.append(f"For setup 2 the part is turned over by hand and held in a vice on its {text}.")
             if not enough:
                 notes.append("That grip in setup 2 is short for the height of the part; check it, or use special jaws.")
-        return {"stock": stock, "setups": [s for s in setups if s["id"] in used], "operations": list(ops),
-                "not_planned": self.not_planned, "notes": notes}
+        return clear_of_jaws({"stock": stock, "setups": [s for s in setups if s["id"] in used], "operations": list(ops),
+                              "not_planned": self.not_planned, "notes": notes}, length)
 
 
 def _without(span, gaps):
@@ -449,6 +534,6 @@ def plan(part, features, tap=False, failed=Failures()):
     """The end with the deeper features first, unless that leaves something out or gives setup 2 a much poorer grip."""
     first, other = (Milling(part, features, tap, swap, failed) for swap in (False, True))
     a, b = first.plan(), other.plan()
-    lost = len(a["not_planned"]) + failed.repeated(a) - len(b["not_planned"]) - failed.repeated(b)
+    lost = failed.lost(a) - failed.lost(b)
     better = lost > 0 or lost == 0 and (other.sound > first.sound or other.sound == first.sound and other.contact > 2 * first.contact)
     return b if better and b["operations"] else a

@@ -9,12 +9,13 @@ from . import curves
 from .curves import Seg
 from .edges import beside, sharp_edges
 from .regions import leads
-from .solid import joined, outlines, wall
+from .solid import FOOT, joined, outlines, thick, wall
 
 RIDGE = 0.02        # height of the ridges between two passes of a ball
 ROUND = 0.008       # the same on a rounded edge
 STAIR = 0.03        # and of the stairs an end mill leaves on a slope
 ALONG = 0.4         # spacing of the points along a pass, before it is refined
+CLEAR = 0.005       # how far such a row stays off the wall, because the chords of the mesh reach a little into the hollow
 STRAIGHT = 0.012    # points nearer than this to a straight line are dropped
 
 
@@ -205,6 +206,18 @@ def raster(s, path):
     for a, b, k in zip(first[open_], last[open_], steep[open_]):
         need[a:b + 1] = np.maximum(need[a:b + 1], k)
     widest = min(s.a.get("stepover", r), math.sqrt(8 * r * RIDGE))
+    # where the ball would have to go lower than the plan allows, although there is room for it
+    tip = tris[:, :, 2].mean(1) + r * normal[:, 2] - r
+    deep = np.flatnonzero(open_ & (tip < s.bottom - 0.05))
+    others = any(o["type"] in ("surface_finish", "waterline_finish") and o["id"] != s.op["id"] and set(o["features"]) & set(s.op["features"])
+                 for o in s.plan["operations"])                     # from another side, or with an end mill: they cut it there
+    if len(deep) and not others:
+        at = stands[deep].mean(1) @ [1, 1j]
+        free = np.abs(rest(at) - tip[deep]) < 0.05
+        if free.any():
+            s.warn(f"the surface of {', '.join(s.op['features'])} stays uncut where it is steep: there the ball would have to go down to "
+                   f"height {tip[deep][free].min():.2f}, and the plan allows only {s.bottom:g}")
+    exact = _upright(where[open_ & (normal[:, 2] < 0.15)])
     y, back, linked = lo + 0.01, False, False
     while True:
         y = min(y, hi - 0.01)                                       # the last pass is on the edge itself
@@ -222,7 +235,7 @@ def raster(s, path):
                 linked = True
             else:
                 linked = False
-            p, z = _over(lambda q: np.maximum(rest(q), s.bottom), p)
+            p, z = _over(lambda q: np.maximum(rest(q), s.bottom if s.lift is None else np.maximum(s.lift(q), s.bottom)), p)
             z = z + STRAIGHT / 2
             keep = _straight(p, z)
             if not linked:
@@ -233,8 +246,22 @@ def raster(s, path):
         if y >= hi - 0.011:
             break
         k = int((y - lo) / 0.1)
-        y += widest / need[k:k + 1 + int(widest / 0.1)].max()
+        onward = y + widest / need[k:k + 1 + int(widest / 0.1)].max()
+        y = min([e for e in exact if y + 1e-3 < e < onward], default=onward)
         back = not back
+
+
+def _upright(where):
+    """Where a wall turns upright: only from one single row does the ball touch it there. A little further out it already stands
+    on the rim, a little further in it touches much lower down. One such row at each end of every steep stretch."""
+    if not len(where):
+        return []
+    lo, hi = where.min(1), where.max(1)
+    order = np.argsort(lo)
+    lo, hi = lo[order], np.maximum.accumulate(hi[order])
+    start = np.concatenate([[True], lo[1:] > hi[:-1] + 0.05])
+    ends = hi[np.concatenate([start[1:], [True]])]
+    return sorted({round(float(v), 4) for a, b in zip(lo[start], ends) for v in (a + CLEAR, b - CLEAR) if b - a > 2 * CLEAR})
 
 
 def _over(rest, p):
@@ -338,11 +365,12 @@ def waterline(s, path):
     if s.view is None:
         raise ValueError(f"operation {s.op['id']}: waterline finishing needs the solid of the part")
     tris, normal = _faces(s)
+    own = _own(s)
     if s.limit:
         x0, y0, x1, y1 = s.limit
         mid = tris[:, :, :2].mean(1)
         inside = (mid[:, 0] > x0) & (mid[:, 0] < x1) & (mid[:, 1] > y0) & (mid[:, 1] < y1)
-        tris, normal = tris[inside], normal[inside]
+        tris, normal, own = tris[inside], normal[inside], own[inside]
         if not len(tris):
             raise ValueError(f"operation {s.op['id']}: its surface lies outside the limit")
     top, d = s.top, s.r + s.op.get("leave", {}).get("wall", 0)
@@ -352,7 +380,10 @@ def waterline(s, path):
             ball = next(t_["dia"] for t_ in s.job["tools"]["tools"] if t_["t"] == t) / 2
             top = max(top, s.bottom + ball * (1 - normal[:, 2].min()) + 0.2)
     low, high = tris[:, :, 2].min(1), tris[:, :, 2].max(1)
-    z, most, ways = top, min(s.a.get("depth_of_cut", 1.0), 1.0), []
+    steep = tris[normal[:, 2] < 0.3]                                # what is flatter the ball has done
+    # a face that goes on round to the far side: down to the bottom along the line where it turns away
+    behind = [(e := t[:, :, 2].min() + 0.03, _contour(t, e)) for t in (tris[own == f] for f in np.unique(own) if int(f) in s.view.round)]
+    z, most, ways, missed = top, min(s.a.get("depth_of_cut", 1.0), 1.0), [], (1.0, None, None)
     while z > s.bottom + 1e-6:
         step = most                                                 # a stair of height h leaves h times the normal's z
         while step > 0.02 and step * normal[(high > z - step) & (low < z), 2].max(initial=0) > STAIR:
@@ -361,7 +392,10 @@ def waterline(s, path):
         walls = curves.Boundary(outlines(wall(s, z), 0.004))
         corner = s.tool.get("corner_r", 0)                          # a rounded cutter touches anywhere up to there
         lines = [w for w in (_contour(tris, z + 5e-4 + corner * k) for k in ((0, 0.25, 0.5, 1) if corner else (0,))) if w is not None]
-        line = shapely.union_all(lines) if lines else None
+        lines += [w for end, w in behind if z < end and w is not None]
+        line, near = shapely.union_all(lines) if lines else None, []
+        # the same line where the cutter really stops: beside a flat foot a hair higher is far to the side
+        stops = [w for k in ((0, 0.5, 1) if corner else (0,)) if (w := _contour(steep, z + FOOT + 1e-3 + corner * k)) is not None]
         for loop in walls.offset(d) if line is not None else []:
             for run in _touching(loop, d, line, 0.05 + corner):
                 closed = run is loop
@@ -370,6 +404,7 @@ def waterline(s, path):
                     run = [into, *curves.merge([*start, over]), out] if into else start
                 else:
                     run = _on_and_off(walls, run, d)
+                near.append(curves.line_string(run).buffer(d + 0.05 + corner))
                 here = np.array([run[0].a, run[-1].b])
                 same = [w for w in ways if w[0] == closed and w[2][-1][0] > z and np.abs(w[1] - here).max() < s.r]
                 if same:                                            # below a stretch that is there already
@@ -378,6 +413,19 @@ def waterline(s, path):
                     way[2].append((z, walls, run))
                 else:
                     ways.append([closed, here, [(z, walls, run)]])
+        if stops and z < s.op["top"]:                               # what no cutter of this size gets to
+            rest = shapely.union_all(stops)
+            rest = rest.difference(shapely.union_all(near).buffer(0.05)) if near else rest
+            if s.limit:
+                rest = rest.intersection(box(*s.limit))
+            if rest.length > max(1.0, missed[0]):                   # and only where something still stands
+                stands = s.stock.above(z + 0.05).intersection(rest.buffer(0.25)).difference(s.view.shadow(z + 0.05))
+                rest = rest.intersection(thick(stands, 0.05).buffer(0.15))
+            missed = max(missed, (rest.length, rest, z), key=lambda m: m[0])
+    if ways and missed[1] is not None:
+        at = missed[1].interpolate(0.5, normalized=True)
+        s.warn(f"a {s.tool['dia']:g} mm cutter does not fit where the material is: it misses {missed[0]:.1f} mm of the surface of "
+               f"{', '.join(s.op['features'])} at height {missed[2]:.2f}, near X{at.x:.1f} Y{at.y:.1f} of its plane")
     if not ways:
         raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']:g} mm cutter does not fit where the surface of "
                          f"{', '.join(s.op['features'])} is; it stays uncut")

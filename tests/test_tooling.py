@@ -974,8 +974,34 @@ def test_narrow_groove_takes_the_next_narrower_insert_with_the_reach():
 
 
 def test_narrow_turning_takes_a_more_pointed_insert():
-    usual, slim = (select(*turned([(20, 0), (20, -60)], info=i))["tools"][0]["insert_angle"] for i in ({}, {"narrow": True}))
-    assert (usual, slim) == (55, 35)
+    usual, slim = (select(*turned([(20, 0), (20, -60)], op="od_rough", info=i))["tools"][0]["insert_angle"] for i in ({}, {"narrow": True}))
+    assert (usual, slim) == (80, 55)
+
+
+def test_narrow_finish_turning_takes_the_next_smaller_nose():
+    def nose(points, op="od_finish", **more):
+        return select(*turned(**{"inner" if op == "id_finish" else "outer": points}, op=op, **more))["tools"][-1]["nose_r"]
+    plain, corner = [(20, 0), (20, -60)], [(20, 0), (20, -30), (30, -30), (30, -60)]
+    bore = {"op": "id_finish", "before": [{"type": "drill", "features": ["F1"], "dia": 20, "top": 0, "bottom": -30}]}
+    narrow = {"info": {"narrow": True}}
+    assert (nose(plain), nose(plain, **narrow)) == (0.8, 0.4)
+    assert (nose(corner), nose(corner, **narrow)) == (0.4, 0.2)
+    assert nose([(11, 0), (11, -20), (10, -20), (10, -30)], **bore, **narrow) < nose([(11, 0), (11, -20), (10, -20), (10, -30)], **bore)
+    small = {"op": "id_finish", "before": [{"type": "drill", "features": ["F1"], "dia": 4, "top": 0, "bottom": -12}]}
+    assert nose([(2.2, 0), (2.2, -10)], **small, **narrow) == 0.15          # there is none smaller: it stays
+
+
+def test_inner_corners_count_however_open_and_at_the_ends_of_the_cut():
+    open_corner = [(10, 0), (10, -20), (12, -30), (12, -40)]                # 11 degrees
+    assert select(*turned(open_corner, op="od_finish"))["tools"][0]["nose_r"] == 0.4
+    part, features, plan = turned(open_corner, op="od_finish")
+    features["features"].append({"id": "F2", "type": "od_step", "faces": ["f2"]})
+    for segment, z_range in ((0, [-20, -40]), (1, [0, -20])):               # the other side of the corner is cut by another operation
+        for i, s in enumerate(features["turned_profile"]["outer"]):
+            s["feature"] = "F1" if (i > 0) == (segment == 0) else "F2"
+        plan["operations"][0]["z_range"] = z_range
+        assert select(part, features, plan)["tools"][0]["nose_r"] == 0.4
+    assert select(*turned(open_corner, op="od_rough"))["tools"][0]["nose_r"] == 0.8
 
 
 def test_groove_insert_reaches_every_hollow():
@@ -983,3 +1009,105 @@ def test_groove_insert_reaches_every_hollow():
     points = [(20, -10), (12, -10), (12, -30), (14, -30), (14, -36), (12, -39.4), (12, -42.8), (20, -42.8)]
     assert 3 <= groove_in(points)["tools"][0]["width"] <= 4
     assert groove_in([(20, -10), (12, -10), (12, -30), (20, -30)])["tools"][0]["width"] == 5
+
+
+def ball(z_range, setup=1, op="od_finish"):
+    """A ball of 60 mm on the axis, Z0 to Z-60, one arc from pole to pole."""
+    part, features, plan = turned([(0, 0), (0, -60)], op=op)
+    features["turned_profile"]["outer"] = [{"kind": "arc", "from": [0, 0], "to": [0, -60], "centre": [0, -30], "ccw": True, "feature": "F1"}]
+    plan["operations"][0].update(z_range=z_range, setup=setup)
+    plan["setups"][1]["setup_from_part"] = [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, -60]]
+    return select(part, features, plan)
+
+
+@pytest.mark.parametrize("op", ["od_rough", "od_finish"])
+def test_an_arc_is_judged_only_inside_the_z_range(op):
+    usual = "CNMG" if op == "od_rough" else "DNMG"
+    for z_range, setup in (([0, -30], 1), ([-60, -30], 2)):                 # each half rises towards the equator
+        result = ball(z_range, setup, op)
+        assert not result["refused"] and result["tools"][0]["catalogue"].startswith(usual)
+        assert not any("not cut here" in n for n in result["assignments"][0].get("info", {}).get("notes", []))
+    past = ball([0, -40], op=op)["tools"][0]                                # 19.5 degrees down on the far side
+    assert 180 - past["lead_angle"] - past["insert_angle"] >= 19.4
+
+
+def test_a_line_is_cut_at_the_z_range_too():
+    """A fall that starts behind the range does not count, one that starts in it does."""
+    points = [(15, 0), (20, -10), (20, -30), (12, -34), (12, -50), (20, -58), (20, -60)]
+    assert select(*turned(points, z_range=[0, -30]))["tools"][0]["insert_angle"] == 55
+    assert "not cut here" not in str(select(*turned(points, z_range=[0, -30]))["assignments"])
+
+
+def test_overlap_of_two_setups_does_not_ask_for_a_slim_insert():
+    """Setup 1 runs 6 mm past the equator of a ball (falling by 12 degrees there); setup 2 turns that half anyway."""
+    part, features, plan = turned([(0, 0), (0, -60)], op="od_rough")
+    features["turned_profile"]["outer"] = [{"kind": "arc", "from": [0, 0], "to": [0, -60], "centre": [0, -30], "ccw": True, "feature": "F1"}]
+    op = plan["operations"][0]
+    op["z_range"] = [0, -36]
+    alone = select(part, features, plan)["tools"][0]["insert_angle"]
+    plan["setups"][1]["setup_from_part"] = [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, -60]]
+    plan["operations"].append({**op, "id": 2, "setup": 2, "z_range": [-60, -30]})
+    result = select(part, features, plan)
+    assert alone < 80 and [t["insert_angle"] for t in result["tools"]] == [80]
+
+
+def recess_of_steps(points, op="od_groove", sign=1, outer=30, **info):
+    """points of a hollow whose pieces are steps and tapers, each a feature; the last one is outside the operation."""
+    part, features, plan = turned([(outer, 0), (outer, -100)], op=op, info={"recess": True, **info})
+    ids = [f"F{k}" for k in range(2, len(points) + 1)]
+    features["features"] += [{"id": i, "type": "od_step", "faces": [i.lower()]} for i in ids]
+    features["turned_profile"]["outer"] = [{"kind": "line", "from": list(a), "to": list(b), "feature": i} for a, b, i in zip(points, points[1:], ids)]
+    plan["operations"][0].update(features=ids[:-1], z_range=[-20, points[-2][1]])
+    return select(part, features, plan)
+
+
+def test_recess_without_a_groove_feature_is_measured_from_the_profile():
+    steps = [(27.2, -5), (27.2, -20), (16, -20), (16, -30), (22.4, -50)]           # the first step begins outside the recess
+    result = recess_of_steps(steps, width=10, depth=6.4, reach=11.2)
+    tool, = result["tools"]
+    assert not result["refused"] and tool["kind"] == "groove_od" and tool["width"] <= 10 and tool["max_depth"] >= 11.2
+    taper = [(32.8, -20), (19.6, -21.6), (19.6, -40.8), (16, -90)]
+    tool, = recess_of_steps(taper, width=20.8, depth=13.2, reach=13.2)["tools"]
+    assert tool["max_depth"] >= 13.2
+    narrow = [(27.2, -20), (24, -20), (24, -22.2), (27.2, -40)]
+    assert recess_of_steps(narrow, width=2.2, depth=3.2)["tools"][0]["width"] <= 2.2
+    assert "deep" in recess_of_steps(steps, width=10, depth=60)["refused"][0]["reason"]
+
+
+def test_insert_passes_under_a_higher_place_in_front_of_the_cut():
+    points = [(32.8, 0), (32.8, -20), (19.6, -21.6), (19.6, -40.8), (24, -60), (24, -90)]
+    part, features, plan = turned(points, op="od_rough")
+    features["features"].append({"id": "F2", "type": "od_step", "faces": ["f2"]})
+    for s in features["turned_profile"]["outer"][:3]:
+        s["feature"] = "F2"                                                 # the wall and the recess belong to other operations
+    plan["operations"][0]["z_range"] = [-40.8, -90]
+    result = select(part, features, plan)
+    tool, = result["tools"]
+    assert 180 - tool["lead_angle"] - tool["insert_angle"] >= 32.4          # atan(13.2 / 20.8)
+    assert "in front of the cut" in result["assignments"][0]["reason"]
+    features["turned_profile"]["outer"][2]["feature"] = "F1"
+    plan["operations"][0]["z_range"] = [-22, -90]                           # right behind the wall: no insert gets there, said in a note
+    result = select(part, features, plan)
+    assert result["tools"] and "in front" in result["assignments"][0]["info"]["notes"][0]
+
+
+def test_recess_without_a_level_floor_is_refused_with_that_reason():
+    slope = [(27, -20), (16, -20), (10, -50), (27, -90)]                           # deepest at its open end
+    refused, = recess_of_steps(slope, width=30, depth=17)["refused"]
+    assert "no level floor" in refused["reason"]
+
+
+@pytest.mark.parametrize("fall, free", [(2, 5), (4, 32), (29, 32), (31, 52), (49, 52), (51.84, 72.5), (71.5, 72.5)])
+def test_insert_keeps_its_flank_off_the_falling_wall(fall, free):
+    deep = 10
+    end = -20 - deep / math.tan(math.radians(fall))
+    part, features, plan = turned([(30, 0), (30, -20), (20, end), (20, end - 20)], op="od_rough")
+    tool, = select(part, features, plan)["tools"]
+    assert 180 - tool["lead_angle"] - tool["insert_angle"] == free          # 2 degrees of room, or the next insert if there is one
+
+
+def test_small_ball_mills_with_a_neck():
+    necks = {t["dia"]: t for t in catalogue.tools() if t["catalogue"].startswith("BALL") and "NECK" in t["catalogue"] and t["dia"] < 6}
+    assert set(necks) == {3, 4, 5}
+    for d, t in necks.items():
+        assert t["neck_dia"] < d and t["flute_len"] <= 5 and t["info"]["reach"] in (20, 25) and t["stickout"] >= 39

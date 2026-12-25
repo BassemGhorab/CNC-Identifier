@@ -166,6 +166,11 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
         f = sinks[0]
         return {"csink_dia": 2 * max(np.linalg.norm(np.cross(p - o, d)) for p in f.points), "csink_angle": math.degrees(2 * abs(f.half_angle))}
 
+    def sink(f, way, dia):
+        """A broken edge deeper in the stack, with the centre of its wide end and the way of the tool that cuts it."""
+        r = np.array([np.linalg.norm(np.cross(p - o, d)) for p in f.points])
+        return {**cone([f]), "at": o + float((f.points[r > r.max() - TOL] @ d).mean() - o @ d) * d, "dir": way, "dia": dia}
+
     o = chain[0].o
     first, _ = rim(chain[0], False)
     sinks = first.path if first.kind == "open" else []
@@ -187,13 +192,13 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
             depth = -out_at if out_at is not None and 0 < -out_at - depth < b.r else depth
         hole = {"faces": [*b.faces, *below], "dia": 2 * b.r, "at": at, "dir": d, "through": i == small and not ends_in_hole and end.kind != "closed"}
         if below:
-            hole.update(cone(below))
+            hole["sinks"] = [sink(f, d, 2 * b.r) for f in below[:1]]
         below = []
         if i < small or ends_in_hole or end.kind != "link":
             own = end.path                               # its floor or tip; at an open end a countersink on the far side
             floor = next((k for k, f in enumerate(own) if f.kind == "plane"), None)
-            if end.kind == "link" and floor is not None and (floor + 1 < len(own) and not ends_in_hole):
-                own, below = own[:floor + 1], own[floor + 1:]    # a countersink in the floor of a counterbore
+            if end.kind == "link" and floor is not None:
+                own, below = own[:floor + 1], own[floor + 1:]    # the broken edge of the smaller hole in this floor
             hole["faces"] += own
             if end.kind != "open":
                 tip = next((f for f in own if f.kind == "cone"), None)
@@ -220,11 +225,21 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
             hole.update({k: big[k] for k in ("csink_dia", "csink_angle", "parent") if k in big})
             if "floor_r" in big:
                 hole["floor_r"] = big["floor_r"]
+            if "csink_dia" not in hole and "sinks" in hole:      # the only one: a field of the hole itself
+                hole.update({k: hole["sinks"][0][k] for k in ("csink_dia", "csink_angle")})
+                del hole["sinks"]
+            hole["sinks"] = big.get("sinks", []) + hole.get("sinks", [])
         elif out:
             hole["parent"] = out[-1]
         out.append(hole)
     beyond = rim(chain[-1], True)[0].kind
-    if small < len(chain) - 1 and beyond == "open":                           # wider again behind: those are cut from the other side
+    if small < len(chain) - 1 and beyond == "open":      # wider again behind: those are cut from the other side
+        path = rim(chain[small], True)[0].path
+        edges = path[:next((k for k, f in enumerate(path) if f.kind == "plane"), 0)]
+        out[-1]["faces"] += edges
+        out[-1]["sinks"] = out[-1].get("sinks", []) + [sink(f, -d, out[-1]["dia"]) for f in edges if f.kind == "cone"]
+        if edges:                                        # the drill comes out in that floor, beyond the broken edge
+            out[-1]["depth"] = max((p - o) @ d for f in edges for p in f.points) - mouth
         out += _measure(chain[:small:-1], -d, on_axis, True)
     return out
 
@@ -258,7 +273,9 @@ def _group(holes, about_z, axes):
         dims = tuple((k, round(float(h[k]), 4)) for k in sizes if k in h)
         parent = round(h["parent"]["dia"], 4) if "parent" in h else None
         back = tuple(round(float(h["back"][k]), 4) for k in ("csink_dia", "csink_angle")) if "back" in h else None
-        key = (dims, back, h["through"], h.get("interrupted"), h.get("on_axis"), parent, tuple(np.round(h["dir"], 5) + 0.0), round(h["at"] @ h["dir"], 3))
+        sinks = tuple((round(float(k["csink_dia"]), 4), round(float(k["csink_angle"]), 4), round((k["at"] - h["at"]) @ h["dir"], 3), k["dir"] @ h["dir"] > 0)
+                      for k in h.get("sinks", []))
+        key = (dims, back, sinks, h["through"], h.get("interrupted"), h.get("on_axis"), parent, tuple(np.round(h["dir"], 5) + 0.0), round(h["at"] @ h["dir"], 3))
         groups.setdefault(key, []).append(h)
     if about_z:                                          # two bolt circles of equal holes are two features
         for key, found in list(groups.items()):
@@ -279,6 +296,10 @@ def _group(holes, about_z, axes):
         if "back" in h:                                  # in the order of `at`
             f["info"] = {"back": {"csink_dia": clean(h["back"]["csink_dia"]), "csink_angle": clean(h["back"]["csink_angle"]),
                                   "at": [clean(g["back"]["at"]) for g in same_holes], "dir": clean(-h["dir"])}}
+        if h.get("sinks"):                               # every further broken edge, each with one centre for every `at`
+            f.setdefault("info", {})["sinks"] = [
+                {"at": [clean(g["sinks"][i]["at"]) for g in same_holes], **{k: clean(s[k]) for k in ("dir", "csink_dia", "csink_angle", "dia")}}
+                for i, s in enumerate(h["sinks"])]
         f.update({k: True for k in ("on_axis", "interrupted") if h.get(k)})
         pitch = _circle([g["at"] for g in same_holes], h["dir"], about_z, axes)
         if pitch:

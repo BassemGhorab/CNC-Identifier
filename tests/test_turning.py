@@ -502,6 +502,84 @@ def test_a_path_that_would_cut_into_the_part_is_refused(monkeypatch):
         turning.make(job["plan"]["operations"][2], job["tools"]["assignments"][2], job["tools"]["tools"][1], job)
 
 
+@pytest.mark.parametrize("over", [False, True])
+@pytest.mark.parametrize("kind", ["od_step", "od_groove"])
+def test_a_hollow_that_swells_at_its_rims_is_bridged_outside(kind, over):
+    """The arc rises above both rims before it falls: what is not listed must not be cut, and stays with an even allowance."""
+    neutral = {**CNMG, "catalogue": "V", "insert_angle": 35, "lead_angle": 72.5, "edge_len": 16, "nose_r": 0.4}
+    dx = 6 - math.sqrt(6 ** 2 - 2 ** 2)                                      # R6 arcs that start 2 mm before their highest point
+    top, low, fall = 16 + dx, 16 + dx - 6 + math.sqrt(36 - 25), 5           # and end 5 mm after it
+    outer = [{**s, "feature": "F1"} for s in line((0, 0), (16, 0), (16, -20))]
+    hollow = arc((16, -20), (low, -22 - fall), (top - 6, -22), True) + line((low, -22 - fall), (low, -37)) + arc((low, -37), (16, -44), (top - 6, -42), True)
+    outer += [{**s, "feature": "F2"} for s in hollow] + [{**s, "feature": "F1"} for s in line((16, -44), (16, -50), (20, -50), (20, -80), (0, -80))]
+    ops = [*SHAFT, (1, "od_rough", (-20, -44), neutral), (1, "od_finish", (-20, -44), neutral)]
+    job = make_job(outer, 45, 80, ops, features=[{"id": "F2", "type": kind, "faces": ["f2"], "z": [-20, -44], "parent": "F1"}])
+    job["features"]["features"][0]["z"] = [0, -80]
+    for op in job["plan"]["operations"][-2:]:
+        op["features"] = ["F2"]
+    corners = [(low, -27, 0.4), (low, -37, 0.4), (16, -50, 0.4)]
+    job, corners = (swapped(job, 80.0), [(r, -80 - z, n) for r, z, n in corners]) if over else (job, corners)
+    records, left, states = run(job)
+    assert not records[0].get("info", {}).get("skipped")
+    assert_clean(left, job, corners)
+    assert errors(states[6], section(job["features"]["turned_profile"]), corners)[1] > 2           # the pair does the hollow
+
+
+def test_a_belly_with_a_shallow_fall_behind_it():
+    """Roughing goes down behind the highest point of an arc along the arc itself."""
+    outer = line((0, 0), (18, 0)) + arc((18, 0), (18, -22), (18 + 2.24 - 28.13, -11), True) + line((18, -22), (18, -40), (24, -40), (24, -80), (0, -80))
+    middle = 18 - math.sqrt(28 ** 2 - 11 ** 2)
+    outer[1]["centre"] = [middle, -11]
+    job = make_job(outer, 55, 80, [(*o[:3], DNMG) if o[1] == "od_rough" else o for o in SHAFT])
+    records, left, _ = run(job)
+    assert not records[0].get("info", {}).get("skipped")
+    assert_clean(left, job, [(18, -22, 0.6), (18, -40, 0.4)])
+
+
+def test_a_slim_insert_leaves_a_steep_slope_without_touching_it():
+    """At 45 degrees back the rear edge of a neutral insert would cut into a wall of 65 degrees."""
+    neutral = {**CNMG, "catalogue": "V", "insert_angle": 35, "lead_angle": 72.5, "edge_len": 16, "nose_r": 0.4}
+    fall = 7 / math.tan(math.radians(65))
+    outer = line((0, 0), (20, 0), (20, -10), (13, -10 - fall), (13, -30), (20, -30 - fall), (20, -80), (0, -80))
+    outer = [{**s, "feature": t} for s, t in zip(outer, ("F1", "F1", "F2", "F2", "F2", "F1", "F1"))]
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_rough", (-10, -30 - fall), neutral), (1, "od_finish", (-10, -30 - fall), neutral)],
+                   features=[{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-10, -30 - fall], "parent": "F1"}])
+    job["features"]["features"][0]["z"] = [0, -80]
+    for op in job["plan"]["operations"][-2:]:
+        op["features"] = ["F2"]
+    records, left, _ = run(job)
+    assert not records[0].get("info", {}).get("skipped")
+    assert_clean(left, job, [(13, -10 - fall, 0.4), (13, -30, 0.4)])
+    # it leans 12 mm ahead of its tip, 38 mm farther out: no part of it may get into the grip
+    job["plan"]["setups"][0]["holding"]["z"] = [-40, -60]
+    with pytest.raises(turning.Incomplete, match="before the end of its range, where the insert would enter the grip"):
+        turning.make(job["plan"]["operations"][-1], job["tools"]["assignments"][-1], job["tools"]["tools"][-1], job)
+
+
+@pytest.mark.parametrize("over", [False, True])
+@pytest.mark.parametrize("bulge", [0.01, 0.5])
+def test_groove_with_round_walls_that_undercut_the_rims(bulge, over):
+    """The walls start a little beyond square: the insert goes straight down there, and spares the diameters beside it."""
+    r = 12.0
+    down = math.sqrt(r ** 2 - (r - bulge) ** 2)                             # the arcs are widest this far below the rims
+    foot = 20 - down - math.sqrt(r ** 2 - (r - 7) ** 2)
+    outer = [{**s, "feature": "F1"} for s in line((0, 0), (20, 0), (20, -15))]
+    walls = arc((20, -15), (foot, -22 + bulge), (20 - down, -15 + bulge - r), False), arc((foot, -30), (20, -37 + bulge), (20 - down, -37 + r), False)
+    outer += [{**s, "feature": "F2"} for s in walls[0] + line((foot, -22 + bulge), (foot, -30)) + walls[1]]
+    outer += [{**s, "feature": "F1"} for s in line((20, -37 + bulge), (20, -80), (0, -80))]
+    job = make_job(outer, 45, 80, [*SHAFT, (1, "od_groove", (-15, -37 + bulge), GROOVE)],
+                   features=[{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-15, -37 + bulge], "parent": "F1"}])
+    job["features"]["features"][0]["z"] = [0, -80]
+    corners = [(foot, -22 + bulge, 0.3), (foot, -30, 0.3)]
+    job, corners = (swapped(job, 80.0), [(x, -80 - z, n) for x, z, n in corners]) if over else (job, corners)
+    records, left, _ = run(job)
+    told = [k["reason"] for k in records[0].get("info", {}).get("skipped", [])]
+    gouge, uncut = errors(left, section(job["features"]["turned_profile"]), corners)
+    print(f"gouge {gouge:.4f} uncut {uncut:.4f} {told}")
+    assert gouge < GOUGE
+    assert uncut < UNCUT and not told if bulge < 0.02 else 0.3 < uncut < 0.51 and "stays in groove F2" in told[0]
+
+
 def test_long_flat_arc():
     """R300: chords that are too long would look like a cut into the part."""
     rise = 300 - math.sqrt(300 ** 2 - 40 ** 2)

@@ -12,6 +12,7 @@ CLOSE_FOOT = 0.1            # a corner radius this much above the floor's leaves
 FOOT = 0.5                  # corner radius a rest cut may leave at the foot of a wall if no square cutter reaches it
 ROOM = 1.0                  # mm between the holder and the material it stands over
 MISSES = 0.05               # mm: what a grooving insert may leave in a hollow only because it is wide
+FLANK = 2.0                 # degrees between a falling profile and the flank behind the nose; with less, the path keeps off the wall
 SHARP_NOSE = 0.4            # largest fillet that may stay in a turned corner drawn sharp, CONTRACTS.md section 8
 RINGS = 0.9                 # largest tool for a milled bore, as a share of the bore: it has to go down on a helix
 SHAPES = {"rough": {"CNMG": 1.0, "CCMT": 1.0, "DNMG": 0.45, "DCMT": 0.6, "VNMG": 0.2},
@@ -53,6 +54,7 @@ class Job:
         self.fs = [f for f in features["features"] if f["id"] in op["features"]]
         self.kinds, self.refuse, self.advice, self.pitch = list(KINDS[self.type]), None, "", None
         self.rest = op["name"].upper().startswith("AREA_REST")              # only what the first area operation could not reach
+        self.fine = False                                                   # may it be one of the smallest noses, that are weak?
         self.loose = self.tight_places = False                              # material may stay where the cutter is too wide
         self.extra = []                                                     # notes that hold for any tool
         turning = self.type in ("face_turn", "cutoff") or self.type[:3] in ("od_", "id_")
@@ -74,6 +76,8 @@ class Job:
             self._pilot(plan, features)
         if self.type.endswith("groove"):
             self.grooves = sizes = [needs.Groove(f, features) for f in self.fs if f["type"].endswith("groove")]
+            if op.get("info", {}).get("recess") and len(sizes) < len(self.fs):              # a hollow made of steps, tapers and faces
+                sizes.append(needs.Groove(None, features, op))
             self.width = min((g.width for g in sizes if g.width), default=None)
             self.depth = max((g.depth for g in sizes if g.depth), default=None)
             self.round = min((g.round for g in sizes if g.round), default=None)   # a round floor needs a full-radius insert
@@ -89,7 +93,11 @@ class Job:
         elif self.type == "cutoff":
             stock = plan["stock"]
             self.depth = (stock.get("dia", 2 * max(p.radii, default=0)) - stock.get("bore", 0)) / 2
-        elif p.slope >= 89.9:
+        elif p.behind and all(any(o["type"] == self.type and o["setup"] != op["setup"] and f in o["features"] for o in plan["operations"]) for f in p.behind):
+            slope, z = max(p.falls, default=(0.0, None))                    # only the overlap of the two setups: the other one cuts that side
+            p.slope, p.slope_z, p.sharp = slope, z, p.sharp_before
+        self.ahead = p.ahead if self.type in ("od_rough", "od_finish", "id_rough", "id_finish") else 0
+        if self.type.startswith(("od_", "id_")) and not self.type.endswith(("groove", "thread")) and p.slope >= 89.9:
             self.advice = " Turn that wall from the other side, or cut it as a groove."
 
     def _pilot(self, plan, features):
@@ -201,6 +209,10 @@ class Job:
     def relax(self):
         """Nothing fits: may something stay uncut here? In an open area the tight places, in turning what lies behind the widest one."""
         if self.type in ("od_rough", "od_finish", "id_rough", "id_finish"):
+            if self.ahead > self.profile.slope:
+                self.ahead = 0
+                self.extra.append("a higher place in front of this cut keeps the insert from its first part, so material may stay there")
+                return True
             return self._ends_at_the_widest()
         if self.rest:
             self.advice = " A bigger cutter has nothing left to do here: the area operation before has already cut what it can reach."
@@ -265,7 +277,7 @@ class Job:
         if self.type == "face_turn":
             return "face" in info["uses"]
         if self.type in ("od_rough", "od_finish", "id_rough", "id_finish"):
-            return self.type[3:] in info["uses"] and info["shape"] in SHAPES[self.type[3:]]
+            return self.type[3:] in info["uses"] and info["shape"] in SHAPES[self.type[3:]] and (self.fine or t["nose_r"] > info.get("fine", 0))
         if self.type == "chamfer_mill" and info.get("plunge_only"):
             return bool(self.csink)
         if self.type.endswith("groove") and bool(info.get("round")) != bool(self.round):
@@ -296,7 +308,9 @@ class Job:
                 over(t["nose_r"], sharp, f"would leave R{t['nose_r']:g} in a sharp inner corner, and at most R{SHARP_NOSE:g} is accepted"),
                 over(t["nose_r"], p.fillet, f"has a nose radius of {t['nose_r']:g} mm and the smallest inner fillet is {p.fillet or 0:g} mm"),
                 over(p.slope, free, f"clears a fall of {free:g} degrees behind its nose and the profile falls by {p.slope:g} degrees "
-                                    f"at Z{p.slope_z or 0:g}"), *self._bar(t)]
+                                    f"at Z{p.slope_z or 0:g}"),
+                over(self.ahead, free, f"clears {free:g} degrees behind its nose and a higher place in front of the cut needs {self.ahead:g} degrees"),
+                *self._bar(t)]
 
     def _plunge(self, t):
         if self.type.endswith("thread"):
@@ -305,7 +319,8 @@ class Job:
                     over(lo, self.pitch, f"cuts pitches from {lo:g} mm, not {self.pitch:g} mm"), *self._bar(t)]
         misfit = self.type != "cutoff" and not all(g.fits(t["width"], t["nose_r"]) for g in self.grooves)
         stand = getattr(self, "stand", 0) if self.depth <= t["max_depth"] else 0
-        return [(max(0.1, t["width"] / self.width - 1), f"is {t['width']:g} mm wide and the groove is {self.width:g} mm at its floor") if misfit else None,
+        return [(max(0.1, t["width"] / self.width - 1), f"is {t['width']:g} mm wide and " + (
+                    f"the groove is {self.width:g} mm at its floor" if t["width"] > self.width else "the deepest place of the groove has no level floor of that width")) if misfit else None,
                 over(t["nose_r"], getattr(self, "round", None), f"has a radius of {t['nose_r']:g} mm and the floor of the groove has {getattr(self, 'round', 0) or 0:g} mm"),
                 over(stand, t["max_depth"], f"reaches {t['max_depth']:g} mm and the shoulder beside the groove stands {stand:g} mm above its floor"),
                 over(self.depth, t["max_depth"], f"cuts {t['max_depth']:g} mm deep and {self.depth:g} mm is needed"), *self._bar(t)]
@@ -434,7 +449,9 @@ class Job:
             if "bar" in info:                                               # thick, but with room to come off the wall
                 back = t["min_bore"] - 0.1 if info["bar"] == "solid" else (t["min_bore"] + t["shank_dia"]) / 2
                 stiff = t["shank_dia"] ** 4 * (0.9 if info["bar"] == "E" else 1) * (1 if self.bore - back >= 0.8 else 0.1)
-            return SHAPES[use][info["shape"]] * self._nose(t) * stiff * (0.8 if t["lead_angle"] < 90 else 1)
+            fall, free = max(self.profile.slope, self.ahead), 180 - t["lead_angle"] - t["insert_angle"]
+            close = 0.1 if self.type != "face_turn" and fall and free - fall < FLANK else 1           # only if no other insert can take over
+            return SHAPES[use][info["shape"]] * self._nose(t) * stiff * close * (0.8 if t["lead_angle"] < 90 else 1)
         if t["kind"] in ("groove_od", "groove_id", "cutoff"):
             if self.type == "cutoff":
                 return 1 / t["width"]                                       # wastes least material
@@ -489,6 +506,7 @@ class Job:
             text = f"{t['insert_angle']:g} degree insert, nose {t['nose_r']:g} mm"
             text += f" inside the {p.fillet:g} mm fillet" if p.fillet else ""
             text += f", clears the {p.slope:g} degree fall of the profile" if p.slope else ""
+            text += f", passes under the higher place in front of the cut, {self.ahead:g} degrees behind its nose" if self.ahead > p.slope else ""
             return text + (f"; goes into the {self.bore:g} mm hole and reaches {self.deep:g} mm" if "min_bore" in t else "")
         if kind in ("groove_od", "groove_id"):
             if self.round:
