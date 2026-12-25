@@ -128,6 +128,15 @@ class Milled:
 
     # ---- broken edges ----
 
+    def breaks_edge(self, f, cap, wall, slope):
+        """Of faces at 45 degrees to each other, as on an octagon, only the narrow ones are chamfers; all alike, none is. `slope`: how
+        wide a chamfer from this cap to this wall would be. An end of the part is a face, however narrow the land between its chamfers."""
+        if parallel(f.normal, Z) and same(f.level(), self.reach(f.normal)):
+            return False
+        along = np.cross(cap.normal, wall.normal)
+        own, *beside = (float(np.ptp(g.span(np.cross(g.normal, along)))) for g in (f, cap, wall))
+        return own < slope + 0.01 and own < 0.99 * max(beside)
+
     def strip(self, f):
         """(cap, wall, width, depth) if f is a chamfer or rounding between a plane and a wall square to it, else None.
         Width is taken off the plane, depth off the wall."""
@@ -153,8 +162,9 @@ class Milled:
                     width = wall.level() - float(np.max(e.points @ wall.normal))
                 else:
                     width = abs(wall.radius - (e.circle[2] if e.circle else math.inf))
-                if TOL < depth < SMALL + TOL and TOL < width < SMALL + TOL:
-                    return cap, wall, width, depth
+                if not (TOL < depth < SMALL + TOL and TOL < width < SMALL + TOL) or f.kind == "plane" and not self.breaks_edge(f, cap, wall, math.hypot(width, depth)):
+                    continue
+                return cap, wall, width, depth
         return None
 
     def broken_edges(self):

@@ -1001,6 +1001,46 @@ def test_dovetails_with_a_blind_end_across_a_slot_and_in_a_flange():
     assert not r["unrecognised"] and [f["type"] for f in found] == ["od_step", "od_step", "dovetail"]
 
 
+LAYS = {"along Y": np.eye(3), "along X": [[0, -1, 0], [1, 0, 0], [0, 0, 1]], "askew": [[0.8, -0.6, 0], [0.6, 0.8, 0], [0, 0, 1]],
+         "on its side": [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], "standing": [[1, 0, 0], [0, 0, -1], [0, 1, 0]]}
+
+
+def posed(shape, pose):
+    return moved(shape, np.c_[np.array(LAYS[pose], float), np.zeros(3)])
+
+
+def broken_bar(wide, high, leg, corners=4):
+    """A bar along Y whose long edges are broken by 45 degrees: all four, or the two at the top."""
+    w, h = wide / 2, high / 2
+    low = [(-w, -h + leg), (-w + leg, -h), (w - leg, -h), (w, -h + leg)] if corners == 4 else [(-w, -h), (w, -h)]
+    return along_y(*low, (w, h - leg), (w - leg, h), (-w + leg, h), (-w, h - leg))
+
+
+@pytest.mark.parametrize("pose", LAYS)
+def test_an_octagon_has_no_chamfers(pose):
+    for side in (2, 4, 9):                               # also where every face is as narrow as a chamfer
+        r, found = look(posed(broken_bar(side * (1 + math.sqrt(2)), side * (1 + math.sqrt(2)), side / math.sqrt(2)), pose))
+        assert not r["unrecognised"] and not any(f["type"] in ("chamfer", "fillet") for f in found)
+        assert {f.get("side") for f in r["features"] if f["type"] == "flat_face"} >= {"front", "back"}
+
+
+@pytest.mark.parametrize("pose", [p for p in LAYS if p != "standing"])
+@pytest.mark.parametrize("wide, high, leg, corners", [(24, 26, 4, 4), (24, 26, 4, 2), (12, 10, 3.4, 4), (30, 5, 2, 4)])
+def test_of_faces_at_45_degrees_the_narrow_ones_are_chamfers(pose, wide, high, leg, corners):
+    r, found = look(posed(broken_bar(wide, high, leg, corners), pose))
+    broken = [f for f in found if f["type"] == "chamfer"]
+    assert not r["unrecognised"] and len(found) == len(broken) and sum(len(f["faces"]) for f in broken) == corners
+    assert all(close([f["width"], f["depth"], f["angle"]], [leg, leg, 45]) for f in broken)
+    assert {f.get("side") for f in r["features"] if f["type"] == "flat_face"} >= {"front", "back"}
+
+
+def test_narrow_land_between_two_chamfers_is_an_end_face():
+    eye = cad.cut(broken_bar(24, 26, 4), cad.drill(12, (0, 0, 13), DOWN, 26), cone((0, 0, 13), 7, 6, 1), cone((0, 0, -13), 7, 6, 1, (0, 0, 1)),
+                  cad.box(-6, 6, -20, 0, -14, 14))
+    r, found = look(eye)
+    assert sum(f["type"] == "flat_face" for f in r["features"]) >= 2 and {f["width"] for f in found if f["type"] == "chamfer"} == {1, 4}
+
+
 def test_what_is_no_dovetail():
     v = along_y((0, -15), (15 / math.sqrt(3), 0), (-15 / math.sqrt(3), 0), length=90)
     closed = dovetail_groove(40, 10, 60, start=-20, end=20)
