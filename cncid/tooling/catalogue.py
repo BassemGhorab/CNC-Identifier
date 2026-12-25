@@ -9,8 +9,8 @@ from .. import contracts as c
 
 HERE = Path(__file__).parent
 FIELDS = {**c.schemas.TOOL_FIELDS[0], **c.schemas.TOOL_FIELDS[1]}
-LENGTHS = {"dia", "measured_dia", "shank_dia", "neck_dia", "l1", "flute_len", "neck"}         # what `unit` turns into mm
-LISTS = {"dias": "dia", "noses": "nose_r", "corners": "corner_r", "widths": "width"}       # one row, several tools
+LENGTHS = {"dia", "measured_dia", "shank_dia", "neck_dia", "l1", "flute_len", "neck", "tip_dia", "stickout"}  # what `unit` turns into mm
+LISTS = {"dias": "dia", "noses": "nose_r", "corners": "corner_r", "widths": "width", "angles": "point_angle"}       # one row, several tools
 
 
 def _read(name):
@@ -48,7 +48,7 @@ def _length(t, shank):
     kind, l1 = t["kind"], t.pop("l1", None)
     if kind == "dovetail_cutter":
         _cone(t)
-    if t.get("plunge_only"):                                                # a countersink: the cone itself, no more
+    if kind == "chamfer_mill" and "flute_len" not in t:                     # the cone itself, no more
         t["flute_len"] = round((t["dia"] - t["tip_dia"]) / 2 / math.tan(math.radians(t["point_angle"] / 2)), 2)
     if t.get("indexable"):
         pass                                                                # everything is in its row

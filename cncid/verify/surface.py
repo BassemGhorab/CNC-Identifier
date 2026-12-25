@@ -21,6 +21,7 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 
 TARGET = 150000             # points per part, at most 1 per 0.6 mm square
+BESIDE = 0.05               # mm between an edge and its place on a face: with more, the points would lie beside the face
 DEFLECTION = 0.004          # of the mesh that spreads the points; the points themselves are exact
 
 
@@ -300,9 +301,12 @@ def _edges(face, spacing):
         length = np.linalg.norm(np.diff(x, axis=0), axis=1).sum()
         bend = np.arccos(np.clip((tan[1:] * tan[:-1]).sum(1), -1, 1)).sum()
         t = np.linspace(a, b, int(min(2000, max(9, length / spacing, math.sqrt(length * bend * 125)))) + 2)
-        _, tan = along(t)
+        x, tan = along(t)
         q = [pc.Value(float(k)) for k in t]
         pn = _evaluate(face, np.array([[k.X(), k.Y()] for k in q]))
+        beside = np.linalg.norm(pn[:, :3] - x, axis=1).max()
+        if beside > BESIDE:
+            raise ValueError(f"an edge of {describe(face)} lies {beside:.2f} mm beside that face: the solid is not exact enough")
         out[key] = pn[:, :3], pn[:, 3:], np.cross(pn[:, 3:], -tan if edge.Orientation() == TopAbs_REVERSED else tan)
     return {k: v for k, v in out.items() if v}
 

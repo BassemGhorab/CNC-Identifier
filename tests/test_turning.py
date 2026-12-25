@@ -952,6 +952,33 @@ def test_run_out_at_the_floor_of_a_blind_bore(width):
     assert max(p[0] for p in lines) == 19.5 and min(p[2] for p in lines) == -19.97
 
 
+@pytest.mark.parametrize("bare", [True, False])
+def test_a_blind_taper_ends_at_a_floor_that_was_milled_before(bare):
+    """The bar is too thick for the axis: it stops at the foot of the wall if the floor is bare, and is refused if not."""
+    bar = {**CNMG, "tip": [1, -1], "kind": "turn_id", "edge_len": 9, "min_bore": 22, "shank_dia": 20, "stickout": 80}
+    outer = line((16, 0), (30, 0), (30, -45), (0, -45))
+    inner = [{**s, "feature": t} for s, t in zip(line((16, 0), (13, -30), (0, -30)), ("F1", "F2"))]
+    mill = {**CNMG, "kind": "end_mill", "dia": 16}
+    job = make_job(outer, 60, 45, [(1, "bore_mill", (0, -30), mill), (1, "id_rough", (0, -30), bar), (1, "id_finish", (0, -30), bar)],
+                   inner, [{"id": "F2", "type": "bore", "faces": ["f2"], "z": [-30, -30]}])
+    first, *turned = job["plan"]["operations"]
+    del first["z_range"]
+    first.update(mode="mill", dia=25.2 if bare else 22, top=0, bottom=-30, features=["F2"])
+    job["features"]["features"][0].update(type="bore", z=[0, -30])
+    for i, (op, low) in enumerate(zip(turned, (-29.9, -30)), 1):
+        entries = op, job["tools"]["assignments"][i], job["tools"]["tools"][1], job
+        if not bare:
+            with pytest.raises(ValueError, match="would run into the part"):
+                turning.make(*entries)
+            continue
+        cut = [r["p"] for r in turning.make(*entries) if r["rec"] == "line"]
+        assert min(p[2] for p in cut) == pytest.approx(low, abs=1e-3)
+        assert min(p[0] for p in cut) > 12
+    if bare:                                                # the nose touches the taper all the way down
+        off = bar["nose_r"] * (math.hypot(1, 0.1) - 1.1)    # from the sharp tip to the wall
+        assert [16 + 0.1 * p[2] - p[0] for p in cut[:-1]] == pytest.approx([off] * len(cut[:-1]), abs=2e-3)
+
+
 def test_a_middle_range_starts_at_the_rim_and_not_in_a_hollow_beside_the_hub():
     """The profile passes the height of the range twice: on the hub, and on the rim where the work is."""
     outer = [("F1", (0, 0)), ("F1", (10, 0)), ("F1", (10, -15)), ("F1", (22, -15)), ("F1", (23, -4)), ("F1", (26, -4)), ("F1", (26, -8)), ("F2", (25, -9)), ("F2", (25, -25)),

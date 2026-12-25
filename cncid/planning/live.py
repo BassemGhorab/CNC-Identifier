@@ -160,6 +160,24 @@ def at_mouth(f, faces):
     return {**f, "at": [(m.T @ [*(lo + hi)[:2] / 2, mouth]).tolist()], "size": [num(v) for v in (hi - lo)[:2]]}
 
 
+def from_end(f, faces, length):
+    """A notch through a wall, open at an end of the part, that Features sees from the side: from that end its sharp corners are the foot of
+    its walls, which any end mill makes."""
+    own = [g for g in faces if g["id"] in f["faces"]]
+    floor = [g for g in own if "normal" in g and abs(g["normal"][2]) > 0.9999]
+    if f["type"] != "slot" or f.get("corner_r") or not f.get("through") or "dir" not in f or axial(f) or len(f["at"]) != 1 or len(floor) != 1 or not all(
+            "normal" in g and abs(np.dot(g["normal"], f["dir"])) < 1e-4 for g in own):
+        return f
+    up, (lo, hi) = floor[0]["normal"][2], (pick([g["box"][k] for g in own], 0) for k, pick in ((0, np.min), (1, np.max)))
+    mouth, bottom = (hi[2], lo[2]) if up > 0 else (lo[2], hi[2])
+    if abs(mouth - (0 if up > 0 else -length)) > 0.01:
+        return f
+    d = [0.0, 0.0, -1.0 if up > 0 else 1.0]
+    m = frames.plane_from_setup(frames.plane_for(d))[:, :3]
+    return {**{k: v for k, v in f.items() if k != "contour"}, "dir": d, "at": [[*((lo + hi)[:2] / 2).tolist(), float(mouth)]], "floor_r": 0.0,
+            "depth": num(abs(mouth - bottom)), "length": f["depth"], "size": [num(v) for v in np.abs(m @ (hi - lo))[:2]]}
+
+
 def _trace(contour, direction):
     """Points along a contour in their order, arcs included. Arcs are counter-clockwise as seen by the tool."""
     out, axis = [], -np.asarray(direction, float)
@@ -177,9 +195,11 @@ def _trace(contour, direction):
 
 
 class Live:
-    def __init__(self, part, features, side, margin, tap=False, free=math.inf, failed=Failures(), cleared=None):
-        """margin: how far a cleared area may reach past its edges. free: depth to which setup 1 has cut the outside."""
+    def __init__(self, part, features, side, margin, tap=False, free=math.inf, failed=Failures(), cleared=None, close=False):
+        """margin: how far a cleared area may reach past its edges. free: depth to which setup 1 has cut the outside.
+        close: the holder of a small drill that comes tilted may pass near the jaws, if there is nothing else to hold the part by."""
         self.part, self.side, self.margin, self.tap, self.free = part, side, margin, tap, free
+        self.close = close
         self.failed, self.cleared = failed, free if cleared is None else cleared     # so deep the outside is really finished in setup 1
         self.length, self.fs = side.length, {f["id"]: f for f in features["features"]}
         self.box = np.array([part["envelope"]["min"], part["envelope"]["max"]], float)
@@ -304,7 +324,10 @@ class Live:
                 lift = math.sin(math.radians(plane["B"]))
                 deepest = at + (view(at[0])[2] - bottom + point) * d
                 swing = max(0, dia / 2 - RULE["swing"]) if kind == "bore_mill" else 0       # the tool runs round inside the bore
-                low = min(self._side_low(setup, plane, [p], RULE["side_clearance"] + swing) for p in at)
+                room = RULE["side_clearance"]
+                if self.close and kind == "drill" and dia <= RULE["small_drill"]:           # the holder stays outside the hole, so it is higher
+                    room = RULE["small_holder"] - RULE["holder_above"] * math.cos(math.radians(plane["B"])) / lift
+                low = min(self._side_low(setup, plane, [p], room + swing) for p in at)
                 low = min(low, *(frames.point(self.side.matrix[setup], p)[2] - dia / 2 * lift - RULE["cutter_clearance"] for p in deepest))
             return setup, Cut(rank, kind, name, [f["id"]], plane, top, bottom, low, {"dia": num(dia), **more})
 
@@ -839,16 +862,23 @@ class Live:
             room = max(room, self._depth_from_outside(np.array(f["at"][0]), -np.array(f["normal"])) + RULE["into_raw"])
         reach = np.maximum(out * room, 0), np.minimum(out * room, 0)
         reach = tuple(r.max(0) if r.ndim > 1 and i == 0 else r.min(0) if r.ndim > 1 else r for i, r in enumerate(reach))
-        limit = [num(v) for v in (*(seen.min(0)[:2] + reach[1] - self.margin), *(seen.max(0)[:2] + reach[0] + self.margin))]
+        turn = RULE["round_end"] * self._turns(f) * np.array([abs(out[1]), abs(out[0])]) if f.get("info", {}).get("outer") else np.zeros(2)
+        limit = [num(v) for v in (*(seen.min(0)[:2] + reach[1] - self.margin - turn), *(seen.max(0)[:2] + reach[0] + self.margin + turn))]
         top, bottom, more = seen[:, 2].max(), seen[:, 2].min(), {"info": {"limit": limit}}
         hollows = [g["radius"] for g in self.part["faces"] if g["id"] in f["faces"] and g["surface"] == "cylinder" and not g.get("outward", True)
                    and abs(np.dot(g["axis"], f["dir"])) > 0.999]
         room = min([2 * r + 0.1 for r in hollows] + self._opposite(f) + [self.failed.left.get((f["id"], self.front(n)), 99)])
         if room < RULE["wide_gap"]:
             more["info"]["gap"] = num(room)
-        low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(n, plane, corners, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])
+        low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(n, plane, corners, np.ptp(seen[:, 0]) / 2 + turn[0] + RULE["side_reach"])
         return [(n, Cut(AREA_ROUGH, "area_rough", "WALL_ROUGH", [f["id"]], plane, top, bottom, low, {**more, "leave": dict(RULE["leave"])})),
                 (n, Cut(AREA_FINISH, "area_finish", "WALL_FINISH", [f["id"]], plane, top, bottom, low, more))]
+
+    def _turns(self, f):
+        """How far a round wall turns away from its middle: 0 for a flat one, 1 for a quarter turn to each side. There the cutter stands beside its end."""
+        own = [g for g in self.part["faces"] if g["id"] in f["faces"] and g["surface"] == "cylinder"]
+        across = np.abs(np.cross(f["normal"], f["dir"]))
+        return max((min(1, np.subtract(g["box"][1], g["box"][0]) @ across / (2 * g["radius"])) for g in own), default=0)
 
     def _opposite(self, f):
         """[distance] from an upright flat wall to those that look at it over a gap which a cutter has to get into."""

@@ -16,7 +16,7 @@ from OCP.TCollection import TCollection_AsciiString as Text
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopoDS import TopoDS
 
-from .canonical import TOL, recover
+from .canonical import ASTRAY, TOL, astray, recover
 from .measure import Mesh, explore, faces_of, rough_volume
 
 for _printer in list(Message.DefaultMessenger_s().Printers()):
@@ -119,7 +119,8 @@ def _body(reader, name, strict=False):
                                 if faces else ", only wires or points") + ": export the part as a solid body")
         warnings.append(f"the file holds {len(faces)} surfaces and no solid; they were sewn into one")
     valid = BRepCheck_Analyzer(solid).IsValid()
-    solid, found, rebuilt = recover(solid) if valid else (solid, 0, False)
+    solid, found, rebuilt = recover(solid) if valid or _astray(solid) > ASTRAY else (solid, 0, False)
+    valid = valid or rebuilt
     if found:
         warnings.append(f"{found} faces stored as splines are planes, cylinders, cones, spheres or tori within {TOL} mm"
                         + ("" if rebuilt else ", but the solid could not be rebuilt on them: they stay free-form"))
@@ -135,12 +136,16 @@ def _body(reader, name, strict=False):
         raise Damaged(f"{name}: {DAMAGED}")
     if opening > 0.01 or not valid:
         warnings.append("the check of the solid found small faults, but it is closed: compare the volume with the drawing")
-    gap = max(BRep_Tool.Tolerance_s(TopoDS.Edge(e)) for e in explore(solid, TopAbs_EDGE))
+    gap = max(_astray(solid), *(BRep_Tool.Tolerance_s(TopoDS.Edge(e)) for e in explore(solid, TopAbs_EDGE)))
     if gap > GAP:
         raise GeometryError(f"{name}: faces of the solid miss each other by {gap:.2f} mm; the limit is {GAP} mm")
     if gap > 0.01:
         warnings.append(f"faces of the solid miss each other by up to {gap:.3f} mm: the file is not exact")
     return solid, mesh, warnings
+
+
+def _astray(solid):
+    return max(map(astray, faces_of(solid)))
 
 
 def _sewn(faces):

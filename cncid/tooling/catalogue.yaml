@@ -21,10 +21,14 @@
 #   [M] MISUMI page of TSC-PEM4LB end mills              read by a web tool, twice, with the same result
 #   [RL] Redline Tools dovetail cutters, pages 442 to 445 and 464         checked
 #   [HT] Haas Tooling product pages 03-1105 to 03-1108                   checked
+#   [RC] Redline Tools chamfer mills, pages 446 to 449                   checked
+#   [SO] Somma Tool catalogue page 89, six flute countersinks            checked
+#   [MC] McMaster-Carr page of Melin six flute countersinks, 82 degrees  read by a web tool
 #   UNVERIFIED = from memory or our own choice; check against the tool in the drawer before relying on it.
 
 # Length of a DIN 6535 shank that sits in the holder. Follows from l1 - l3 of all the [G] end mills.
-shank_length: {3: 28, 4: 28, 5: 28, 6: 36, 8: 36, 10: 40, 12: 45, 14: 45, 16: 48, 18: 48, 20: 50, 25: 56, 32: 60}
+shank_length: {3: 28, 4: 28, 5: 28, 6: 36, 8: 36, 10: 40, 12: 45, 14: 45, 16: 48, 18: 48, 20: 50, 25: 56, 32: 60,
+               3.175: 28, 4.7625: 28, 6.35: 36, 7.9375: 36, 9.525: 40, 12.7: 45}        # inch shanks [RC]: own choice, as the metric ones
 
 # [shank up to, outside diameter of the nut]: ER16 ER20 ER25 ER32 ER40. UNVERIFIED, from memory
 holders: [[10, 28], [13, 34], [16, 42], [20, 50], [100, 63]]
@@ -469,6 +473,23 @@ families:
     common: {kind: chamfer_mill, point_angle: 60, tip_dia: 0, flutes: 4, spare: true}
     fields: [dia, shank_dia, l1, flute_len]
     rows: [[4, 4, 50, 3.5], [6, 6, 57, 5.2], [8, 8, 63, 7], [10, 10, 72, 8.7], [12, 12, 83, 10.4]]
+
+  # ---- for American screws and rivets (82, 100 degrees) and drawn 120 degree rims, in inches
+  # Solid carbide [RC]; the flat at the tip is printed, 3/16 and 5/16 are the double-ended ones, of which one end is used
+  - id: "CHAMFER_D{dia}_{point_angle}"
+    name: "D{dia}_CHAMFER_{point_angle}"
+    common: {kind: chamfer_mill, unit: 25.4}
+    fields: [angles, dia, shank_dia, tip_dia, l1, flutes]
+    rows: [[[82, 100, 120], 0.125, 0.125, 0.02, 1.5, 4], [[82, 100, 120], 0.1875, 0.1875, 0.028, 2.5, 2], [[82, 100, 120], 0.25, 0.25, 0.044, 2.5, 4],
+           [[82, 100, 120], 0.3125, 0.3125, 0.06, 2.5, 2], [[82, 100, 120], 0.375, 0.375, 0.06, 2.5, 4], [[82, 100, 120], 0.5, 0.5, 0.08, 3, 4]]
+  # HSS countersinks [SO], held on the whole shank: stickout is the overall length less that of the shank. That page prints no
+  # tip: tip_dia is the smallest hole that [MC] gives for the same bodies at 82 degrees. For this maker and for 100 and 120 it is UNVERIFIED
+  - id: "CSINK_D{dia}_{point_angle}"
+    name: "D{dia}_COUNTERSINK_{point_angle}"
+    common: {kind: chamfer_mill, flutes: 6, plunge_only: true, assumed: true, unit: 25.4}
+    fields: [angles, dia, tip_dia, stickout, shank_dia]
+    rows: [[[82, 100, 120], 0.25, 0.046, 0.75, 0.1875], [[82, 100, 120], 0.375, 0.078, 0.875, 0.25], [[82, 100, 120], 0.5, 0.109, 1, 0.375],
+           [[82, 100, 120], 0.625, 0.125, 1.25, 0.375], [[82, 100, 120], 0.75, 0.156, 1.375, 0.5], [[82, 100, 120], 1, 0.203, 1.5, 0.5]]
 
   # ---- T-slot cutters, DIN 851 [Z], plus the 19 and 22 in-between sizes. `slot` = nominal DIN 650 slot; reach = l3
   - id: "TSLOT_D{dia}_W{width}"

@@ -8,14 +8,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from OCP.BRep import BRep_Builder
+from OCP.BRep import BRep_Builder, BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon, BRepBuilderAPI_NurbsConvert,
                                 BRepBuilderAPI_Transform)
 from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeCone, BRepPrimAPI_MakeSphere
 from OCP.GeomAbs import GeomAbs_C1
-from OCP.gp import gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Quaternion, gp_Trsf, gp_Vec
 from OCP.Interface import Interface_Static
+from OCP.STEPControl import STEPControl_Writer
 from OCP.ShapeCustom import ShapeCustom, ShapeCustom_RestrictionParameters
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID
 from OCP.TopLoc import TopLoc_Location
@@ -411,6 +414,66 @@ def test_approximated_splines(tmp_path):
     assert_same_geometry(first, part.data, area=0.1)
     kinds = {str(BRepAdaptor_Curve(TopoDS.Edge(e)).GetType()).split("_")[-1].split(":")[0] for e in build.explore(part.shape, TopAbs_EDGE)}
     assert kinds == {"Line", "Circle"}                                  # the edges too
+
+
+def bare(shape, path):
+    """A file without 2D curves, as many CAD systems write it: the reader has to draw them itself."""
+    STEPControl_Writer()                                            # the setting is not known before
+    assert Interface_Static.SetIVal_s("write.surfacecurve.mode", 0)
+    try:
+        return write(shape, path)
+    finally:
+        Interface_Static.SetIVal_s("write.surfacecurve.mode", 1)
+
+
+def ball(tilt, at=(0, 0, 2), r=16.0):
+    a = math.radians(tilt)
+    return BRepPrimAPI_MakeSphere(gp_Ax2(gp_Pnt(*at), gp_Dir(0.8 * math.sin(a), 0.6 * math.sin(a), math.cos(a))), r).Shape()
+
+
+def highest(part, surface):
+    """Of the triangles on all faces of a kind, as every later stage sees them."""
+    BRepMesh_IncrementalMesh(part.shape, 0.004, False, 0.2, True)
+    out = []
+    for f in part.data["faces"]:
+        if f["surface"] == surface:
+            t = BRep_Tool.Triangulation_s(part.faces[f["id"]], TopLoc_Location())
+            out += [t.Node(i).Z() for i in range(1, t.NbNodes() + 1)]
+    return max(out)
+
+
+@pytest.mark.parametrize("tilt", [0, 30, 60, 75, 80, 82, 85, 90, 120])
+def test_ball_shaped_hollow_whose_pole_lies_anywhere(tilt, tmp_path):
+    """The reader's 2D curve of the rim was up to 3.7 mm wrong near the pole, or the file was refused as damaged."""
+    plain = clean(cut(box(-20, 20, -20, 20, -20, 0), ball(tilt)))
+    cap = 2 * math.pi * 16 * 14
+    splines = BRepBuilderAPI_NurbsConvert(clean(cut(box(-20, 20, -20, 20, -20, 0), ball(0))), True).Shape()
+    for path in (bare(plain, tmp_path / "a.stp"), write(splines, tmp_path / "b.stp", tumbled(tilt)[0]),
+                 bare(BRepBuilderAPI_Transform(plain, tumbled(tilt)[0], True).Shape(), tmp_path / "c.stp")):
+        part = geometry.load(path)
+        assert [f["area"] for f in part.data["faces"] if f["surface"] == "sphere"] == [pytest.approx(cap, abs=0.01)]
+        assert part.data["volume"] == pytest.approx(40 * 40 * 20 - math.pi * 14 ** 2 * (48 - 14) / 3, rel=1e-6)
+        assert max(map(canonical.astray, part.faces.values())) < 1e-4 and highest(part, "sphere") < 1e-4
+        assert not any("damage" in w or "miss" in w for w in part.data.get("warnings", []))
+
+
+@pytest.mark.parametrize("tilt", [0, 45, 80, 90])
+def test_other_faces_near_a_pole_or_a_tip(tilt, tmp_path):
+    a, block = math.radians(tilt), box(-20, 20, -20, 20, -20, 0)
+    tip = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, -3), gp_Dir(0.8 * math.sin(a), 0.6 * math.sin(a), math.cos(a) + 0.3)), 0.0, 9.0, 9.0).Shape()
+    stud = cut(fuse(block, drill(8, (0, 0, 20), DOWN, 30), ball(tilt, (0, 0, 16), 8.0)), box(-20, 20, -20, 20, 21, 40))
+    for shape in (cut(block, ball(tilt), drill(5, (3, 2, 0), DOWN, 25)), cut(block, ball(tilt, (18, 17, 2))), cut(block, tip), stud):
+        shape = clean(shape)
+        part = geometry.load(bare(shape, tmp_path / "p.stp"))
+        assert part.data["volume"] == pytest.approx(measure.volume_and_centroid(shape)[0], rel=1e-6)
+        assert len(part.faces) == len(build.explore(shape, TopAbs_FACE)) and max(map(canonical.astray, part.faces.values())) < 1e-3
+
+
+def test_a_solid_whose_edges_run_beside_themselves_is_refused(tmp_path, monkeypatch):
+    path = bare(clean(cut(box(-20, 20, -20, 20, -20, 0), ball(85))), tmp_path / "p.stp")
+    monkeypatch.setattr(step, "recover", lambda solid: (solid, 0, False))
+    with pytest.raises(geometry.GeometryError, match=r"miss each other by [1-9]\.\d+ mm"):
+        geometry.load(path)
 
 
 def test_nearly_a_cylinder_stays_free_form():

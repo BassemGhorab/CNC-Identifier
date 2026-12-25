@@ -12,7 +12,7 @@ from operator import itemgetter
 import numpy as np
 
 from .common import EPS, FAULTS, Failures, SIZES, Operations, Side, at_least, best_of, clear_of_jaws, end_of, num, standard, tip
-from .live import AREA_FINISH, AREA_ROUGH, POCKET, Cut, Live, Refuse, as_wall, at_mouth, axial, is_closed, is_drilled, upright
+from .live import AREA_FINISH, AREA_ROUGH, POCKET, Cut, Live, Refuse, as_wall, at_mouth, axial, from_end, is_closed, is_drilled, upright
 
 RULE = SIZES["turning"]
 MILL = SIZES["milling"]
@@ -44,6 +44,15 @@ def _bulge(seg):
     top = r0 + math.hypot(a - r0, za - z0)
     swells = min(za, zb) + 0.05 < z0 < max(za, zb) - 0.05 and max(r for r, _ in _points(seg)) > max(a, b) + 0.005 and top > max(a, b) + 0.005
     return ((top, z0), math.degrees(math.asin(min(1, max(abs(za - z0), abs(zb - z0)) / (top - r0))))) if swells else None
+
+
+def _throat(seg):
+    """The narrowest point (radius, z) of an arc between its ends, or None."""
+    if seg["kind"] == "line":
+        return None
+    (a, za), (b, zb), (r0, z0) = seg["from"], seg["to"], seg["centre"]
+    low = r0 - math.hypot(a - r0, za - z0)
+    return (low, z0) if min(za, zb) + 0.05 < z0 < max(za, zb) - 0.05 and EPS < low < min(a, b) - 0.005 and min(r for r, _ in _points(seg)) < min(a, b) else None
 
 
 def _tip_angle(points):
@@ -81,30 +90,36 @@ def _without(span, taken):
 
 
 class Turning:
-    def __init__(self, part, features, radius, front_first, tap, failed=Failures(), early=False):
+    def __init__(self, part, features, radius, front_first, tap, failed=Failures(), early=False, close=False, whole=False):
         """early: whatever goes through or stands at the side is cut in setup 1, partly in raw stock if need be, so that nothing
-        deep is left for the short grip of setup 2."""
-        self.failed, self.early = failed, early
+        deep is left for the short grip of setup 2. close: tilted drills may come near the jaws.
+        whole: setup 1 turns the outside from end to end, grooving behind the largest diameter; only the last face and its edge are left."""
+        self.failed, self.early, self.whole = failed, early, whole
         self.length, self.radius = -part["envelope"]["min"][2], radius
         self.side = Side(self.length, front_first)
         self.fs = {f["id"]: f for f in features["features"]}
         self.why, self.notes, self.low = {}, [], {1: [], 2: []}         # low: heights in the setup frame that the jaws stay below
         self.bars = {1: [], 2: []}                              # the same, how deep boring bars cut
         self.slim, self.bulges = {}, {}
-        self.outer, self.inner = (self._walk(features["turned_profile"].get(k, [])) for k in ("outer", "inner"))
+        self.outer, self.inner = (self._walk(features["turned_profile"].get(k, []), k == "inner") for k in ("outer", "inner"))
         ends = {e: [i for i, f in self.fs.items() if end_of(f, self.length) == e] for e in ("front", "back")}
         self.ends = {1: ends[self.side.first], 2: ends[self.side.second]}
         self._outside()
-        self.live = Live(part, features, self.side, 1.0, tap, math.inf if early else -self.cut_end[1], failed, -self.cut_end[1])
+        self.live = Live(part, features, self.side, 1.0, tap, math.inf if early else -self.cut_end[1], failed, -self.cut_end[1], close)
         self._inside()
         self._live()
         self._hold()
 
-    def _walk(self, segments):
+    def _walk(self, segments, inside=False):
         """[(feature, points)] in the local frame, from the end of setup 1 to the other."""
         out, highest = [], max((max(r for r, _ in _points(s)) for s in segments), default=0)
         for s in segments:
-            points, (top, steep) = _points(s), _bulge(s) or (None, 0)
+            points, (top, steep), waist = _points(s), _bulge(s) or (None, 0), _throat(s) if inside else None
+            if waist:                                           # two halves, one for each end
+                up = s["from"][1] > s["to"][1]
+                halves = [p for p in points if (p[1] > waist[1]) == up] + [waist], [waist] + [p for p in points if (p[1] < waist[1]) == up]
+                out += [(s.get("feature"), [(r, self.side.z(z)) for r, z in half]) for half in halves]
+                continue
             if top:                                             # two halves, where the arc is the widest place or falls too steeply for one tool
                 zs = sorted((s["from"][1], s["to"][1]), reverse=True)
                 halves = [p for p in points if p[1] > top[1] + EPS] + [top], [top] + [p for p in points if p[1] < top[1] - EPS]
@@ -280,6 +295,11 @@ class Turning:
 
     def _outside(self):
         parts, meet = self._split(self.outer, 1)
+        if self.whole:
+            last = next((k for k in range(len(self.outer), 0, -1) if not self._is(self.outer[k - 1][0], ("od_chamfer", "od_fillet"))
+                         and self.outer[k - 1][0] not in self.ends[2]), 0)
+            meet = self.outer[last][1][0][1] if last < len(self.outer) else -self.length
+            parts = {1: self.outer[:last], 2: [(fid, points[::-1]) for fid, points in self.outer[last:][::-1]]}
         self.steps, self.od, self.od_grooves = parts[1], {}, {}
         for n in (1, 2):
             self.od[n], self.od_grooves[n] = self._surfaces(n, parts[n], 1, OUTSIDE, "od_groove", RULE["recess_depth"])
@@ -318,6 +338,11 @@ class Turning:
                     run = run[1:]
                 if not run:
                     continue
+                back = [(fid, points[::-1]) for fid, points in run[::-1]]
+                if run[0][1][0][0] < min(r for _, points in back for r, _ in points[:-1]) - EPS:
+                    # it widens from the first end on: setup 2 sees it all
+                    self._bore(2, back, [], -self.length)
+                    continue
                 parts, meet = self._split(run, -1)
                 self._bore(1, parts[1], parts[2], meet)
             else:
@@ -327,7 +352,8 @@ class Turning:
     def _bore(self, n, near, far=None, meet=None):
         """near: what setup n sees of the bore; far: what is left for the other setup if the bore goes through."""
         through = far is not None
-        if not through and not any(self._is(i, ("bore",)) for i, _ in near):       # only the edge of a hole that is drilled by itself
+        floor = near[-1][0] if not through and self._cup(near) else None            # of a taper that ends there; milled or drilled like that of a bore
+        if not through and not floor and not any(self._is(i, ("bore",)) for i, _ in near):       # only the edge of a hole that is drilled by itself
             dish = {fid for fid, points in near if min(r for r, _ in points) < EPS and self._is(fid, ("id_fillet",))
                     and max(points)[1] != min(points)[1]}       # not the line that only closes the profile
             for fid in dish:
@@ -343,13 +369,14 @@ class Turning:
         smallest = 2 * min(r for fid, points in near for r, _ in points if r > EPS and not self._narrow(fid))
         if not through:                                         # not the edge of a rounded floor
             smallest = min((self.fs[i]["dia"] for i, _ in near if self._is(i, ("bore",)) and "dia" in self.fs[i]), default=smallest)
+        smallest -= 0.5 if floor else 0                         # the bar that comes after it rounds the corner a little
         rounding = next((i for i, points in near if self._is(i, ("id_fillet",)) and any(r < smallest / 2 - EPS for r, _ in points)
                          and any(r > smallest / 2 - 0.01 for r, _ in points)), None)
-        owner = next((i for i, _ in near if self._is(i, ("bore",)) and abs(self.fs[i].get("dia", 0) - smallest) < 0.01),
+        owner = floor or next((i for i, _ in near if self._is(i, ("bore",)) and abs(self.fs[i].get("dia", 0) - smallest) < 0.01),
                      next((i for i, _ in near if i), None))
         point = None if through else self._point(near, smallest)
         near, cone = [p for p in near if p[0] != point] if point else near, near[-1][1]
-        mill = not through and not point and self._is(owner, ("bore",))       # a bar has no room to face a floor to its centre
+        mill = not through and not point and (floor or self._is(owner, ("bore",)))       # a bar has no room to face a floor to its centre
         edge = next((k for k, (i, points) in enumerate(near) if mill and self._is(i, EDGES) and max(points)[0] < smallest / 2 - EPS
                      and i != rounding), None)
         sunk = [p for p in near[edge:] if self._is(p[0], EDGES)] if edge else []      # of a smaller hole in the floor: countersunk
@@ -357,15 +384,17 @@ class Turning:
         most = RULE["deep_bore"] if smallest >= RULE["min_bored"] else MILL["deep_hole"]
         deep_bore = through and smallest <= RULE["max_drilled"] and (
             self.length > smallest * most or self.failed(("drill", "id_rough", "id_finish"), owner))
-        to_size = point or through and (smallest < RULE["min_bored"] or deep_bore)
+        round_ = self._is(owner, ("bore",)) and abs(self.fs[owner].get("dia", 0) - smallest) < 0.01     # else the narrowest place is on a cone or an arc:
+        to_size = point or through and round_ and (smallest < RULE["min_bored"] or deep_bore)           # a smaller drill, and a bar for the shape
         flat_floor = None
         halves = deep_bore and not self.failed(("drill",), owner, None, half=True)
         if halves:
             end = self.length / 2 + MILL["halves_meet"]
-            dia, deep = num(smallest), end
+            dia, deep = num(smallest) if to_size else self._pilot(smallest), end
+            end = end if to_size else self.length + RULE["bore_overrun"]
         elif through:
             end = self.length + RULE["bore_overrun"]
-            dia = num(smallest) if to_size else min(RULE["max_pilot"], math.floor(smallest - 2))
+            dia = num(smallest) if to_size else self._pilot(smallest)
             deep = end if to_size else end + RULE["bar_overrun"][0]
         elif mill and not rounding and self._sized(n, owner, smallest, max(-self._z(n, z) for _, points in near for _, z in points) + self.start[n]):
             end = max(-self._z(n, z) for _, points in near for _, z in points)
@@ -441,6 +470,19 @@ class Turning:
                 self._sink(n, fid, points)
             else:
                 self._turn_edge(n, fid, points)
+
+    def _cup(self, near):
+        """Is this a tapered hollow with a flat floor of its own, and no hole goes on from there?"""
+        fid, points = near[-1]
+        return self._is(fid, ("face", "flat_face")) and min(points)[0] < EPS and max(points)[1] == min(points)[1] and not any(
+            self._is(i, ("bore",)) for i, _ in near) and any(self._is(i, ("id_taper", "id_fillet")) for i, _ in near) and not any(
+            f["type"] == "hole" and axial(f) and any(math.hypot(*p[:2]) < EPS for p in f.get("at", [])) for f in self.fs.values())
+
+    @staticmethod
+    def _pilot(narrow):
+        """The drill before a boring bar: so much smaller that the bar has something to cut, and wide enough to let it in."""
+        return min(RULE["max_pilot"], next((d for d in (math.floor(narrow - 2), math.floor(2 * (narrow - 0.8)) / 2) if d >= RULE["min_bar"]),
+                                           math.floor(5 * (narrow - 0.4)) / 5))
 
     def _dish(self, n, fid, near):
         """A hollow that closes on the axis in an arc: no bar gets in, a ball does."""
@@ -572,7 +614,7 @@ class Turning:
             rims.append((max(zs), min(zs), cuts[0][0]))
             if cuts[0][0] == 1:
                 self.occupied.append((max(zs), min(zs)))
-        for f in sorted((at_mouth(f, self.live.part["faces"]) for f in fs), key=lambda f: (f["type"] == "hole", "parent" in f, -f.get("dia", 0))):
+        for f in sorted((from_end(at_mouth(f, self.live.part["faces"]), self.live.part["faces"], self.length) for f in fs), key=lambda f: (f["type"] == "hole", "parent" in f, -f.get("dia", 0))):
             try:
                 if f["id"] in done:
                     continue
@@ -718,7 +760,9 @@ class Turning:
         if spare > 2 * allowance:
             notes.append(f"The {spare:g} mm at the {side.second} are there to hold the bar and to keep the tools clear of the chuck; saw most of it "
                          "off before setup 2, and shorten the first facing cut to match.")
-        notes.append(f"Setup 1 holds the raw bar in a three-jaw chuck and machines the {side.first} end past the largest diameter.")
+        notes.append("Setup 1 holds the raw bar in a three-jaw chuck and machines " + (
+            f"all but the {side.second} face and its edge, as there is too little to hold the part by for more." if self.whole else
+            f"the {side.first} end past the largest diameter."))
         if -self.raw > RULE["max_overhang"] * self.dia:
             notes.append("The bar sticks far out of the chuck in setup 1; support it with a tailstock.")
 
@@ -762,7 +806,12 @@ class Turning:
         if not found and not (broken and tight):
             found = [((0,), self._grip(tight or broken, not tight))]
         best = max(found)[1] if found else None
-        return best or (self._shaped_grip(limit) if broken == tight else None)
+        best = best or (self._shaped_grip(limit) if broken == tight else None)
+        if not best and self.whole and broken == tight:         # only the last face is left to cut: a thin flange in soft jaws will do
+            thin = [(front - back, (False, False, r, [num(front), num(back)], front - back)) for r, lands in self._lands(True) for front, back in lands
+                    if front - back >= RULE["least_flange"] - EPS and back >= max(limit, self.reach + RULE["jaw_clearance"][1]) - EPS]
+            best = max(thin)[1] if thin else None
+        return best
 
     def _shaped_grip(self, limit):
         """A finished cone, arc or waist for soft jaws that are bored to its shape, where no cylinder can be held."""
@@ -878,14 +927,15 @@ def plan(part, features, tap=False, failed=Failures()):
     box = part["envelope"]
     radius = box["radius"] if box["kind"] == "cylinder" and "radius" in box else math.hypot(
         *(max(abs(box["min"][i]), abs(box["max"][i])) for i in (0, 1)))
-    def way(first, early=False):
-        made = Turning(part, features, radius, first, tap, failed, early=early)
+    def way(first, **more):
+        made = Turning(part, features, radius, first, tap, failed, **more)
         return made.quality(), bool(made.grip), made.plan()
 
     best = best_of([lambda f=f: way(f) for f in (True, False)], itemgetter(0))
-    if not best[1]:
-        try:
-            best = max(best, best_of([lambda f=f: way(f, True) for f in (True, False)], itemgetter(0)), key=itemgetter(0))
-        except FAULTS:
-            pass                                                # the first way stands
+    for more in ({"early": True}, {"close": True}, {"whole": True}):
+        if not best[1]:
+            try:
+                best = max(best, best_of([lambda f=f: way(f, **more) for f in (True, False)], itemgetter(0)), key=itemgetter(0))
+            except FAULTS:
+                pass                                            # the first way stands
     return best[2]

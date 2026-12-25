@@ -296,7 +296,8 @@ class Cut:
 
     def over_the_hole(self, chain):
         """A bore's floor ends at a hole that is there already, and the path goes on along its wall; without one, at the axis.
-        What comes after the axis is a bore from the other end."""
+        What comes after the axis is a bore from the other end. A closed floor of another operation that is bare already,
+        from the axis to within the nose of the wall, is left alone: the path ends at the foot of the wall."""
         i = next((i for i, s in enumerate(chain) if abs(s.b.real) + abs(s.a.imag - s.b.imag) < 1e-6), None)
         if not self.inside or i is None:
             return chain
@@ -306,6 +307,11 @@ class Cut:
         if x < -0.5:
             edge = complex(x, s.a.imag)
             chain[-1:] = [s._replace(b=edge)] * (abs(edge - s.a) > 1e-3) + [Seg(edge, edge - 1000j)]
+        elif i and s.tag not in self.op["features"] and s.a.real + self.nose < 0:
+            z = s.a.imag
+            if self.stock.intersection(shapely.box(s.a.real + self.nose, z + 1e-3, 0, z + 0.1)).area < 1e-3:
+                self.floor = max(self.floor, z + self.op.get("leave", {}).get("z", 0))
+                chain[-1] = Seg(s.a, s.a - 1000j)
         return chain
 
     def rolled(self, chain):

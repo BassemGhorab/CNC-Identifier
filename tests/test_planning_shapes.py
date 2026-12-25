@@ -787,3 +787,62 @@ def test_the_floor_between_two_horns_is_cut_from_the_end(tmp_path):
     horns = cad.cut(cad.box(-40, 40, -40, 40, -12, 1), *[cad.box(x - 6, x + 6, -6, 6, -13, 2) for x in (-14, 14)])
     ops = planned(cad.cut(cad.turned([(0, 0), (17, 0), (17, -30), (22, -30), (22, -40), (0, -40)]), horns), tmp_path)
     assert any(o["type"] == "area_finish" and o["plane"]["B"] == 0 and o["bottom"] == -12 for o in ops)
+
+
+@pytest.mark.parametrize("bore, dias", [
+    ([(9, -30), (6, -12), (8, 0)], [10]),                       # two cones that meet: a bar from each end
+    ([(6, -30), (8, 0)], [10]),
+    ([(12, -30), (15, 0)], [22])])
+def test_a_bore_that_is_narrowest_on_a_cone_is_drilled_smaller_and_bored(tmp_path, bore, dias):
+    ops = planned(cad.turned([(20, 0), (20, -30), *bore]), tmp_path)
+    assert [o["dia"] for o in ops if o["type"] == "drill"] == dias
+    cones = {tuple(o["features"]) for o in ops if o["type"] == "id_finish"}
+    assert len(cones) == len(bore) - 1 and cones == {tuple(o["features"]) for o in ops if o["type"] == "id_rough"}
+
+
+def test_a_cone_is_bored_from_its_wide_end(tmp_path):
+    ops = planned(cad.turned([(20, 0), (20, -30), (8, -30), (5.8, 0)]), tmp_path)
+    bored = [o["z_range"] for o in ops if o["type"].startswith("id_")]
+    assert len(bored) == 2 and all(a == -30 and b > 0 for a, b in bored)
+
+
+def test_an_arc_is_bored_to_its_throat_from_both_ends(tmp_path):
+    ops = planned(cad.cut(cad.turned([(0, 0), (25, 0), (25, -40), (0, -40)]), cad.cut(cad.drill(33, (0, 0, 0), DOWN, 41), torus(48, -20, 36))), tmp_path)
+    assert [o["dia"] for o in ops if o["type"] == "drill"] == [22] and [o["setup"] for o in ops if o["type"] == "id_finish"] == [1, 2]
+
+
+def test_a_blind_cone_gets_a_flat_floor_first(tmp_path):
+    ops = planned(cad.turned([(0, -30), (13, -30), (16, 0), (30, 0), (30, -50), (0, -50)]), tmp_path)
+    inside = [(o["type"], o.get("dia")) for o in ops if o["type"] in ("drill", "bore_mill", "id_rough", "id_finish")]
+    assert inside == [("drill", 23), ("bore_mill", 25.5), ("id_rough", None), ("id_finish", None)]
+
+
+def test_a_thin_stepped_ring_is_turned_in_one_clamping(tmp_path):
+    """A spring retainer: no step is long enough to hold it by, and its cone is wide at the end that would come second."""
+    steps = [(5.649, 0), (9.25, 0, "c", 0.5), (9.25, -4.5, "r", 0.8), (12.5, -4.5, "c", 0.5), (12.5, -8, "r", 0.8), (16, -8, "c", 0.5), (16, -11, "c", 0.5), (7, -11)]
+    data, features = _loaded(cad.turned(steps), tmp_path)
+    plan = make_plan(data, features)
+    assert plan["not_planned"] == [] and any(o["name"] == "OD_RECESS" for o in plan["operations"])
+    assert {o["type"] for o in plan["operations"] if o["setup"] == 2} <= {"face_turn", "od_rough", "od_finish"}
+
+
+def test_ports_that_lean_do_not_keep_the_jaws_off_a_short_spigot(tmp_path):
+    """The holder of a small drill stays above its hole. The notches in the spigot are cut from its end, so that their corners get sharp."""
+    k = 9 * math.tan(math.pi / 6)
+    head = [(0, -2), (20, -2), (20, 0), (35 - k, 0), (35 - k, -3), (35, -12), (38, -12), (38, -17), (30, -17), (30, -22), (27, -22), (27, -6), (8, -6), (8, -20), (0, -20)]
+    r, c = 35 - 4.5 * math.tan(math.pi / 6), math.cos(math.pi / 6)
+    ports = [cad.drill(2.2, (r * math.cos(a), r * math.sin(a), -7.5), (-c * math.cos(a), -c * math.sin(a), -0.5), 8) for a in (0.2, 1.8, 3.4, 5)]
+    data, features = _loaded(cad.cut(cad.turned(head), *ports, cad.box(-31, -20, -2.5, 2.5, -23, -18)), tmp_path)
+    plan = make_plan(data, features)
+    ops = plan["operations"]
+    assert plan["not_planned"] == [] and sum(o["name"] == "TILTED_DRILLING" for o in ops) == 4
+    notch = [o for o in ops if o["name"].startswith("SLOT")]
+    assert len(notch) == 2 and all(o["plane"]["B"] == 0 and o["bottom"] == -4 for o in notch)
+
+
+def test_a_round_nose_gets_room_beyond_its_ends(tmp_path):
+    """The peen of a hammer: raw stock still stands over the slope that is cut from the other side."""
+    peen = cad.prism([(-30, 0), (0, 0), (0, -26), (-30, -26), (-50, -16, "r", 3), (-50, -10, "r", 3)], (0, 12, 0), (1, 0, 0), (0, -1, 0), 24)
+    data, features = _loaded(cad.fuse(peen, cad.box(-1, 40, -12, 12, -26, 0)), tmp_path)
+    nose = [o for o in make_plan(data, features)["operations"] if o["name"].startswith("WALL")]
+    assert nose and all(o["info"]["limit"][2] - o["info"]["limit"][0] > 16 for o in nose)

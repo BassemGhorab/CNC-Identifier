@@ -21,6 +21,7 @@ turning:
   held_slope: 25        # soft jaws bored to the shape hold a cone or an arc up to this slope against the axis, in degrees ...
   held_groove: 5        # ... or a waist from this width on ...
   least_shaped: 2.5     # ... if they touch it over at least this length, and a quarter of its radius
+  least_flange: 2       # a flange this thick is held in soft jaws if only the last face is left to cut
   max_overhang: 4       # free length / diameter above which a tailstock is advised
   min_bored: 14         # smaller bores are drilled to size
   max_pilot: 30         # largest drill before boring
@@ -53,6 +54,9 @@ milling:
   least_shared: 25      # ... in the middle if no cutter reaches that far, but never an outline that is lower than this
   max_depth: 90         # a deeper outline is cut in two halves, one from each end
   side_clearance: 32    # from the axis of a tool at B90 to the grip; less for smaller B
+  small_drill: 10       # the holder of a drill up to this size has a radius of 14; small_holder leaves a little beside that, and it stands at
+  small_holder: 14.5    # least holder_above over the hole. Only for tilted drills when the part cannot be held otherwise
+  holder_above: 5
   swing: 8              # a bore that is milled needs that clearance from its middle, and what its radius exceeds this by
   side_reach: 32        # the same from the edge of an area that is cleared, where the cutter overhangs
   min_grip: [6, 0.15]   # setup 1: at least this deep, and this share of the part's height
@@ -72,6 +76,7 @@ milling:
   ball_overrun: 10      # how far a ball mill goes below a rounded edge, so that it meets the wall
   halves: 0.3           # a surface seen half from each side is cut this far past its widest place
   wall_room: 12         # clearing in front of a wall that is cut with the side of the tool
+  round_end: 7          # ... and this much more beyond the end of a round wall, where the cutter stands beside it in the raw stock
   into_raw: 11          # an area that ends at the raw stock is cleared up to this far into it: the radius of a 20 mm cutter and a bit
   into_raw_free: 6      # of that, what side_reach covers already; the rest moves the jaws further away
   dovetail_past: 3      # an area before a dovetail cutter goes this much further than into_raw, for half of the wide cutter

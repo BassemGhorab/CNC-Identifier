@@ -265,8 +265,8 @@ class Profile:
         self.fillet, self.sharp, self.radii = None, [], []
         self.falls, self.widest = [], -math.inf                             # (degrees, z) in order of the feed, up to the last widest place
         end = min(way_z * z + from_z for z in op.get("z_range", (0,)))
-        way = [(p[0], s.get("feature")) for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
-               if way_z * p[1] + from_z >= end - 1e-6]
+        way = [(p[0], s.get("feature")) for s in features.get("turned_profile", {}).get("inner", [])
+               for p in (s["from"], s["to"], min(map(tuple, _along(s)))) if way_z * p[1] + from_z >= end - 1e-6]       # an arc can be narrowest in its middle
         self.way_in = min((r for r, _ in way), default=None)                # tightest place on the way into a bore, and whose it is
         self.way_owner = {f for r, f in way if r < self.way_in + 1e-6}
         up_to, profile = (0, 0), features.get("turned_profile", {}).get("inner" if inner else "outer", [])
@@ -326,6 +326,26 @@ class Profile:
         front, own = every[every[:, 1] >= hi - 1e-6], own[(own[:, 1] <= hi + 1e-6) & (own[:, 1] >= lo - 1e-6)]
         rise, run = front[:, None, 0] - own[None, :, 0], front[:, None, 1] - own[None, :, 1]
         return round(float(np.degrees(np.arctan2(rise, run))[(rise > 1e-3) & (run > 1e-3)].max(initial=0.0)), 3)
+
+
+def passable(features, op, plan, drilled, left):
+    """The narrowest place, as a radius, on the way of an inside tool through what the operations before it have cut: `drilled`, roughed to within `left`,
+    or finished. A finishing cut goes straight on from its narrowest place to the end of its range."""
+    skip = op["features"] if op["type"] in ("id_groove", "id_thread") else ()
+    walk = [_along(s) for s in features["turned_profile"]["inner"] if s["from"][1] != s["to"][1] and s.get("feature") not in skip]
+    if not walk:
+        return math.inf
+    r, z = np.concatenate([np.stack([np.interp(np.linspace(0, len(p) - 1, 181), np.arange(len(p)), p[:, k]) for k in (0, 1)], 1) for p in walk]).T
+    free = np.maximum(drilled, r - left)
+    for o in plan["operations"]:
+        if o["id"] < op["id"] and o["type"] == "id_finish":
+            lo, hi = sorted(o["z_range"])
+            order = np.argsort(-setup_of(o, plan)["setup_from_part"][2][2] * z, kind="stable")                    # from the opening inwards
+            order = order[(z[order] >= lo - 1e-6) & (z[order] <= hi + 1e-6)]
+            free[order] = np.maximum(free[order], np.minimum.accumulate(r[order]))
+    m = setup_of(op, plan)["setup_from_part"][2]
+    on_way = m[2] * z + m[3] >= min(m[2] * v + m[3] for v in op["z_range"]) - 1e-6
+    return float(np.minimum(free, r)[on_way].min(initial=math.inf))
 
 
 class Groove:

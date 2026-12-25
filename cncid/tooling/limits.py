@@ -15,6 +15,7 @@ MISSES = 0.05               # mm: what a grooving insert may leave in a hollow o
 FLANK = 2.0                 # degrees between a falling profile and the flank behind the nose; with less, the path keeps off the wall
 SHARP_NOSE = 0.4            # largest fillet that may stay in a turned corner drawn sharp, CONTRACTS.md section 8
 RINGS = 0.9                 # largest tool for a milled bore, as a share of the bore: it has to go down on a helix
+PILOT = 0.5                 # mm per side that a pilot drill leaves at least for the cut after it; own choice
 FREE = 0.5                  # mm between a cutter and the drilled hole it goes down in
 NECK = 0.2                  # mm between the neck of a slotting cutter and the edge of its groove, or a shank and the wall it passes over
 LEAN = 0.1                  # degrees between a leaning wall and the flank of its cutter, CONTRACTS.md section 9
@@ -61,6 +62,7 @@ class Job:
         self.bore_groove = None                                             # (narrowest way in, height and depth) of a groove inside a hole
         self.fine = False                                                   # may it be one of the smallest noses, that are weak?
         self.loose = self.tight_places = False                              # material may stay where the cutter is too wide
+        self.planned = None                                                 # the size in the plan, if a pilot drill of another size is taken
         self.extra = []                                                     # notes that hold for any tool
         turning = self.type in ("face_turn", "cutoff") or self.type[:3] in ("od_", "id_")
         (self._turning if turning else self._milling)(part, features, plan)
@@ -107,19 +109,22 @@ class Job:
 
     def _pilot(self, plan, features):
         """The hole that is there before this operation: the bar has to go into it."""
-        op, on_axis = self.op, {f["id"] for f in features["features"] if f.get("on_axis") or f["type"] == "bore"}
-        ready = [o["dia"] for o in plan["operations"] if o["id"] < op["id"] and o["type"] == "drill" and o.get("dia")
-                 and (o["mode"] == "turn" or on_axis & set(o["features"]))]
+        op, axial = self.op, {f["id"] for f in features["features"] if f.get("on_axis") or f["type"] == "bore"}
+
+        def on_axis(o):                                                     # by its feature, or by its place: the hole may be all tapers and arcs
+            at = o.get("info", {}).get("at", [])
+            return axial & set(o["features"]) or at and abs(o["plane"]["B"]) < 1e-6 and all(math.hypot(*p[:2]) < 1e-3 for p in at)
+        ready = [o["dia"] for o in plan["operations"] if o["id"] < op["id"] and o["type"] == "drill" and o.get("dia") and (o["mode"] == "turn" or on_axis(o))]
         bored = any(o["id"] < op["id"] and o["type"] == "id_rough" for o in plan["operations"])
         # a milled bore counts as far down as it goes; across the setups the depth cannot be compared
-        ready += [o["dia"] for o in plan["operations"] if o["id"] < op["id"] and o["type"] == "bore_mill" and o.get("dia") and on_axis & set(o["features"])
+        ready += [o["dia"] for o in plan["operations"] if o["id"] < op["id"] and o["type"] == "bore_mill" and o.get("dia") and on_axis(o)
                   and (o["setup"] != op["setup"] or -o["bottom"] >= self.deep - 0.01)]
         ready.append(plan["stock"].get("bore", 0))
         finished = 2 * (self.profile.way_in or min(self.profile.radii, default=0)) or self.first("dia") or 0
         if op["type"] == "id_rough" or not bored:
             self.bore = min(max(ready), finished or 1e9)
         elif any(o["id"] < op["id"] and o["type"] == "id_finish" and self.profile.way_owner & set(o["features"]) for o in plan["operations"]):
-            self.bore = finished
+            self.bore = min(finished, round(2 * needs.passable(features, op, plan, min(max(ready), finished) / 2, 0.5), 3))
         else:
             self.bore = max(min(max(ready), finished), finished - 1)        # the roughed bore: 0.5 mm a side is left at most
         if self.bore <= 0:
@@ -294,6 +299,20 @@ class Job:
         else:
             if not any(o["type"] == "t_slot_mill" and f["id"] in o["features"] for o in plan["operations"]):
                 self.extra.append("this cuts the neck of the T-slot only; the head needs its own operation with a T-slot cutter")
+
+    def pilot(self, plan, tools):
+        """Before a boring or milling cut a drill need not have the size in the plan: if there is none, take the largest that leaves enough to cut."""
+        size, mine = self.dia, set(self.op["features"])
+        later = any(o["id"] > self.op["id"] and o["type"] in ("id_rough", "id_finish", "bore_mill") and not o.get("info", {}).get("drilled")
+                    and mine & set(o["features"]) for o in plan["operations"])
+        if self.refuse or not size or not (later or self.op.get("info", {}).get("pilot")) or any(abs(t["dia"] - size) <= t["info"].get("loose", 1e-3) for t in tools):
+            return
+        most = min([size, *(f[k] - 2 * PILOT for f in self.fs for k in ("dia", "dia2") if f.get(k))])
+        for self.dia in sorted({t["dia"] for t in tools if t["dia"] <= most + 1e-6 and "loose" not in t["info"]}, reverse=True):
+            if any(t["dia"] == self.dia and not any(self.failures(t)) for t in tools):
+                self.planned = size
+                return
+        self.dia = size
 
     def _chamfer(self):
         op, info = self.op, self.op.get("info", {})
@@ -619,7 +638,7 @@ class Job:
             return f"Fits the {self.pitch:g} mm pitch" + (f" of M{self.dia:g}" if self.dia else "")
         if kind in ("drill", "reamer") and not info.get("flat"):
             off = t["dia"] - self.dia
-            size = "Size of the hole" if abs(off) <= 1e-3 else f"Inch size {info['inch']}, {abs(off):.4f} mm {'larger' if off > 0 else 'smaller'} than the {self.dia:g} mm hole"
+            size = f"Pilot, the largest standard size under the planned {self.planned:g} mm that leaves enough to cut" if self.planned else "Size of the hole" if abs(off) <= 1e-3 else f"Inch size {info['inch']}, {abs(off):.4f} mm {'larger' if off > 0 else 'smaller'} than the {self.dia:g} mm hole"
             return f"{size}, long enough for {self.depth:g} mm" + (f" ({info['standard']})" if "standard" in info else "")
         if kind == "spot_drill":
             return "90 degree point, wide enough for the spot"
@@ -692,6 +711,8 @@ class Job:
             out.append(f"measure the cutter: {size:g} mm across its tips is expected, and the program assumes a tip radius of {tip:g}"
                        + (", which the maker does not state" if t["info"].get("assumed") else "") +
                        f"; with a sharper tip up to {(t['dia'] - size) / 2:.2f} mm stays on each leaning wall, with a rounder one the wall is cut too deep")
+        if t["kind"] == "chamfer_mill" and t["info"].get("assumed"):
+            out.append(f"measure the flat at the tip of the countersink: the program assumes {t['tip_dia']:.2f} mm, with a smaller one the rim gets smaller")
         if t["kind"] == "reamer":
             out.append("reaming needs a hole drilled 0.1 to 0.3 mm smaller")
         return out

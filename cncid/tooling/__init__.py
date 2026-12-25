@@ -109,6 +109,10 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
     for op in plan["operations"]:
         job = jobs[op["id"]] = limits.Job(part, features, plan, op, material, real)
         fit, slim = ([t for t in tools if t["kind"] in job.kinds and job.suits(t)] for tools in (catalogue.tools(), catalogue.slim()))
+        if op["type"] == "drill":
+            job.pilot(plan, fit)
+            if job.planned:                                 # what follows has to fit the hole that is really there
+                plan = {**plan, "operations": [{**o, "dia": job.dia} if o["id"] == op["id"] else o for o in plan["operations"]]}
         good, refusal = _judge(job, fit)
         if refusal:                                         # the same again in slim holders, then with less asked of the walls
             good, _ = _judge(job, slim)

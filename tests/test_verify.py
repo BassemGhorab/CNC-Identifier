@@ -18,7 +18,10 @@ sys.path.insert(0, str(ROOT / "samples"))
 import build  # noqa: E402
 import cad  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform  # noqa: E402
-from OCP.gp import gp_Trsf  # noqa: E402
+from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere  # noqa: E402
+from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf  # noqa: E402
+from OCP.Interface import Interface_Static  # noqa: E402
+from OCP.STEPControl import STEPControl_Writer  # noqa: E402
 from OCP.TopAbs import TopAbs_FACE  # noqa: E402
 from OCP.TopoDS import TopoDS  # noqa: E402
 
@@ -953,6 +956,23 @@ def test_nothing_passes_by_accident():
     small = [{**r, "stock": {"form": "plate", "min": [-80, -55, -33], "max": [80, 49.5, 2]}} if r["rec"] == "program" else r for r in rec]
     v = verify.run(part, feats, small)
     assert not v["passed"] and v["gouge"]["max"] == pytest.approx(0.5, abs=0.01) and "stock does not cover" in feature(v, "F2")["note"]
+
+
+def test_a_face_that_ends_in_the_wrong_place_is_not_judged(tmp_path):
+    """The reader draws the rim of a ball-shaped hollow 1 mm beside itself when its pole lies near by."""
+    way = gp_Dir(0.8 * math.sin(1.5), 0.6 * math.sin(1.5), math.cos(1.5))
+    hollow = cad.clean(cad.cut(cad.box(-20, 20, -20, 20, -20, 0), BRepPrimAPI_MakeSphere(gp_Ax2(gp_Pnt(0, 0, 2), way), 16.0).Shape()))
+    STEPControl_Writer()                                            # the setting is not known before
+    assert Interface_Static.SetIVal_s("write.surfacecurve.mode", 0)
+    build.write_step(hollow, tmp_path / "p.stp", "MM", "AP214IS")
+    Interface_Static.SetIVal_s("write.surfacecurve.mode", 1)
+    part = as_part("hollow", build.read_step(tmp_path / "p.stp"))
+    feats = {"features": [{"id": "F1", "type": "pocket", "faces": list(part.faces)}], "unrecognised": []}
+    rec = program({"form": "block", "min": [-20, -20, -20], "max": [20, 20, 1]}, {1: c.frames.IDENTITY}, {1: {"kind": "end_mill", "dia": 50, "corner_r": 0, "flute_len": 20}},
+                  [(1, 1, 1, "mill", "face_mill", ["F1"], [rapid(-60, 0, 5), rapid(-60, 0, 0), line(60, 0, 0), rapid(60, 0, 5)])])
+    v = verify.run(part, feats, rec)
+    assert not v["safe"] and "beside that face" in v["warnings"][0]
+    assert verify.run(as_part("hollow", hollow), feats, rec)["safe"]
 
 
 def test_unrecognised_faces_are_checked():

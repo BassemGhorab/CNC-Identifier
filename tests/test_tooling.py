@@ -432,6 +432,68 @@ def test_chamfers():
     assert "degree" in select(*milled({**edge, "angle": 20}, {"type": "chamfer_mill", "bottom": -1}))["refused"][0]["reason"]
 
 
+@pytest.mark.parametrize("angle", [82, 100, 120])
+def test_american_screws_and_rivets_get_their_countersink(angle):
+    slope = math.tan(math.radians(angle / 2))
+    for bore, rim in ((2.95, 5.72), (5.55625, 11.1125), (6.7564, 12.9), (13.5, 22)):         # about No 4, 3/16, 1/4 and 1/2 inch flat heads
+        op = {"type": "chamfer_mill", "name": "COUNTERSINK", "dia": rim, "bottom": -(rim - bore) / 2 / slope, "info": {"angle": angle, "hole_dia": bore}}
+        tool, a = by_op(select(*milled({"type": "hole", "dia": bore, "depth": 20, "through": True}, op)))[1]
+        assert tool["point_angle"] == angle and tool["dia"] >= rim and tool["tip_dia"] < bore
+        assert "measure the flat" in a["info"]["notes"][0]
+    tool = select(*milled({"type": "chamfer", "width": 1, "angle": angle / 2}, {"type": "chamfer_mill", "bottom": -1 / slope}))["tools"][0]
+    assert tool["point_angle"] == angle and tool["catalogue"].startswith("CHAMFER") and (tool["dia"] - tool["tip_dia"]) / 2 >= 1
+
+
+def tapered(dia, **drill):
+    """A through hole that is all cone, 11.2987 mm at its narrow end: drill, then the boring bar."""
+    part, features, plan = turned(inner=[(7, 0), (5.64935, -11)], op="id_rough", before=[
+        {"type": "drill", "mode": "mill", "features": ["F1"], "dia": dia, "top": 0, "bottom": -11.5, "info": {"at": [[0, 0, 0]]}, **drill}])
+    features["features"][0].update(type="id_taper", dia=14, dia2=11.2987, z=[0, -11])
+    return part, features, plan
+
+
+def test_a_pilot_drill_may_be_smaller_than_planned():
+    result = select(*tapered(11.2987))
+    drill, a = by_op(result)[1]
+    assert drill["dia"] == 10.25 and a["reason"].startswith("Pilot") and by_op(result)[2][0]["min_bore"] <= 10.25       # 0.5 mm a side is left
+    assert by_op(select(*tapered(10)))[1][0]["dia"] == 10                       # a size that is sold is kept
+    part, features, plan = tapered(11.2987)
+    plan["operations"].pop()                                                    # nothing comes after it: then it has to be the size of the hole
+    assert "11.2987" in select(part, features, plan)["refused"][0]["reason"]
+
+
+def test_a_drill_on_the_axis_counts_for_the_bar_whatever_its_feature_is():
+    assert "no hole" in select(*tapered(10, info={"at": [[5, 0, 0]]}))["refused"][0]["reason"]
+    assert not select(*tapered(10))["refused"]
+
+
+def through_bore(segments, first, second):
+    """Drilled and bored from both ends: the ranges of setup 1 and setup 2."""
+    part, features, plan = turned(inner=[(9, 0), (9, -40)])
+    features["features"] = [{"id": i, "type": "id_taper", "faces": ["f1"]} for i in ("F1", "F2")]
+    features["turned_profile"]["inner"] = segments
+    before = {"id": 1, "setup": 1, "type": "drill", "mode": "mill", "features": ["F1"], "dia": 10, "top": 0, "bottom": -42, "info": {"at": [[0, 0, 0]]}}
+    bars = [(1, "id_rough", first), (1, "id_finish", first), (2, "id_rough", second), (2, "id_finish", second)]
+    own = {1: ["F1"], 2: [segments[-1]["feature"]]}
+    plan["setups"] = copy.deepcopy(plan["setups"])
+    plan["setups"][1]["setup_from_part"][2][3] = -40                            # turned over, a part 40 mm long
+    plan["operations"] = [before, *({"id": i, "setup": n, "type": t, "mode": "turn", "features": own[n], "z_range": z} for i, (n, t, z) in enumerate(bars, 2))]
+    plan["operations"] = [{"name": o["type"].upper(), "plane": {"B": 0, "C": 0}, **o} for o in plan["operations"]]
+    return {op: tool["min_bore"] for op, (tool, _) in by_op(select(part, features, plan)).items() if op > 1}
+
+
+def test_a_bar_fits_the_narrowest_place_of_an_arc():
+    arc = [{"kind": "arc", "from": [10, 0], "to": [10, -40], "centre": [58, -20], "ccw": False, "feature": "F1"}]
+    bores = through_bore(arc, [0, -40.5], [-40, -20])                           # 12 mm at Z-20, 20 mm at the ends
+    assert max(bores[2], bores[4]) <= 10 and bores[3] <= 11 and bores[5] <= 12
+
+
+def test_a_bar_fits_the_roughed_hole_behind_a_finished_throat():
+    cones = [{"kind": "line", "from": [9, 0], "to": [6, -20], "feature": "F1"}, {"kind": "line", "from": [6, -20], "to": [9, -40], "feature": "F2"}]
+    assert through_bore(cones, [0, -21], [-40, -20])[5] < 12                    # finished to 12 mm only as far as Z-21
+    assert through_bore(cones, [0, -40.5], [-40, -20])[5] == 12                 # there the first bar went straight on to the end
+
+
 # ---- hard limits of turning
 
 def test_falling_profile_needs_a_slimmer_insert():
@@ -457,7 +519,7 @@ def test_countersink_is_sized_by_the_operation():
     assert (tool["dia"] - tool["tip_dia"]) / 2 >= 5 and tool["tip_dia"] < 6 and a["depth_of_cut"] == 5
     del hole["csink_dia"], hole["csink_angle"]
     assert select(*milled(hole, op))["tools"][0] == tool
-    assert "120 degrees" in select(*milled(hole, {**op, "info": {"angle": 120, "hole_dia": 6}}))["refused"][0]["reason"]
+    assert "75 degrees" in select(*milled(hole, {**op, "info": {"angle": 75, "hole_dia": 6}}))["refused"][0]["reason"]
     tiny = {**op, "dia": 2.4, "bottom": -0.8, "info": {"angle": 90, "hole_dia": 0.8}}
     assert select(*milled(hole, tiny))["tools"][0]["tip_dia"] < 0.8
 
