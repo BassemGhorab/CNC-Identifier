@@ -129,14 +129,8 @@ Shared rules: mm, right-handed, tool axis +Z, X as a radius everywhere except in
 | **D. Hard cases** | Features, Tooling, Milling, Verifier | `M04` `X03` `E01`; `E02` honestly refused | All clean, plus 3 hidden parts |
 | **E. Later** | To be decided | Free-form surfaces, sub-spindle, a 3D viewer | - |
 
-**Status.** A and B are done: `T01` and `M01` simulate clean, and so did five new shafts and plates made afterwards.
-The other samples get no G-code yet; their report lists what is missing. Known work for C and D:
-
-- Turning: bores and holes on the axis, recesses between larger diameters, threads (needs a new record type).
-- Milling: open contours (steps, open pockets, slots), side holes, features on turned parts, very deep contours.
-- Verifier: rapids are checked as straight lines, but a control may move X and Z at different rates; the holders of
-  rotating tools are not checked against the chuck or vice.
-- Geometry: a hex-head bolt is not yet seen as a round part.
+**Status.** Stages A to D are done, and of E the free-form surfaces. What the program can and cannot do is in the
+[README](../README.md); how it did in every test is at the end of section 2.
 
 Stage B is narrow on purpose: a wrong contract should show up on two parts, not on twelve.
 

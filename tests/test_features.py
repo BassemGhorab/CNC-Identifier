@@ -943,6 +943,136 @@ def test_only_the_face_that_fails_is_lost(monkeypatch):
 
 # ---- the same solid as other CAD systems write it ----
 
+def along_y(*profile, length=80):
+    """A bar along Y with this section in x and z."""
+    return cad.prism(profile, (0, length / 2, 0), (1, 0, 0), (0, -1, 0), length)
+
+
+def dovetail_groove(floor, deep, angle, round_foot=0.0, blunt=0.0, start=-45, end=45):
+    """The cutter's way: open upwards at z = 0, along Y. `blunt`: height of an upright flat at the upper edges."""
+    lean = (deep - blunt) / math.tan(math.radians(angle))
+    half = [(floor / 2, -deep, "r", round_foot) if round_foot else (floor / 2, -deep), (floor / 2 - lean, -blunt), (floor / 2 - lean, 1)]
+    profile = half + [(-x, *rest) for x, *rest in half[::-1]]
+    return moved(along_y(*dict.fromkeys(profile), length=end - start), [[1, 0, 0, 0], [0, 1, 0, (start + end) / 2], [0, 0, 1, 0]])
+
+
+def feet(f):
+    """{(x, z) of the foot, x of `into`} of a dovetail along Y; the ends of each foot are compared on the way."""
+    walls = f["info"]["walls"]
+    assert all(close(np.delete(w["foot"][0], 1), np.delete(w["foot"][1], 1)) for w in walls)
+    return {(round(w["foot"][0][0], 3), round(w["foot"][0][2], 3), w["into"][0]) for w in walls}
+
+
+@pytest.mark.parametrize("angle, foot, blunt", [(45, 0, 0), (55, 0.8, 0.7), (60, 0, 0.5)])
+def test_dovetail_groove_with_and_without_relief(angle, foot, blunt):
+    r, found = look(block(dovetail_groove(40, 10, angle, foot, blunt)))
+    assert not r["unrecognised"] and [f["type"] for f in found] == ["dovetail"]
+    f, = found
+    assert close([f["angle"], f["depth"], f["floor_width"], f["length"]], [angle, 10, 40, 60]) and f["open"] and f["through"]
+    assert close(f["width"], 40 - 2 * (10 - blunt) / math.tan(math.radians(angle))) and close(f["at"], [[0, 0, -10]]) and f["dir"] == [0, 0, -1]
+    assert feet(f) == {(20, -10, 1), (-20, -10, -1)} and f.get("floor_r", 0) == foot
+    assert len(f["faces"]) == 3 + 2 * bool(foot) + 2 * bool(blunt)
+
+
+def test_dovetail_slides_and_single_walls():
+    lean = 10 / math.tan(math.radians(60))
+    rail = along_y((-50, -30), (50, -30), (50, -10), (15, -10), (15 + lean, 0), (-15 - lean, 0), (-15, -10), (-50, -10))
+    for shape, at, down in ((rail, [0, 0, -10], [0, 0, -1]), (moved(rail, [[1, 0, 0, 0], [0, 0, -1, 0], [0, 1, 0, 0]]), [0, 10, 0], [0, 1, 0])):
+        r, found = look(shape)                           # the same with the slide lying along Z
+        f, = [f for f in found if f["type"] == "dovetail"]
+        assert not r["unrecognised"] and close(f["at"], [at]) and f["dir"] == down and "width" not in f and len(f["faces"]) == 2
+        assert {(w["foot"][0][0], w["into"][0]) for w in f["info"]["walls"]} == {(15, -1), (-15, 1)}
+    r, _ = look(rail)
+    assert sum(f["type"] == "flat_face" and close(f["at"][0][2], -10) for f in r["features"]) == 2     # the floors are faces of their own
+    r, found = look(along_y((-50, -30), (50, -30), (50, 0), (20, 0), (20, -10), (-20, -10), (-10, 0), (-50, 0)))
+    assert not r["unrecognised"] and [f["type"] for f in found] == ["step", "dovetail"]     # one wall leans, for a gib; the other is upright
+    assert feet(found[1]) == {(-20, -10, -1)} and close(found[1]["angle"], 45)
+
+
+def test_dovetails_with_a_blind_end_across_a_slot_and_in_a_flange():
+    end = 10 / math.tan(math.radians(60))
+    r, found = look(block(dovetail_groove(40, 10, 60, end=0), cone((0, 0, -10), 20, 20 - end, 10, (0, 0, 1))))
+    assert not r["unrecognised"] and len(found) == 1 and not found[0]["through"] and len(found[0]["faces"]) == 4 and close(found[0]["length"], 30)
+    r, found = look(block(dovetail_groove(40, 10, 60), cad.box(-60, 60, -8, 8, -10, 1)))
+    assert not r["unrecognised"] and sorted(f["type"] for f in found) == ["dovetail", "slot"]
+    assert close(found[1]["length"], 60) and close([found[0]["length"], found[0]["width"]], [100, 16])
+    flange = cad.turned([(0, 0), (45, 0), (45, -20), (20, -20), (20, -60), (0, -60)])
+    r, found = look(cad.cut(flange, dovetail_groove(30, 8, 60)), True)
+    assert not r["unrecognised"] and [f["type"] for f in found] == ["od_step", "od_step", "dovetail"]
+
+
+def test_what_is_no_dovetail():
+    v = along_y((0, -15), (15 / math.sqrt(3), 0), (-15 / math.sqrt(3), 0), length=90)
+    closed = dovetail_groove(40, 10, 60, start=-20, end=20)
+    for cut in (dovetail_groove(40, 10, 50), v, closed):     # no cutter for the angle; a V; no way in
+        r, found = look(block(cut))
+        assert not any(f["type"] == "dovetail" for f in found) and r["unrecognised"]
+
+
+def test_hole_whose_tip_is_cut_by_a_cross_hole():
+    for z in (-11.5, -12.2):                             # one parts the tip in two, the other only just meets its point
+        r, found = only(block(cad.drill(6, (0, 0, 0), DOWN, 10, 118), cad.drill(3, (0, -30, z), (0, 1, 0), 60)))
+        assert [f["type"] for f in found] == ["hole", "hole"]
+        main = next(f for f in found if close(f["dia"], 6))
+        assert close([main["depth"], main["tip"]], [10, 118]) and not main["through"] and "info" not in main
+
+
+@pytest.mark.parametrize("turn", [0, 90, 180, 270])
+def test_hole_whose_flat_floor_just_touches_a_bore(turn):
+    disc = cad.cut(cad.turned([(0, 0), (45, 0), (45, -26), (0, -26)]), cad.turned([(0, 1), (12, 1), (12, -27), (0, -27)]))
+    r, found = only(cad.cut(disc, moved(cad.drill(5, (45, 0, -13), (-1, 0, 0), 33), turn_z(turn))), True)
+    hole, = [f for f in found if f["type"] == "hole"]
+    assert [f["type"] for f in found] == ["od_step", "bore", "hole"] and close([hole["dia"], hole["depth"]], [5, 33]) and not hole["through"]
+
+
+def test_ring_groove_whose_floor_is_parted_by_holes():
+    ring = cad.turned([(12, 1), (15, 1), (15, -5), (12, -5)])
+    r, found = only(block(ring, *(cad.drill(3, (x, 0, -5), DOWN, 8, 118) for x in (13.5, -13.5))))
+    ring = next(f for f in found if f["type"] == "pocket")
+    assert close([ring["size"], [ring["depth"]] * 2], [[30, 30], [5, 5]]) and len(ring["faces"]) == 4 and "levels" not in ring.get("info", {})
+    assert len(ring["contour"]["islands"]) == 1
+
+
+def test_slots_in_line_are_one_only_where_the_cutter_can_pass():
+    pocket, windows = cad.box(-30, 30, -20, 20, -15, 1), [cad.box(x, x + 25, -6, 6, -10, 1) for x in (-55, 30)]
+    r, found = look(block(pocket, *windows))
+    assert [(f["count"], f.get("interrupted", False)) for f in found if f["type"] == "slot"] == [(1, True)]
+    post = cad.cut(cad.drill(8, (0, 0, -15), (0, 0, 1), 11), cad.drill(4, (0, 0, -4), DOWN, 6))     # its own hole lies in the middle of the slot
+    r, found = look(cad.fuse(block(pocket, *windows), post))
+    assert not any(f.get("interrupted") for f in found) and sum(f["count"] for f in found if f["type"] == "slot") == 2
+    turned_by = lambda a: moved(cad.box(-70, 70, -3, 3, -4, 1), turn_z(a))
+    r, found = look(block(turned_by(30), turned_by(-30)))    # two slots that cross are not one
+    assert len([f for f in found if f["type"] == "slot"]) == 2 and not r["unrecognised"]
+
+
+def test_slots_between_the_jaws_of_a_coupling():
+    hub = cad.turned([(12, 0), (32, 0), (32, -40), (12, -40)])
+    gaps = [moved(cad.box(0, 40, -8.5, 8.5, -18, 1), turn_z(a)) for a in (0, 120, 240)]
+    r, found = only(cad.cut(hub, cad.turned([(0, 1), (15, 1), (15, -18), (0, -18)]), *gaps), True)
+    slots = [f for f in found if f["type"] == "slot"]
+    assert len(slots) == 3 and all(close([f["width"], f["depth"]], [17, 18]) for f in slots)
+    assert any(f["type"] == "bore" and close([f["dia"], f["z"][1]], [30, -18]) for f in found)
+
+
+def test_shoulder_with_bosses_on_it_is_not_turned():
+    ring = cad.turned([(0, 0), (45, 0), (45, -40), (0, -40)])
+    base = cad.cut(ring, cad.turned([(0, 1), (30, 1), (30, -14), (12, -14), (12, -41), (0, -41)]))
+    pin = lambda high: moved(cad.turned([(0, 0), (5, 0), (5, -15), (0, -15)]), [[1, 0, 0, 20], [0, 1, 0, 0], [0, 0, 1, high]])
+    for shape, z in ((cad.fuse(base, pin(-10)), [0, -10]), (moved(cad.fuse(base, pin(-10)), [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, -40]]), [-30, -40])):
+        r, found = only(shape, True)
+        assert any(f["type"] == "bore" and close(f["dia"], 60) and close(f["z"], z) for f in found) and any(f["type"] == "boss" for f in found)
+    r, found = only(cad.fuse(base, pin(0)), True)        # as high as the rim: the wide part is a pocket
+    assert sorted(f["type"] for f in found) == ["bore", "od_step", "pocket"]
+
+
+def test_thread_hints_of_a_file_in_inches():
+    part = make_part("own", block(cad.drill(0.201 * 25.4, (0, 0, 0), DOWN, 10, 118), cad.drill(6.8, (20, 0, 0), DOWN, 10, 118)), False)
+    hints = lambda: {f.get("thread_hint") for f in recognise(part)["features"] if f["type"] == "hole"}
+    assert hints() == {None, "M8 tap drill"}
+    part.data["source"] = {"unit": "INCH"}
+    assert hints() == {"1/4-20 UNC tap drill", "M8 tap drill"}
+
+
 def halves(shape):
     cut = ShapeUpgrade_ShapeDivideClosed(shape)
     cut.SetNbSplitPoints(1)

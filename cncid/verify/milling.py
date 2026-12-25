@@ -28,6 +28,13 @@ class Cutter:
     sideways: bool = True   # may cut sideways
     cuts: bool = True
     reach: float = 0.0      # of a drill, where shorter than its flutes: room for the chips
+    lean: float = 0.0       # of a dovetail cutter: angle between bottom and flank; it narrows upwards and ends flat at `top`
+    neck: float = 0.0       # its radius there
+
+    @property
+    def shoulder(self):
+        """Radius where the cutting part ends and the neck or shank begins."""
+        return self.neck if self.lean else self.radius
 
 
 def cutter(t):
@@ -40,8 +47,10 @@ def cutter(t):
         return t[key]
     r = need("dia") / 2
     top = t.get("flute_len")
-    c, sideways, cuts = 0.0, True, True
-    if kind == "t_slot_cutter":
+    c, sideways, cuts, lean, neck = 0.0, True, True, 0.0, 0.0
+    if kind == "dovetail_cutter":
+        top = need("flute_len")
+    elif kind == "t_slot_cutter":
         top = need("width")
     elif top is None and kind == "chamfer_mill" and "point_angle" in t:
         top = 1e-3                                                  # a countersink: its cone, set below
@@ -56,6 +65,18 @@ def cutter(t):
             raise ValueError(f"tool T{t['t']}: corner radius does not fit the cutter")
         high = max(c, top - c)
         profile = [(0, c), (r - c, c), (r - c, high), (0, high)]
+    elif kind == "dovetail_cutter":
+        # dia is measured at the sharp corner where bottom and flank would meet; the rounded tip stays inside it
+        c, lean = need("corner_r"), math.radians(need("angle"))
+        if not math.radians(20) <= lean <= math.radians(85):
+            raise ValueError(f"tool T{t['t']}: an angle of {t['angle']:g} degrees is no dovetail")
+        middle = r - c / math.tan(lean / 2)                         # of the tip's rounding
+        r, core = middle + c, middle - (top - c) / math.tan(lean)   # largest real radius; profile before rounding, at the end of the cone
+        neck = core + c / math.sin(lean)
+        if core <= 0 or need("neck_dia") / 2 > r or top <= c * (1 + math.cos(lean)):
+            raise ValueError(f"tool T{t['t']}: corner radius, angle, height and neck do not fit the diameter")
+        # the tip stands there twice: a vertical move draws an upright side between the two
+        profile = [(0, c), (middle, c), (middle, c), (core, top), (0, top)]
     elif kind in ("drill", "spot_drill", "center_drill", "chamfer_mill"):
         half = math.radians(need("point_angle") / 2)
         flat = t.get("tip_dia", 0) / 2
@@ -81,7 +102,20 @@ def cutter(t):
         bodies.append(("holder", stick, stick + 60, t["holder_dia"] / 2, 0.0))
     elif cuts or kind == "tap":
         notes.append(f"T{t['t']} has no stickout or holder_dia: its holder is not checked")
-    return Cutter(profile, c, r, top, bodies, sideways, cuts, reach if kind == "drill" and reach < min(top, stick) else 0.0), notes
+    return Cutter(profile, c, r, top, bodies, sideways, cuts, reach if kind == "drill" and reach < min(top, stick) else 0.0, lean, neck), notes
+
+
+def dovetail_skin(cut, inset=0.0):
+    """(rho, h) points `inset` below the bottom, the tip and the flank of a dovetail cutter."""
+    c, a = max(cut.round - inset, 0.0), cut.lean
+    deep = max(inset - cut.round, 0.0)                              # deeper than the tip is round: along its bisector
+    x, y = cut.profile[1][0] - deep / math.tan(a / 2), cut.profile[1][1] + deep
+    out = [(k * x, y - c) for k in (0, .5, 1)]
+    out += [(x + c * math.sin(k), y - c * math.cos(k)) for k in np.linspace(0, math.pi - a, 7)[1:]] if c else []
+    long = (cut.top - inset - y - c * math.cos(a)) / math.sin(a)
+    n = max(4, math.ceil(long / 1.5) + 1)
+    out += [(x + c * math.sin(a) - k * math.cos(a), y + c * math.cos(a) + k * math.sin(a)) for k in np.linspace(0, long, n)[1:]]
+    return [(max(0.0, rho), h) for rho, h in out]
 
 
 def cylinder(r, h0, h1):
@@ -94,24 +128,29 @@ def body_distance(cut, rho, h, longer=0.0):
     v = np.array(cut.profile, float)
     edges = []
     for n, ((x, y), (u, w)) in enumerate(zip(v[:-1], v[1:])):
-        last = n - (len(v) - 3)                                     # 0: the side below the top, 1: the top
-        y, w = y + longer if last == 1 else y, w + longer if last >= 0 else w
+        last = n - (len(v) - (4 if cut.lean else 3))                # 0: the upright side, above 0: what lies over it
+        y, w = y + longer if last > 0 else y, w + longer if last >= 0 else w
         if u - x or np.any(w - y):
             edges.append((x, y, u - x, w - y))
     if not edges:                                                   # a sphere: the profile is a point
         return np.hypot(rho, h - v[0, 1]) - cut.round
     d = np.full(rho.shape, -np.inf)
     for x, y, ex, ey in edges:
-        d = np.maximum(d, ((rho - x) * ey - (h - y) * ex) / np.hypot(ex, ey))
+        d = np.maximum(d, ((rho - x) * ey - (h - y) * ex) / np.hypot(ex, ey) if ex else rho - x)
     out = np.flatnonzero(d > 0)
     if len(out):
         p, q, best = rho[out], h[out], np.full(len(out), np.inf)
         for x, y, ex, ey in edges:
             y, ey = (k[out] if np.ndim(k) else k for k in (y, ey))
-            k = np.clip(((p - x) * ex + (q - y) * ey) / (ex * ex + ey * ey), 0, 1)
+            k = np.clip(((p - x) * ex + (q - y) * ey) / np.maximum(ex * ex + ey * ey, 1e-18), 0, 1)
             best = np.minimum(best, (p - x - k * ex) ** 2 + (q - y - k * ey) ** 2)
         d[out] = np.sqrt(best)
-    return d - cut.round
+    d = d - cut.round
+    if cut.lean:                                                    # only the tip is rounded, the end of the cone is cut off flat
+        over = h - cut.top - longer                                 # above it the flat end is nearest, unless the flank is
+        flat = np.hypot(np.maximum(rho - cut.neck, 0), over)
+        d = np.where(over <= 0, np.maximum(d, over), np.where(over > d * math.cos(cut.lean), flat, d))
+    return d
 
 
 @dataclass

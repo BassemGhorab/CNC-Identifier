@@ -173,16 +173,17 @@ def _points(face, real=None, step=3.0):
 class Around:
     """The rest of the finished part above the start of a cut, as points in the plane of the tool."""
 
-    def __init__(self, part, view, op, own, real=None):
+    def __init__(self, part, view, op, own, real=None, step=3.0):
         view, found = np.asarray(view, float), [np.empty((0, 3))]
         for face in part["faces"]:
             level = face["surface"] == "plane" and abs(view[2, :3] @ face["normal"]) > 0.95
             if face["id"] in own or level:                  # a level face, seen from above or below, ends at walls, and those are looked at
                 continue
             real = {} if real is None else real
-            if ("points", face["id"]) not in real:          # kept with the faces: every operation asks for the same ones
-                real["points", face["id"]] = _points(face, real.get(face["id"]))
-            p = real["points", face["id"]] @ view[:, :3].T + view[:, 3]
+            key = "points", face["id"], step
+            if key not in real:                             # kept with the faces: every operation asks for the same ones
+                real[key] = _points(face, real.get(face["id"]), step)
+            p = real[key] @ view[:, :3].T + view[:, 3]
             found.append(p[p[:, 2] > op["top"] + 0.01])
         self.points, self.near = np.concatenate(found), {}
 

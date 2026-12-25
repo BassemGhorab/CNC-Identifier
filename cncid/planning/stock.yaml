@@ -74,6 +74,7 @@ milling:
   wall_room: 12         # clearing in front of a wall that is cut with the side of the tool
   into_raw: 11          # an area that ends at the raw stock is cleared up to this far into it: the radius of a 20 mm cutter and a bit
   into_raw_free: 6      # of that, what side_reach covers already; the rest moves the jaws further away
+  dovetail_past: 3      # an area before a dovetail cutter goes this much further than into_raw, for half of the wide cutter
   cone: 20              # no countersink cutter is pointed over more than this width
   slender: 8            # corners that are tighter than the depth of their area by this factor get a cutter of their own
   large_foot: 3         # a floor radius beyond this is not cut with the area but after it

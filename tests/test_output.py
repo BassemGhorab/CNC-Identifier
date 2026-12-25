@@ -10,12 +10,15 @@ import pytest
 from cncid import contracts as c
 from cncid import output
 from cncid.output.words import num
+from cncid.tooling import catalogue
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 REFERENCE = Path("/home/user/matrixpost/REFERENCES/Verification/Ibarmia4000/Input")
 needs_reference = pytest.mark.skipif(not REFERENCE.is_dir(), reason="the reference programs are not here")
 TOOLS = {"em": {"kind": "end_mill", "dia": 10}, "drill": {"kind": "drill", "dia": 8}, "tap": {"kind": "tap", "dia": 6, "pitch": 1},
-         "od": {"kind": "turn_od", "insert": "DNMG 15 06 08"}, "bar": {"kind": "turn_id", "insert": "CCMT 09 T3 04"}}
+         "od": {"kind": "turn_od", "insert": "DNMG 15 06 08"}, "bar": {"kind": "turn_id", "insert": "CCMT 09 T3 04"},
+         "dove": {k: v for k, v in next(t for t in catalogue.tools() if t["catalogue"] == "DOVETAIL_45_D40").items() if k != "catalogue"},
+         "inch": {"kind": "drill", "name": "D5.159_DRILL_13/64", "dia": 5.159375}}
 T = {k: i for i, k in enumerate(TOOLS, 1)}
 
 
@@ -198,6 +201,50 @@ def test_ends_below_the_top_of_the_stock_get_a_retract(tmp_path):
     text = "\n".join(body(write(records, tmp_path)[0]))
     assert "G00 G17 Z12.\nX-45. Y0.\nZ-5." in text and "G00 Y40.\nZ12.\nG00 G28 U0. V0." in text
     assert "G00 Y0. Z12.\nX20.\nG92 S1500\nG96 S100 R11\nZ1.\n" in text and "G00 X18. Z1.\nZ12.\nG00 G28" in text
+
+
+def test_dovetail_cutter_and_inch_drill(tmp_path):
+    """The size of the cone is in the header and at the tool call, and the reader finds kind and sizes again."""
+    cut = [rapid(-50, 10, 40), rapid(-50, 10, -8), line(50, 10, -8, f=250), rapid(50, 10, 40)]
+    records = program(op("dove", cut, type="dovetail_mill"), op("dove", [rapid(*p["p"][:2], 40) if p["p"][2] == 40 else {**p, "p": [*p["p"][:2], 25]} for p in cut],
+                                                               type="dovetail_mill", B=35, C=90),
+                      op("inch", [rapid(3, 0, 20), cycle("peck", [[3, 0], [-3, 0]], peck=2.5), rapid(-3, 0, 20)], type="drill"))
+    paths = write(records, tmp_path)
+    assert_same(records, paths)
+    lines = body(paths[0])
+    cone = "40 MEASURED, 40.5657 AT SHARP CORNER, TIP R0.2, ANGLE 45, CONE HEIGHT 10)"
+    for s in (f"(T006006 | D40_DOVETAIL_45 |  DIA - {cone}", f"(T006006 | D40_DOVETAIL_45 |  DIA. -  {cone}",
+              "(T007007 | D5.159_DRILL_13/64 |  DIA - 5.159)", "(T007007 | D5.159_DRILL_13/64 |  DIA. -  5.159)"):
+        assert lines.count(s) == 1
+    inch = next(r for r in output.read_gcode(paths[0]) if r["rec"] == "tool" and r["t"] == T["inch"])
+    assert (inch["kind"], inch["name"], inch["dia"]) == ("drill", "D5.159_DRILL_13/64", 5.159)
+    output.write_cnci(records, tmp_path / "again.cnci")
+    assert c.load(tmp_path / "again.cnci") == records
+    del next(r for r in records if r.get("kind") == "dovetail_cutter")["angle"]
+    with pytest.raises(ValueError, match="D40_DOVETAIL_45.*needs its dia, angle"):
+        write(records, tmp_path)
+
+
+def test_every_dovetail_cutter_of_the_catalogue_reads_back(tmp_path):
+    """Measured size, sharp corner, tip, angle and height come back exactly; no comment is longer than the references' 127."""
+    cutters = [t for t in catalogue.tools() if t["kind"] == "dovetail_cutter"]
+    assert cutters
+    for t in cutters:
+        records = clear_op(line(0, 0, 0), tool="dove", type="dovetail_mill")
+        i = next(i for i, r in enumerate(records) if r.get("kind") == "dovetail_cutter")
+        records[i] = {"rec": "tool", "t": T["dove"], **t}
+        path, = write(records, tmp_path)
+        got = next(r for r in output.read_gcode(path) if r["rec"] == "tool")
+        assert {k: got[k] for k in ("kind", "name", "dia", "corner_r", "angle", "flute_len")} == {
+            k: t[k] for k in ("kind", "name", "dia", "corner_r", "angle", "flute_len")}
+        assert got["info"]["measured_dia"] == t["info"]["measured_dia"] and max(map(len, body(path))) <= 127
+
+
+def test_reader_knows_every_rotating_tool_of_the_catalogue_by_its_name():
+    from cncid.output.reader import _Reader
+    for t in catalogue.tools():
+        if not t["kind"].endswith(("_od", "_id")) and t["kind"] != "cutoff":
+            assert _Reader.make_tool(1, t["name"], size=f"{t['dia']:g}")["kind"] == t["kind"], t["name"]
 
 
 # ---- format

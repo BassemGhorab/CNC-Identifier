@@ -551,7 +551,7 @@ def test_a_cutter_that_does_not_fit_says_so():
     job = with_solid(part, job_for(["area_finish"], {"type": "slot"}, ([-30, -20, -20], [30, 20, 0]), bottom=-8))
     make = (job["plan"]["operations"][0], job["tools"]["assignments"][0], EM10, job)
     milling.make(*make)                                                         # it cuts a little at both mouths of the slot
-    assert len(job["warnings"]) == 1 and "does not fit where the material is" in job["warnings"][0]
+    assert len(job["warnings"]) == 1 and "does not fit where the material is" in job["warnings"][0] and "at most 9.0 mm" in job["warnings"][0]
     make[0]["info"] = {"limit": [-20, -20, 20, 20]}
     with pytest.raises(ValueError, match="does not fit where the material is"):
         milling.make(*make)
@@ -1026,3 +1026,99 @@ def test_quick_height_of_the_stock_is_that_of_the_slices():
                         break
                     last = h
                 assert s.height(shape, floor) == (want if want is not None else floor)
+
+
+# ---- dovetails
+
+def dovetail_job(shape, angle=45, dia=25, corner_r=0.0, closed=False):
+    """Along X, 6 deep. groove: mouth 30 wide; slide: 30 wide at the top of the leaning walls; wall: only the one at +Y."""
+    lean = 6 / math.tan(math.radians(angle))
+    # signed distance from the leaning walls, along Y at the height z: positive in the material
+    wall = {"groove": lambda y, z: np.abs(y) - 15 + z / 6 * lean, "slide": lambda y, z: 15 + z / 6 * lean - np.abs(y),
+            "wall": lambda y, z: y - 15 + z / 6 * lean}[shape]
+    side = {"groove": [(-15, 0), (15, 0), (15 + lean, -6), (-15 - lean, -6)], "wall": [(-41, 0), (15, 0), (15 + lean, -6), (-41, -6)],
+            "slide": [(-15, 0), (-41, 0), (-41, -6), (-15 + lean, -6)]}[shape]
+    ways = [1, -1] if shape == "slide" else [1]
+    start = 0 if closed is True else -41
+    waste = [cad.prism([(y * k, z) for y, z in side], (start, 0, 0), (0, 1, 0), (1, 0, 0), 41 - start) for k in ways]
+    part = cad.cut(cad.box(-40, 40, -40, 40, -20, 0), *waste)
+    feet = {"groove": [(1, 15 + lean), (-1, 15 + lean)], "wall": [(1, 15 + lean)], "slide": [(-1, 15 - lean), (1, 15 - lean)]}[shape]
+    walls = [{"foot": [[max(start, -40), k * abs(y), -6], [40, k * abs(y), -6]], "into": [0, -k if shape == "slide" else k, 0]} for k, y in feet]
+    cutter = {"t": 2, "catalogue": "d", "kind": "dovetail_cutter", "name": "D", "dia": dia, "angle": angle, "flute_len": 6.5, "corner_r": corner_r,
+              "neck_dia": 4, "shank_dia": 12, "stickout": 30, "holder_dia": 30, "info": {"reach": 15}}
+    job = with_solid(part, job_for(["area_finish", "dovetail_mill"], {"type": "dovetail", "angle": angle, "depth": 6, "info": {"walls": walls}},
+                                   ([-90 if closed else -42, -40, -40], [42, 40, 0]), tools=[EM10, cutter]))
+    job["tools"]["assignments"][1]["stepover"] = 2.5
+    if closed == "stock":                                           # it goes on past the end, and is cleared only as far as needed
+        job["plan"]["operations"][0]["info"] = {"limit": [-41 - dia / 2, -41, 43, 41]}
+    return job, cutter, lambda x, y, z: np.where((x > start) & (z > -6), wall(y, z) * math.sin(math.radians(angle)), 9)
+
+
+def gone(records, tools, p):
+    """Which points are cut, and which a tool passes at rapid or going straight down with its cone inside."""
+    out, hit, t, last = np.zeros(len(p), bool), np.zeros(len(p), bool), None, None
+    for r in records:
+        if r["rec"] == "op":
+            t, last = tools[r["t"]], None
+        if r["rec"] not in ("rapid", "line", "arc"):
+            continue
+        a, b = last or r["p"], r["p"]
+        if r["rec"] == "arc":                                       # only the end mill makes any here
+            c0, turn = complex(*r["centre"][:2]), 1 if r["ccw"] else -1
+            q0, q1 = complex(*a[:2]) - c0, complex(*b[:2]) - c0
+            sweep = (np.angle(q1 / q0) * turn) % (2 * math.pi) * turn
+            way = [q0 * np.exp(1j * sweep * k / 40) + c0 for k in range(41)]
+            way = [([u.real, u.imag, b[2]], [v.real, v.imag, b[2]]) for u, v in zip(way, way[1:])]
+        else:
+            way = [(a, b)]
+        for a, b in way:
+            a, b = np.array(a, float), np.array(b, float)
+            d = (b - a)[:2]
+            k = np.clip((p[:, :2] - a[:2]) @ d / max(d @ d, 1e-12), 0, 1)
+            rho = np.linalg.norm(p[:, :2] - a[:2] - k[:, None] * d, axis=1)
+            for z in {a[2], b[2]}:
+                h, radius = p[:, 2] - z, t["dia"] / 2
+                if t["kind"] == "dovetail_cutter":
+                    lean, cr = math.radians(t["angle"]), t["corner_r"]
+                    radius = radius - h / math.tan(lean)
+                    tip = t["dia"] / 2 - cr / math.tan(lean / 2) + np.sqrt(np.maximum(0, cr ** 2 - (cr - h) ** 2))
+                    radius = np.where(h < cr * (1 + math.cos(lean)), np.minimum(radius, tip), radius)
+                    radius = np.where(h > t["flute_len"], t["neck_dia"] / 2, radius)
+                now = (h > 0) & (rho < radius)
+                hit |= now & ~out if r["rec"] == "rapid" else False
+                out |= now if r["rec"] != "rapid" else False
+        last = r["p"]
+    return out, hit
+
+
+@pytest.mark.parametrize("shape, angle, dia, corner_r, closed", [
+    ("groove", 45, 25, 0.0, False), ("groove", 60, 20, 0.4, False), ("groove", 45, 40, 0.2, False), ("groove", 55, 16, 0.4, True),
+    ("slide", 45, 25, 0.4, False), ("slide", 60, 16, 0.0, True), ("wall", 45, 25, 0.4, False), ("wall", 55, 20, 0.2, True), ("groove", 45, 25, 0.2, "stock")])
+def test_dovetail_walls_and_floor_are_exact(shape, angle, dia, corner_r, closed):
+    job, cutter, deep = dovetail_job(shape, angle, dia, corner_r, closed)
+    records = records_of(job)
+    rng = np.random.default_rng(3)
+    p = np.vstack([rng.uniform((-40, -40, -6.3), (40, 40, 0), (6000, 3)), rng.uniform((-40, -40, -6.03), (40, 40, -5.8), (6000, 3))])
+    cut, hit = gone(records, {1: EM10, 2: cutter}, p)
+    d = deep(*p.T)
+    assert not hit.any() and not (cut & (d > 0.002)).any(), p[cut & (d > 0.002)][:5]
+    wall = d + corner_r * (1 / math.tan(math.radians(angle / 2)) + 1)
+    left = ~cut & (d < -0.002) & ((p[:, 2] > -6 + 2 * corner_r) | (wall < 0)) & ((p[:, 0] > dia) | (closed is not True))
+    assert not left.any(), p[left][:5]
+    m = list(moves(records, 2))
+    down = [(a["p"], b["p"]) for a, b in zip(m, m[1:]) if a["p"][2] != b["p"][2]]
+    assert len(down) >= 4 and all(math.hypot(abs(a[0]) - 40, abs(a[1]) - 15) > dia / 2 + 1.9 and abs(a[0]) > 40 for a, _ in down)     # only in the air
+    assert bool(records[0]["info"]["warnings"]) is (closed is True)
+
+
+@pytest.mark.parametrize("tool, reason", [({"dia": 44}, "does not fit between"), ({"neck_dia": 14, "dia": 28}, "has to clear"),
+                                          ({"flute_len": 5}, "too low"), ({"angle": 50}, "lean by 45")])
+def test_dovetail_cutters_that_do_not_suit_are_refused(tool, reason):
+    job, cutter, _ = dovetail_job("groove")
+    cutter.update(tool)
+    if "neck_dia" in tool:
+        job["plan"]["operations"][1].update(id=1)
+        job["plan"]["operations"].pop(0)                            # the way for the neck has not been cleared
+        job["tools"]["assignments"] = [{**job["tools"]["assignments"][1], "op": 1}]
+    with pytest.raises(ValueError, match=reason):
+        records_of(job)

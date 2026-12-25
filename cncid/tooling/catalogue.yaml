@@ -14,6 +14,13 @@
 #   [TD] Tungaloy report 377, indexable drills TDX, 3 x D                checked
 #   [ADF] OSG flat drills ADFLS-2D, list 5705 and brochure 5.4 (long shank)  checked
 #   [KB] Kyocera turning inserts 2021 (which inserts exist with nose 0.2)  checked
+#   [R] RUKO twist drills 2014, DIN 338, with the sizes in between (2.25, 10.8)   checked
+#   [F] Farnell list of HSS jobber drills DIN 338 (2.05, 2.35, 2.45, 2.65)        checked
+#   [H] Hoffmann 114150, DIN 338: which sizes exist; lengths of 1.45 and 2.15    checked
+#   [RMT] Rocky Mountain Twist catalogue, inch drills                    checked
+#   [M] MISUMI page of TSC-PEM4LB end mills              read by a web tool, twice, with the same result
+#   [RL] Redline Tools dovetail cutters, pages 442 to 445 and 464         checked
+#   [HT] Haas Tooling product pages 03-1105 to 03-1108                   checked
 #   UNVERIFIED = from memory or our own choice; check against the tool in the drawer before relying on it.
 
 # Length of a DIN 6535 shank that sits in the holder. Follows from l1 - l3 of all the [G] end mills.
@@ -177,14 +184,52 @@ families:
     common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 338}
     fields: [from, to, l1, flute_len]
     sizes: small
-    also: [1.25, 3.15]                  # pilots of DIN 332 centre holes: 1.25 [W], 3.15 in shop listings of Dormer A100 and Presto
+    # The sizes in between that are sold, with all tap drills of ISO coarse and fine threads: quarters of a millimetre and tenths up to
+    # 13 [R]; 2.05 2.35 2.45 2.65 [F]; 3.15 in shop listings of Dormer A100 and Presto; the others [H]. Lengths where [H] was
+    # not read size by size are those of the neighbours; 2.65 has 61 and 33 in [F], the shorter is taken
+    also: {steps: [[1.25, 9.75, 0.5], [10.6, 13, 0.1]],
+           extra: [1.05, 1.15, 1.35, 1.45, 1.55, 1.65, 1.85, 1.95, 2.05, 2.15, 2.35, 2.45, 2.65, 3.15, 4.65, 5.55, 5.65, 7.45, 7.55, 9.55, 10.25]}
     rows:
-      [[1, 1, 34, 12], [1.1, 1.1, 36, 14], [1.2, 1.3, 38, 16], [1.4, 1.5, 40, 18], [1.6, 1.7, 43, 20], [1.8, 1.9, 46, 22],
-       [2, 2.1, 49, 24], [2.2, 2.3, 53, 27], [2.4, 2.6, 57, 30], [2.7, 3, 61, 33], [3.1, 3.3, 65, 36], [3.4, 3.7, 70, 39],
-       [3.8, 4.2, 75, 43], [4.3, 4.7, 80, 47], [4.8, 5.3, 86, 52], [5.4, 6, 93, 57], [6.1, 6.7, 101, 63], [6.8, 7.5, 109, 69],
-       [7.6, 8.5, 117, 75], [8.6, 9.5, 125, 81], [9.6, 10.5, 133, 87], [11, 11.8, 142, 94], [12, 13, 151, 101],
+      [[1, 1.05, 34, 12], [1.1, 1.15, 36, 14], [1.2, 1.3, 38, 16], [1.35, 1.5, 40, 18], [1.55, 1.7, 43, 20], [1.75, 1.75, 46, 20], [1.8, 1.9, 46, 22],
+       [1.95, 2.1, 49, 24], [2.15, 2.3, 53, 27], [2.35, 2.65, 57, 30], [2.7, 3, 61, 33], [3.1, 3.3, 65, 36], [3.4, 3.7, 70, 39],
+       [3.8, 4.2, 75, 43], [4.3, 4.7, 80, 47], [4.8, 5.3, 86, 52], [5.4, 6, 93, 57], [6.1, 6.75, 101, 63], [6.8, 7.5, 109, 69],
+       [7.55, 8.5, 117, 75], [8.6, 9.5, 125, 81], [9.55, 10.6, 133, 87], [10.7, 11.8, 142, 94], [11.9, 13, 151, 101],
        [13.5, 14, 160, 108], [14.5, 15, 169, 114], [15.5, 16, 178, 120], [16.5, 17, 184, 125], [17.5, 18, 191, 130],
        [18.5, 19, 198, 135], [19.5, 20, 205, 140]]
+  # Inch drills, jobber length: fractions, numbers and letters (E is 1/4) [RMT]; lengths in inches. A hole in an inch drawing is often the size
+  # rounded to three decimals, so `loose` lets them drill a hole up to 0.0127 mm (0.0005 in) off; a metric drill that fits is better
+  - id: "DRILL_INCH_{inch}"
+    name: "D{dia}_DRILL_INCH_{inch}"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: inch jobber length, loose: 0.0127, unit: 25.4}
+    fields: [l1, flute_len, inches]
+    rows:
+      [[1.625, 0.6875, {NO60: .04, NO59: .041, NO58: .042}], [1.75, 0.75, {NO57: .043, NO56: .0465}],
+       [1.875, 0.875, {NO55: .052, NO54: .055, NO53: .0595, 1/16: .0625, NO52: .0635}],
+       [2, 1, {NO51: .067, NO50: .07, NO49: .073, NO48: .076, 5/64: .078125, NO47: .0785}], [2.125, 1.125, {NO46: .081, NO45: .082, NO44: .086}],
+       [2.25, 1.25, {NO43: .089, NO42: .0935, 3/32: .09375}], [2.375, 1.375, {NO41: .096, NO40: .098, NO39: .0995}],
+       [2.5, 1.4375, {NO38: .1015, NO37: .104, NO36: .1065}], [2.625, 1.5, {7/64: .109375, NO35: .11, NO34: .111, NO33: .113}],
+       [2.75, 1.625, {NO32: .116, NO31: .12, 1/8: .125, NO30: .1285}], [2.875, 1.75, {NO29: .136, NO28: .1405, 9/64: .140625}],
+       [3, 1.875, {NO27: .144, NO26: .147, NO25: .1495}], [3.125, 2, {NO24: .152, NO23: .154, 5/32: .15625, NO22: .157}],
+       [3.25, 2.125, {NO21: .159, NO20: .161, NO19: .166, NO18: .1695, 11/64: .171875}],
+       [3.375, 2.1875, {NO17: .173, NO16: .177, NO15: .18, NO14: .182}], [3.5, 2.3125, {NO13: .185, 3/16: .1875, NO12: .189, NO11: .191}],
+       [3.625, 2.4375, {NO10: .1935, NO9: .196, NO8: .199, NO7: .201, 13/64: .203125}],
+       [3.75, 2.5, {NO6: .204, NO5: .2055, NO4: .209, NO3: .213, 7/32: .21875}], [3.875, 2.625, {NO2: .221, NO1: .228, A: .234, 15/64: .234375}],
+       [4, 2.75, {B: .238, C: .242, D: .246, 1/4: .25}], [4.125, 2.875, {F: .257, G: .261, 17/64: .265625, H: .266, I: .272, J: .277}],
+       [4.25, 2.9375, {K: .281, 9/32: .28125, L: .29}], [4.375, 3.0625, {M: .295, 19/64: .296875, N: .302}], [4.5, 3.1875, {5/16: .3125, O: .316}],
+       [4.625, 3.3125, {P: .323, 21/64: .328125}], [4.75, 3.4375, {Q: .332, R: .339, 11/32: .34375}],
+       [4.875, 3.5, {S: .348, T: .358, 23/64: .359375}], [5, 3.625, {U: .368, 3/8: .375, V: .377}],
+       [5.125, 3.75, {W: .386, 25/64: .390625, X: .397}], [5.25, 3.875, {Y: .404, 13/32: .40625, Z: .413}], [5.375, 3.9375, {27/64: .421875}],
+       [5.5, 4.0625, {7/16: .4375}], [5.625, 4.1875, {29/64: .453125}], [5.75, 4.3125, {15/32: .46875}], [5.875, 4.375, {31/64: .484375}],
+       [6, 4.5, {1/2: .5}]]
+  # above 1/2 inch with a 1/2 inch shank (Silver and Deming), all 6 inches long with 3 inches of flutes [RMT]
+  - id: "DRILL_INCH_{inch}"
+    name: "D{dia}_DRILL_INCH_{inch}"
+    common: {kind: drill, point_angle: 118, flutes: 2, standard: inch with 1/2 shank, loose: 0.0127, unit: 25.4}
+    fields: [l1, flute_len, shank_dia, inches]
+    rows: [[6, 3, 0.5, {33/64: .515625, 17/32: .53125, 35/64: .546875, 9/16: .5625, 37/64: .578125, 19/32: .59375, 39/64: .609375, 5/8: .625,
+                    41/64: .640625, 21/32: .65625, 43/64: .671875, 11/16: .6875, 45/64: .703125, 23/32: .71875, 47/64: .734375, 3/4: .75,
+                    49/64: .765625, 25/32: .78125, 51/64: .796875, 13/16: .8125, 53/64: .828125, 27/32: .84375, 55/64: .859375, 7/8: .875,
+                    57/64: .890625, 29/32: .90625, 59/64: .921875, 15/16: .9375, 61/64: .953125, 31/32: .96875, 63/64: .984375, 1IN: 1}]]
   - id: "DRILL_D{dia}_LONG"
     name: "D{dia}_DRILL_LONG"
     common: {kind: drill, point_angle: 118, flutes: 2, standard: DIN 340}
@@ -321,6 +366,14 @@ families:
     common: {kind: end_mill, flutes: 4, corner_r: 0}
     fields: [dia, shank_dia, neck_dia, l1, flute_len, reach, rare]
     rows: [[3, 3, null, 75, 20, 20, false], [4, 4, null, 75, 25, 25, false], [5, 5, null, 75, 30, 30, false], [25, 25, 24, 175, 100, 117, true]]
+  # small ones with a long ground neck and a sharp corner, MISUMI TSC-PEM4LB [M]. Only where no stiffer one reaches
+  - id: "EM_D{dia}_NECK{reach}"
+    name: "D{dia}_ENDMILL_NECK{reach}"
+    common: {kind: end_mill, flutes: 4, corner_r: 0, rare: true, thin: true}
+    fields: [dia, shank_dia, neck_dia, l1, flute_len, reach]
+    rows: [[2, 4, 1.95, 50, 3, 10], [2, 4, 1.95, 50, 3, 16], [2, 4, 1.95, 70, 3, 20], [2.5, 4, 2.4, 50, 3.8, 12], [2.5, 4, 2.4, 50, 3.8, 16],
+           [2.5, 4, 2.4, 70, 3.8, 20], [2.5, 4, 2.4, 70, 3.8, 25], [3, 6, 2.9, 70, 4.5, 20], [3, 6, 2.9, 70, 4.5, 25], [3, 6, 2.9, 70, 4.5, 30],
+           [4, 6, 3.8, 70, 6, 20], [4, 6, 3.8, 70, 6, 30], [4, 6, 3.8, 100, 6, 40]]
   # long HSS-Co, DIN 844 long [G]: only where the carbide ones do not reach or are not stiff enough
   - id: "EM_D{dia}_HSS_LONG"
     name: "D{dia}_ENDMILL_HSS_LONG"
@@ -443,6 +496,39 @@ families:
     rows: [[10.5, [2, 2.5, 3], 6, 6, 50, 6], [13.5, [3, 4], 10, 10, 56, 6], [16.5, [3, 4, 5], 10, 10, 56, 6], [19.5, [4, 5, 6], 10, 10, 63, 8],
            [22.5, [5, 6, 8], 10, 10, 63, 8], [25.5, [6], 10, 10, 63, 10], [28.5, [6, 8], 10, 10, 63, 10], [28.5, [10], 12, 12, 71, 10],
            [32.5, [8, 10], 12, 12, 71, 10], [45.5, [10], 12, 12, 71, 12]]
+
+  # ---- dovetail cutters. `dia` is at the sharp corner between bottom and flank, `flute_len` the height of the cone, `corner_r` its tip.
+  # No maker here says where the diameter is measured, so it counts as measured over the tip (`measured_dia`) and catalogue.py works out `dia`.
+  # Where the list has no tip radius, 0.2 is assumed (UNVERIFIED), never sharp: a tip rounder than assumed cuts the wall too deep, a
+  # sharper one only leaves a little on it. The operator is told to check.
+  # DIN 1833 in HSS [Z] 330205 (all angles), [G] articles 3572 and 3574 (45 and 60 degrees, the same sizes). The neck widens to the
+  # shank by an amount that is not printed: here the shank begins where the cone ends, which is the safe side
+  - id: "DOVETAIL_{angle}_D{measured_dia}"
+    name: "D{measured_dia}_DOVETAIL_{angle}"
+    common: {kind: dovetail_cutter, corner_r: 0.2, assumed: true, hss: true, standard: DIN 1833}
+    fields: [angle, measured_dia, shank_dia, l1, flute_len, flutes]
+    rows: [[45, 16, 12, 60, 4, 10], [45, 20, 12, 63, 5, 10], [45, 25, 12, 67, 6.3, 10], [45, 32, 16, 71, 8, 12], [45, 40, 16, 80, 10, 12],
+           [50, 16, 12, 60, 5, 10], [50, 20, 12, 63, 6.3, 10], [50, 25, 12, 67, 8, 10], [55, 16, 12, 60, 5.6, 10], [55, 20, 12, 63, 7.1, 10],
+           [55, 25, 12, 67, 9, 10], [60, 16, 12, 60, 6.3, 10], [60, 20, 12, 63, 8, 10], [60, 25, 12, 67, 10, 10], [60, 32, 16, 71, 12.5, 12],
+           [60, 40, 16, 80, 16, 12]]
+  # Solid carbide with a ground neck [RL], in inches. `neck` is its length behind the cone
+  - id: "DOVETAIL_{angle}_D{measured_dia}"
+    name: "D{measured_dia}_DOVETAIL_{angle}"
+    common: {kind: dovetail_cutter, corner_r: 0.2, assumed: true, unit: 25.4}
+    fields: [angle, measured_dia, flute_len, flutes, neck_dia, neck, l1, shank_dia]
+    rows: [[60, 0.125, 0.054, 3, 0.062, 0.1875, 2, 0.125], [60, 0.1875, 0.08, 3, 0.09, 0.25, 2.5, 0.1875], [60, 0.25, 0.1, 4, 0.125, 0.25, 2.5, 0.25],
+           [60, 0.3125, 0.16, 4, 0.125, 0.25, 2.5, 0.3125], [60, 0.375, 0.18, 5, 0.16, 0.25, 2.5, 0.375], [60, 0.5, 0.25, 6, 0.2, 0.25, 3, 0.5],
+           [60, 0.625, 0.315, 6, 0.26, 0.25, 3.5, 0.625], [60, 0.75, 0.38, 6, 0.311, 0.25, 4, 0.75],
+           [45, 0.125, 0.032, 3, 0.062, 0.1875, 2, 0.125], [45, 0.1875, 0.045, 3, 0.09, 0.25, 2.5, 0.1875], [45, 0.25, 0.062, 3, 0.115, 0.25, 2.5, 0.25],
+           [45, 0.3125, 0.08, 4, 0.15, 0.25, 2.5, 0.3125], [45, 0.375, 0.12, 4, 0.125, 0.25, 2.5, 0.375], [45, 0.5, 0.15, 4, 0.185, 0.25, 3, 0.5],
+           [45, 0.625, 0.19, 6, 0.245, 0.25, 3.5, 0.625], [45, 0.75, 0.23, 6, 0.29, 0.25, 4, 0.75], [45, 0.875, 0.27, 6, 0.335, 0.25, 4, 0.875],
+           [45, 1, 0.32, 6, 0.36, 0.25, 4, 1]]
+  # Solid carbide with a printed tip radius [HT] 03-1105 to 1108. The length of the neck is not printed: the shank begins where the cone ends
+  - id: "DOVETAIL_{angle}_D{measured_dia}_R{corner_r}"
+    name: "D{measured_dia}_DOVETAIL_{angle}_R{corner_r}"
+    common: {kind: dovetail_cutter, corner_r: 0.25}
+    fields: [angle, measured_dia, flute_len, flutes, neck_dia, l1, shank_dia]
+    rows: [[60, 6, 3.18, 2, 3.05, 50, 6], [60, 8, 3.96, 3, 3.73, 64, 8], [60, 10, 4.75, 3, 4.42, 64, 10], [60, 12, 6.35, 3, 5.74, 76, 12]]
 
 # Stocked drill sizes: every 0.1 up to 10.5, then 0.5 with the usual tap and clearance sizes
 drill_sizes:

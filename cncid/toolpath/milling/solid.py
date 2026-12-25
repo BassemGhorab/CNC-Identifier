@@ -152,6 +152,20 @@ class View:
         """Heights at which a face ends upwards: just below, more of the part may stand in the way than above."""
         return sorted({round(float(self.high[self.face == f].max()), 5) for f in np.unique(self.face)})
 
+    def levels(self, low, high):
+        """Heights between low and high of all flat faces that lie square to the tool, whichever way they look."""
+        z = self.all[:, :, 2]
+        z = z[np.ptp(z, axis=1) < 1e-6, 0]
+        return sorted(set(np.round(z[(z > low) & (z < high)], 5).tolist()))
+
+    def section(self, z):
+        """The lines in which the surface of the solid crosses the height z, what lies under something included."""
+        t = self.all[(self.all[:, :, 2].min(1) < z) & (self.all[:, :, 2].max(1) >= z)]
+        up = t[:, :, 2] >= z
+        first = np.where(up.sum(1) == 1, up.argmax(1), (~up).argmax(1))             # the corner that is alone on its side
+        a, b, c = (np.take_along_axis(t, ((first + k) % 3)[:, None, None], 1)[:, 0] for k in (0, 1, 2))
+        return shapely.linestrings(np.stack([_at_height(a, b, z), _at_height(a, c, z)], 1)) if len(t) else np.array([], object)
+
     def shadow(self, z):
         """Outline of everything of the solid that lies above z."""
         key = z = round(z, 6)

@@ -83,6 +83,11 @@ class Speeds:
             fz = float(np.interp(dia, self.shared["ring_dia" if ring else "t_slot_dia"], m["fz"]))
             rpm = self._rpm(m["vc"], dia, self.mill_rpm)
             return {"rpm": rpm, "feed": round(rpm * fz * t["flutes"], 1), "feed_unit": "mm/min", "depth_of_cut": t["width"]}
+        if t["kind"] == "dovetail_cutter":                                  # the whole height of the wall at once, in lanes beside each other
+            row = "dovetail_hss" if t["info"].get("hss") else "dovetail"
+            rpm = self._rpm(d[row]["vc"], dia, self.mill_rpm)
+            fz = float(np.interp(dia, self.shared[row + "_dia"], d[row]["fz"]))
+            return {"rpm": rpm, "feed": round(rpm * fz * t["flutes"], 1), "feed_unit": "mm/min", "depth_of_cut": round(job.high, 3), "stepover": round(0.1 * dia, 2)}
         m, info, ratio = d["end_mill"], t["info"], t["info"].get("reach", dia) / dia
         slow, less = (self._slow("slender", ratio, row) for row in ("speed", "cut"))
         fz = float(np.interp(dia, self.shared["feed_dia"], m["fz"])) * min(1, dia / 3) * slow * (self.shared["finish_fz"] if finish else 1)

@@ -9,6 +9,7 @@ from .. import contracts as c
 
 HERE = Path(__file__).parent
 FIELDS = {**c.schemas.TOOL_FIELDS[0], **c.schemas.TOOL_FIELDS[1]}
+LENGTHS = {"dia", "measured_dia", "shank_dia", "neck_dia", "l1", "flute_len", "neck"}         # what `unit` turns into mm
 LISTS = {"dias": "dia", "noses": "nose_r", "corners": "corner_r", "widths": "width"}       # one row, several tools
 
 
@@ -22,8 +23,8 @@ def cutting_data():
 
 
 def _sizes(rule):
-    dias = [round(a + i * step, 2) for a, b, step in rule["steps"] for i in range(round((b - a) / step) + 1)]
-    return sorted({*dias, *rule["extra"]})
+    dias = [round(a + i * step, 2) for a, b, step in rule.get("steps", []) for i in range(round((b - a) / step) + 1)]
+    return sorted({*dias, *rule.get("extra", [])})
 
 
 def _rows(family, sizes):
@@ -31,7 +32,10 @@ def _rows(family, sizes):
         base = {**family["common"], **dict(zip(family["fields"], row, strict=True))}
         if "sizes" in family:
             lo, hi = base.pop("from"), base.pop("to")
-            yield from ({**base, "dia": d} for d in sorted({*sizes[family["sizes"]], *family.get("also", [])}) if lo <= d <= hi)
+            yield from ({**base, "dia": d} for d in sorted({*sizes[family["sizes"]], *_sizes(family.get("also", {}))}) if lo <= d <= hi)
+            continue
+        if "inches" in base:                                                # {name of the size: inches}
+            yield from ({**base, "inch": name, "dia": dia} for name, dia in base.pop("inches").items())
             continue
         many = next((k for k in LISTS if k in base), None)
         yield from ({**base, LISTS[many]: v} for v in base.pop(many)) if many else [base]
@@ -39,7 +43,11 @@ def _rows(family, sizes):
 
 def _length(t, shank):
     """Fill in how far the tool sticks out of the holder, how deep it can work (`reach`) and the holder's diameter."""
+    unit = t.pop("unit", 1)
+    t.update({k: round(t[k] * unit, 4) for k in LENGTHS & t.keys()} if unit != 1 else {})
     kind, l1 = t["kind"], t.pop("l1", None)
+    if kind == "dovetail_cutter":
+        _cone(t)
     if t.get("plunge_only"):                                                # a countersink: the cone itself, no more
         t["flute_len"] = round((t["dia"] - t["tip_dia"]) / 2 / math.tan(math.radians(t["point_angle"] / 2)), 2)
     if t.get("indexable"):
@@ -67,6 +75,16 @@ def _length(t, shank):
         t["shank_dia"] = t.pop("shank")
     if "stickout" in t and "min_bore" not in t and kind != "face_mill":
         t.setdefault("shank_dia", t["dia"])
+
+
+def _cone(t):
+    """`dia` at the sharp corner from the one measured over the round tip; the cone ends where it meets the neck."""
+    tan, half = (math.tan(math.radians(t["angle"] / k)) for k in (1, 2))
+    t["dia"] = round(t["measured_dia"] + 2 * t["corner_r"] * (1 / half - 1), 4)
+    if "neck_dia" in t:
+        t["flute_len"] = round(min(t["flute_len"], (t["dia"] - t["neck_dia"]) / 2 * tan), 3)
+    t.setdefault("neck_dia", round(min(t["dia"] - 2 * t["flute_len"] / tan, t["shank_dia"]), 2))
+    t["reach"] = round(t["flute_len"] + t.pop("neck", 0), 3)
 
 
 @lru_cache

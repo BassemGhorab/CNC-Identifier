@@ -12,7 +12,7 @@ from operator import itemgetter
 import numpy as np
 
 from .common import EPS, FAULTS, Failures, SIZES, Operations, Side, at_least, best_of, clear_of_jaws, end_of, num, standard, tip
-from .live import AREA_FINISH, AREA_ROUGH, POCKET, Cut, Live, Refuse, as_wall, axial, is_closed, is_drilled, upright
+from .live import AREA_FINISH, AREA_ROUGH, POCKET, Cut, Live, Refuse, as_wall, at_mouth, axial, is_closed, is_drilled, upright
 
 RULE = SIZES["turning"]
 MILL = SIZES["milling"]
@@ -572,7 +572,7 @@ class Turning:
             rims.append((max(zs), min(zs), cuts[0][0]))
             if cuts[0][0] == 1:
                 self.occupied.append((max(zs), min(zs)))
-        for f in sorted(fs, key=lambda f: (f["type"] == "hole", "parent" in f, -f.get("dia", 0))):
+        for f in sorted((at_mouth(f, self.live.part["faces"]) for f in fs), key=lambda f: (f["type"] == "hole", "parent" in f, -f.get("dia", 0))):
             try:
                 if f["id"] in done:
                     continue
@@ -602,7 +602,7 @@ class Turning:
             except Refuse as why:
                 self.why[f["id"]] = str(why)
                 continue
-            made = [*made, *(self._sunk_flat(f) if f["type"] == "flat" else [])]
+            made = [*made, *([*self._sunk_flat(f), *self._ground(f)] if f["type"] == "flat" else [])]
             centred = f["type"] == "hole" and axial(f) and all(math.hypot(*p[:2]) < EPS for p in f["at"])
             for n, cut in made:
                 (self.centre if centred else self.cuts)[n].append(cut)
@@ -647,6 +647,24 @@ class Turning:
                                      {**c.more, "info": {"gap": num(2 * min(hollow) + 0.1)}})) for _, c in cuts]
                 out.append(([f for f, _ in members], cuts))
                 break
+        return out
+
+    def _ground(self, f):
+        """A floor across the axis that goes on past the flats, between what is left standing: a tool from the side never gets there."""
+        out = []
+        for g in self.live.part["faces"]:
+            if g["id"] not in f["faces"] or g["surface"] != "plane" or abs(g["normal"][2]) < 0.9999:
+                continue
+            corners = np.array([[g["box"][i][0], g["box"][j][1]] for i in (0, 1) for j in (0, 1)])
+            sides = [np.array(v[:2]) for v in f.get("info", {}).get("normals", [np.multiply(f.get("dir", [0, 0, 0]), -1)])]
+            if any((corners @ v).min() > np.dot(at[:2], v) - f["depth"] - 0.5 for v, at in zip(sides, f["at"])):
+                continue
+            n = 1 if self.live.tilt(1, np.multiply(g["normal"], -1)) < 0 else 2
+            plane, view = self.live.view(n, np.multiply(g["normal"], -1))
+            seen, bottom = np.array([view([*p, g["origin"][2]]) for p in corners]), num(self._depth(n, g["origin"][2]))
+            info = {"limit": [num(v) for v in (*(seen.min(0)[:2] - MILL["into_raw"]), *(seen.max(0)[:2] + MILL["into_raw"]))]}
+            out += [(n, Cut(rank, f"area_{kind.lower()}", f"FLOOR_{kind}", [f["id"]], plane, 0.0, bottom, bottom - MILL["cutter_clearance"], {"info": dict(info), **more}))
+                    for rank, kind, more in ((AREA_ROUGH, "ROUGH", {"leave": dict(MILL["leave"])}), (AREA_FINISH, "FINISH", {}))]
         return out
 
     def _sunk_flat(self, f):

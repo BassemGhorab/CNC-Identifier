@@ -263,7 +263,7 @@ def _bodies(t, r, slim=False):
     that are narrower than the cutter only if `slim`: they follow in its way."""
     edge = t.get("width") if t["kind"] == "t_slot_cutter" else t.get("flute_len", math.inf)
     reach, stick = max(edge, t.get("info", {}).get("reach", 0)), t.get("stickout", math.inf)
-    neck = t.get("neck_dia", t.get("shank_dia", 0) if t["kind"] == "t_slot_cutter" else 0)
+    neck = t.get("neck_dia", t.get("shank_dia", 0) if t["kind"] in ("t_slot_cutter", "dovetail_cutter") else 0)
     bodies = [("shank", edge, reach, neck / 2, 0.0), ("shank", reach, stick, t.get("shank_dia", 0) / 2, RUB),
               ("holder", stick, math.inf, t.get("holder_dia", 0) / 2, 0.0)]
     return [(name, h, wide, rub) for name, h, end, wide, rub in bodies

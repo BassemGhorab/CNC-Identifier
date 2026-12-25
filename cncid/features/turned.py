@@ -429,6 +429,54 @@ def _bridge(chain):
             del chain[k:i]
 
 
+def _turn_round(chain):
+    for s in chain:
+        s.p, s.q = s.q, s.p
+    chain.reverse()
+
+
+def _clear(inner, outer, faces):
+    """A shoulder in a bore on which something stands off the axis, such as a boss round a hole, cannot be turned: the bore
+    ends at the top of what stands there, and the shoulder is left to milling. If that reaches the mouth, there is no wide bore."""
+    own = {f.id for s in inner for f in s.faces}
+    p = np.vstack([np.zeros((0, 3)), *(f.points for f in faces if f.id not in own)])
+    r = np.hypot(p[:, 0], p[:, 1])
+    for up, end, side in (1, outer[0], "p"), (-1, outer[-1], "q"):
+        if up < 0:                                       # the bores from the back are walked from their mouth as well
+            _turn_round(inner)
+        k = 1
+        while k < len(inner):
+            wall, s = inner[k - 1:k + 1]
+            k += 1
+            if s.kind != "plane" or not s.faces or s.faces[0].normal[2] * up < 0 or wall.kind != "cylinder" or s.q[0] > s.p[0]:
+                continue
+            (wide, z), narrow, mouth = s.p, s.q[0], wall.p[1]
+            over = (p[:, 2] - z) * up
+            stands = (r > narrow + TOL) & (r < wide - 0.01) & (over > TOL) & (over < (mouth - z) * up + TOL)
+            if not stands.any():
+                continue
+            level = clean(z + up * min(over[stands].max(), (mouth - z) * up))
+            s.faces, s.tags = [], {"raised": True}
+            s.p, s.q, wall.q = (wide, level), (narrow, level), (wide, level)
+            if narrow > TOL:                             # the narrower bore begins up there
+                if k < len(inner) and inner[k].kind == "cylinder":
+                    inner[k].p = (narrow, level)
+                else:
+                    inner.insert(k, Seg([], "cylinder", (narrow, level), (narrow, z), tags={"raised": True}))
+            if same(level, mouth):
+                k -= 2
+                del inner[k:k + 2]
+                if k and inner[k - 1].kind == "plane":
+                    inner[k - 1].q = (narrow, level)
+                elif k:
+                    inner.insert(k, s)
+                elif end.kind == "plane":
+                    setattr(end, side, (narrow, end.p[1]))
+                k = max(k, 1)
+    _turn_round(inner)
+    return inner
+
+
 def _classify(chain, od):
     """Give every segment of one chain its feature. Heights h grow away from the material: a dip in h is a groove."""
     sign = 1 if od else -1
@@ -533,7 +581,7 @@ def _classify(chain, od):
         f = add(run, type="od_step" if od else "bore", dia=clean(2 * s.p[0]), z=[chain[a].p[1], chain[b].q[1]])
         if od and not _full_round([x for c in run if c.kind == "cylinder" for x in c.faces]):
             f["interrupted"] = True                      # flats or a hexagon cut through it over its whole length
-        if not all(c.faces for c in run):
+        if not all(c.faces or "raised" in c.tags for c in run):
             f.update(interrupted=True, info={"bridged": True})
         i = last + 1
     if not od:
@@ -600,6 +648,7 @@ def find(faces, hole_faces, shape, is_air, exact=True):
     """(features, turned_profile, segments of the outer half-section). exact: try the chain of faces before the envelope."""
     mouths = [k for f in faces if f.id in hole_faces and f.kind == "cylinder" and np.linalg.norm(f.origin[:2]) < TOL and parallel(f.axis, Z) for k in _rings(f)]
     outer, inner = _profile([f for f in faces if f.id not in hole_faces], hole_faces, mouths, shape, is_air, exact)
+    inner = _clear(inner, outer, faces)
     made = _classify(outer, True)
     mine = {i: f for f in made for i in f["faces"]}
     for f in _classify(inner, False) if inner else []:   # a whole ring is outside and inside in one face

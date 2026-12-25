@@ -3,6 +3,8 @@
 1. limits.py lists, per operation, the hard limits and a score for how well a tool suits (stiffness, mostly).
 2. Tools within the limits and close to the best score are acceptable; of these the plan gets as few as possible.
 3. speeds.py gives the cutting data."""
+import copy
+
 from .. import contracts as c
 from . import catalogue, limits, speeds
 
@@ -11,7 +13,7 @@ __all__ = ["select"]
 # what must have been cut before: such an operation is refused with the one it relies on
 NEEDS = {"od_finish": ["od_rough"], "id_rough": ["drill"], "id_finish": ["drill", "id_rough"], "contour_finish": ["contour_rough"],
          "pocket_finish": ["pocket_rough"], "area_finish": ["area_rough"], "surface_finish": ["area_rough"], "waterline_finish": ["area_rough"],
-         "t_slot_mill": ["slot_mill", "area_rough"], "ream": ["drill"], "tap": ["drill"], "id_groove": ["id_rough", "drill"], "id_thread": ["id_rough", "drill"]}
+         "t_slot_mill": ["slot_mill", "area_rough"], "dovetail_mill": ["area_rough"], "ream": ["drill"], "tap": ["drill"], "id_groove": ["id_rough", "drill"], "id_thread": ["id_rough", "drill"]}
 WOBBLY = 15                 # x diameter: how far a tool that was asked to be long sticks out at most, if there is a choice
 CLOSE = 0.5                 # a tool this close to the best score may be used if that saves a tool
 
@@ -106,15 +108,22 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
                 refuse(op, {"reason": f"It follows operation {missing[0]}, which has no tool, so the material would still be there."})
     for op in plan["operations"]:
         job = jobs[op["id"]] = limits.Job(part, features, plan, op, material, real)
-        fit = [t for t in catalogue.tools() if t["kind"] in job.kinds and job.suits(t)]
+        fit, slim = ([t for t in tools if t["kind"] in job.kinds and job.suits(t)] for tools in (catalogue.tools(), catalogue.slim()))
         good, refusal = _judge(job, fit)
         if refusal:                                         # the same again in slim holders, then with less asked of the walls
-            good, _ = _judge(job, [t for t in catalogue.slim() if t["kind"] in job.kinds and job.suits(t)])
+            good, _ = _judge(job, slim)
+        thin = None                                         # the job and its tools, if only thin ones fit: kept as the last choice
+        if good and job.mills_around() and all(by_id[k]["info"].get("thin") for k in good):
+            thin, job, good, refusal = (job, good), copy.copy(job), None, refusal or {"reason": ""}
+            fit = [t for t in fit if not t["info"].get("thin")]
         for _ in range(2):
             if good or not job.relax():
                 break
             good, second = _judge(job, fit)
             refusal = second and refusal
+        if thin and not good:
+            job, good = thin
+        jobs[op["id"]] = job
         if not good and job.advice and job.advice not in refusal["reason"]:
             refusal["reason"] += job.advice
         if good:
@@ -159,7 +168,7 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
             fields = {k: v for k, v in entry.items() if k != "info"}
             if job.pitch:
                 fields["pitch"] = job.pitch
-            info = {k: v for k, v in entry["info"].items() if k in ("reach", "standard", "holder", "hand", "overhang", "tap_drill")}
+            info = {k: v for k, v in entry["info"].items() if k in ("reach", "standard", "holder", "hand", "overhang", "tap_drill", "measured_dia")}
             name = entry["name"].format(use="FINISH" if op["type"].endswith("finish") else "ROUGH")
             if any(t["name"] == name for t in tools):
                 name += f"_R{entry['nose_r']:g}" if "nose_r" in entry else f"_{len(tools) + 1}"

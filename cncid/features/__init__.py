@@ -12,7 +12,7 @@ from .. import contracts as c
 from . import graph, holes, safety, turned
 from .milled import Milled
 
-ORDER = ("od_step", "od_taper", "od_groove", "bore", "id_taper", "id_groove", "outer_profile", "step", "slot", "keyway", "t_slot", "pocket",
+ORDER = ("od_step", "od_taper", "od_groove", "bore", "id_taper", "id_groove", "outer_profile", "step", "slot", "keyway", "t_slot", "dovetail", "pocket",
          "boss", "flat", "angled_face", "freeform_surface", "hole", "end", "od_chamfer", "od_fillet", "id_chamfer", "id_fillet", "chamfer", "fillet")
 
 
@@ -52,7 +52,8 @@ def recognise(part):
     round_part = part.data["envelope"]["kind"] == "cylinder"
     is_air, is_clear = _is_air(part.shape), _is_clear(part.shape)
     warnings, profile, outer = [], None, []
-    drilled = lambda left=(): safety.attempt("holes", warnings, [], holes.find, faces, round_part, is_air, is_clear, left, warnings)
+    inch = "INCH" in part.data.get("source", {}).get("unit", "")
+    drilled = lambda left=(): safety.attempt("holes", warnings, [], holes.find, faces, round_part, is_air, is_clear, left, warnings, inch)
     found = drilled()
     used = {i: "hole" for f in found for i in f["faces"]}
     for exact in (True, False) if round_part else ():    # if the faces themselves give no sound half-section, the envelope may

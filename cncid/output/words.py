@@ -15,6 +15,11 @@ def num(v):
     return s.replace("0.", ".", 1) if s.startswith(("0.", "-0.")) else s
 
 
+def plain(v):
+    """A tool size for a comment: at most 4 decimals, no point on whole numbers."""
+    return f"{v:.4f}".rstrip("0").rstrip(".")
+
+
 def text(s):
     """Plain ASCII without the characters that would end or split a comment."""
     s = unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode()

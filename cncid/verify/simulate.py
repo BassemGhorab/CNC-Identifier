@@ -138,7 +138,7 @@ class Simulation:
         m = frames.plane_from_part(setup, op["plane"])
         if not np.allclose(m[:, :3] @ m[:, :3].T, np.eye(3), atol=1e-6) or np.linalg.det(m[:, :3]) < 0:
             raise Unsupported(f"setup {op['setup']} is not a pure rotation and shift")
-        self.op, self.m, self.last, self.gone = op, m, None, {}
+        self.op, self.m, self.last, self.gone, self.climb = op, m, None, {}, None
         self.axial = abs(abs(m[2, 2]) - 1) < 1e-7 and np.hypot(*m[:2, 3]) < 1e-6
         self.ops.append(op)
         turns = t["kind"] in turning.INSERTS | turning.GROOVERS
@@ -317,16 +317,21 @@ class Simulation:
                 self._bore(s)
             if down > 0.05 and flat < down and self.tools[self.op["t"]]["kind"] in ("end_mill", "bull_mill", "face_mill"):
                 self.queries.append((i, "plunge", frames.point(frames.invert(self.m), p + [0, 0, 0.01])[None], i, 0.0))
+            if cut.lean and abs(down) > 1e-6:                       # widest at the bottom: only level moves may cut
+                self.climb = i if self.climb is None else self.climb        # many small steps count as one
+                self._probe(i, s, "plunge_in_material", self._outline(cut), self.climb, fine=False)
+            else:
+                self.climb = None
         for name, m in moves:
             low = min(m.a[2], m.b[2])
             if name:
                 self._probe(i, m, name + "_in_material", self._outline(cut), i, fine=False)
                 self.moving.setdefault(name + "_in_material", []).append(m)
-            inner = cut.radius
+            inner = cut.shoulder
             for body, h0, h1, radius, rub in cut.bodies:
                 if low + h0 < self.top:
                     top = min(h1, self.top - low)
-                    ring = [(radius + rub, h) for h in np.linspace(h0 + .05, max(top, h0 + .05), math.ceil((top - h0) / 5) + 1)]
+                    ring = [(radius + rub, h) for h in np.linspace(h0 + .05, max(top, h0 + .05), math.ceil((top - h0) / (1 if cut.lean else 5)) + 1)]
                     ring += [(rho, h0) for rho in np.arange(inner + 1, radius, 2.0)]      # the face where the tool gets thicker
                     self.gone[body] = self.gone.get(body, radius) + flat + abs(down)
                     if name or self.gone[body] >= max(1.0, radius / 4):                     # not at every 0.1 mm step
@@ -358,6 +363,8 @@ class Simulation:
     @staticmethod
     def _outline(cut, inset=0.0):
         """(rho, h) points on the surface of a cutter, without its top; or at least `inset` below that surface."""
+        if cut.lean:
+            return milling.dovetail_skin(cut, inset)
         v, out = np.array(cut.profile, float), []
         for a, b in zip(v[:-2], v[1:-1]):
             e = b - a
@@ -402,6 +409,8 @@ class Simulation:
         prof = np.array(s.cut.profile, float)
         z = [s.a[2], s.b[2]]
         shape = MultiPoint([(rho, h + v) for rho, h in prof for v in z]).convex_hull.buffer(s.cut.round, quad_segs=64)
+        if s.cut.lean:                                              # its end is flat, not rounded
+            shape = shape.intersection(shapely.box(-9999, -9999, 9999, s.cut.top + max(z)))
         sign, t = self.m[2, 2], self.m[2, 3]
         shape = affinity.affine_transform(shape, [1, 0, 0, sign, 0, -t * sign])
         self.section, self.lathe = self.section.difference(shape), self.lathe.difference(shape)

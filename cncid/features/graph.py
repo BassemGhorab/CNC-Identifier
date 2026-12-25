@@ -302,8 +302,8 @@ def _bend(edge, shapes):
             t = _vec(t) / np.linalg.norm(_vec(t))
             into = np.cross(n, -t if e.Orientation() == TopAbs_REVERSED else t)
     side = float(normals[1] @ into)
-    if float(np.linalg.norm(np.cross(*normals))) < SMOOTH and float(normals[0] @ normals[1]) > 0:
-        return "tangent"
+    if float(np.linalg.norm(np.cross(*normals))) < SMOOTH:       # back to back: the solid runs out to nothing between the faces
+        return "tangent" if float(normals[0] @ normals[1]) > 0 else "convex"
     return "convex" if side < 0 else "concave"
 
 
@@ -324,7 +324,7 @@ def curve(e):
     return pts, (o, _vec(q.Axis().Direction()), r), float(turn)
 
 
-def _same_surface(f, g):
+def same_surface(f, g):
     """Two faces of one surface. The tangent edge between them is only how the file cuts it up."""
     if f.kind != g.kind or f.outward != g.outward or f.kind == "freeform":
         return False
@@ -347,7 +347,7 @@ def _unite(faces):
         group = [f] if owner[id(f)] is f else []
         for g in group:
             for _, x in g.meets("tangent"):
-                if owner[id(x)] is x and x is not f and x not in group and _same_surface(f, x):
+                if owner[id(x)] is x and x is not f and x not in group and same_surface(f, x):
                     owner[id(x)] = f
                     group.append(x)
         if len(group) > 1:

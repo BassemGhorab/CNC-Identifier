@@ -8,6 +8,7 @@ solid.py   the solid: its mesh, shadows, flat floors, outlines with true arcs
 stock.py   the material that earlier operations have left
 holes.py   drilling cycles and helical boring; facing is here
 edges.py   T-slots, chamfers, countersinks
+dovetail.py walls that lean over a floor
 surface.py free-form surfaces
 """
 import copy
@@ -20,6 +21,7 @@ from shapely.ops import unary_union
 from ...contracts import frames
 from . import curves, stock
 from .area import clear_area
+from .dovetail import dovetail
 from .edges import chamfer, t_slot
 from .holes import bore_mill, drill
 from .regions import contour, pocket
@@ -163,4 +165,4 @@ def _strip(area, y0, y1):
 MAKERS = {"face_mill": face_mill, "area_rough": clear_area, "area_finish": clear_area, "contour_rough": contour, "contour_finish": contour, "pocket_rough": pocket,
           "pocket_finish": pocket, "slot_mill": pocket, "bore_mill": bore_mill, "drill": drill, "spot_drill": drill,
           "ream": drill, "tap": drill,
-          "t_slot_mill": t_slot, "chamfer_mill": chamfer, "surface_finish": raster, "waterline_finish": waterline}
+          "t_slot_mill": t_slot, "dovetail_mill": dovetail, "chamfer_mill": chamfer, "surface_finish": raster, "waterline_finish": waterline}

@@ -198,7 +198,8 @@ def clear_area(s, path):
     rest = _too_narrow(s, s.bottom + leave.get("floor", 0) + 0.05, named)
     if rest.area > 1:
         x, y = rest.representative_point().coords[0]
-        text = f"a {s.tool['dia']:g} mm cutter does not fit where the material is, {rest.area:.0f} mm2 near X{x:.1f} Y{y:.1f} of its plane"
+        text = (f"a {s.tool['dia']:g} mm cutter does not fit where the material is, {rest.area:.0f} mm2 near X{x:.1f} Y{y:.1f} of its plane; "
+                f"most of it takes a cutter of at most {_widest(s, rest, level.blocked):.1f} mm")
         if not done:
             raise ValueError(f"operation {s.op['id']}: {text}")
         s.warn(text)
@@ -229,6 +230,16 @@ def _too_narrow(s, z, named):
             if loop.is_valid and f["type"] != "outer_profile":
                 others.append(loop)
     return thick(there.difference(shapely.union_all(others)), s.r / 4) if not there.is_empty else there
+
+
+def _widest(s, rest, blocked):
+    """Diameter of the largest cutter that would reach more than half of what is left, rounded down."""
+    free, low, high = rest.envelope.buffer(s.tool["dia"], join_style="mitre").difference(blocked), 0.0, s.r
+    while high - low > 0.02:
+        r = (low + high) / 2
+        reached = free.buffer(-r, 32).buffer(r, 32).intersection(rest).area > rest.area / 2
+        low, high = (r, high) if reached else (low, r)
+    return math.floor(20 * low + 0.2) / 10
 
 
 def _start_above_the_stock(s, first):

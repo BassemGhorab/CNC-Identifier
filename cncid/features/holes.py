@@ -5,10 +5,15 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from . import safety
-from .graph import TOL, axis_gap, clean, entry, loops, parallel, same
+from .graph import TOL, axis_gap, clean, entry, loops, parallel, same, same_surface
 
 # Metric coarse tap drills. M14 (12.0) is left out: far more 12.0 holes are plain holes.
-TAP_DRILLS = {2.5: "M3", 3.3: "M4", 4.2: "M5", 5.0: "M6", 6.8: "M8", 8.5: "M10", 10.2: "M12", 14.0: "M16", 17.5: "M20", 21.0: "M24"}
+TAP_DRILLS = {2.05: "M2.5", 2.5: "M3", 3.3: "M4", 4.2: "M5", 5.0: "M6", 6.8: "M8", 8.5: "M10", 10.2: "M12", 14.0: "M16", 17.5: "M20", 21.0: "M24"}
+# The usual tap drills for UNC and UNF, in inches; looked at only when the file is in inches. 1-8 (7/8) is left out like M14.
+INCH_DRILLS = {0.07: "2-56 UNC", 0.089: "4-40 UNC", 0.1065: "6-32 UNC", 0.136: "8-32 UNC", 0.1495: "10-24 UNC", 0.159: "10-32 UNF",
+               0.201: "1/4-20 UNC", 0.213: "1/4-28 UNF", 0.257: "5/16-18 UNC", 0.272: "5/16-24 UNF", 0.3125: "3/8-16 UNC", 0.332: "3/8-24 UNF",
+               0.368: "7/16-14 UNC", 0.3906: "7/16-20 UNF", 0.4219: "1/2-13 UNC", 0.4531: "1/2-20 UNF", 0.5312: "5/8-11 UNC", 0.5781: "5/8-18 UNF",
+               0.6562: "3/4-10 UNC", 0.6875: "3/4-16 UNF"}
 
 
 @dataclass(eq=False)
@@ -81,25 +86,32 @@ def _follow(bore, rim, bores):
             rim.kind = "closed"
             return
         f = here[0]
-        if len(here) == 1 and f.kind == "plane" and parallel(f.normal, bore.d):
-            rest = [(e, g) for e, g in f.meets() if g not in seen]
+        whole = all(g is f or same_surface(f, g) for g in here)      # holes may part a floor or a tip into pieces
+        around = [(e, g) for k in here for e, g in k.meets() if g not in here]
+        if whole and f.kind == "plane" and parallel(f.normal, bore.d):
+            rest = [(e, g) for e, g in around if g not in seen]
             into = next((b for b in bores if b is not bore and any(g in b.faces for _, g in rest) and axis_gap(b.faces[0], bore.o, bore.d) < TOL), None)
             sink = [(e, g) for e, g in rest if g.kind == "cone" and coaxial(g)]
-            inside = any(e.bend != "convex" for e, g in meets if g is f)
+            inside = any(e.bend != "convex" for e, g in meets if g in here)
             if into or inside and sink:
                 meets = [(e, g) for e, g in rest if into and g in into.faces or not into and g is sink[0][1]]
             elif inside:
                 rim.kind = "blocked" if any(e.bend != "convex" for e, _ in rest) else "closed"
-                rim.path.append(f)
+                rim.path += here
                 return
             else:
                 break
-        elif len(here) == 1 and (f.kind in ("cone", "torus") and coaxial(f) or ball(f)):
-            meets = f.meets()
+        elif whole and (f.kind in ("cone", "torus") and coaxial(f) or ball(f)):
+            meets = around
         else:
             break
-        rim.path.append(f)
-        seen.add(f)
+        rim.path += here
+        seen |= set(here)
+    cone = rim.path[-1] if rim.path else None
+    if cone and cone.kind == "cone" and all(f.kind == "cone" for f in rim.path) and \
+            max(np.linalg.norm(np.cross(p - bore.o, bore.d)) for p in cone.points) < bore.r + TOL:
+        rim.kind = "closed"                              # a drill's tip that has only just broken out, into a hole across
+        return
     # Out in the open. Only widening cones still belong to the hole; a rounded mouth is an edge rounding of its own.
     rim.path = [f for f in rim.path if f.kind == "cone"]
     if len(here) == 1 and here[0].kind == "torus" and here[0].outward and axis_gap(here[0], bore.o, bore.d) < TOL:
@@ -260,7 +272,7 @@ def _measure(chain, d, on_axis, ends_in_hole=False):
         below = []
         if i < small or ends_in_hole or end.kind != "link":
             own = end.path                               # its floor or tip; at an open end a countersink on the far side
-            floor = next((k for k, f in enumerate(own) if f.kind == "plane"), None)
+            floor = max((k for k, f in enumerate(own) if f.kind == "plane"), default=None)
             if end.kind == "link" and floor is not None:
                 own, below = own[:floor + 1], own[floor + 1:]    # the broken edge of the smaller hole in this floor
             hole["faces"] += own
@@ -338,8 +350,9 @@ def _groove(bore, c, faces, hole):
             **more, "at": [clean(ends[0])], "count": 1, "dir": clean(d)}
 
 
-def _group(holes, about_z, axes, grooves=()):
-    """Equal holes in one plane form one entry, so that one drill cycle can make them all. grooves: [(hole, feature)]"""
+def _group(holes, about_z, axes, grooves=(), threads=()):
+    """Equal holes in one plane form one entry, so that one drill cycle can make them all. grooves: [(hole, feature)];
+    threads: [(tap drill, thread)]"""
     sizes = ("dia", "depth", "tip", "cbore_dia", "cbore_depth", "csink_dia", "csink_angle", "floor_r")
     groups = {}
     for h in holes:
@@ -377,7 +390,7 @@ def _group(holes, about_z, axes, grooves=()):
         pitch = _circle([g["at"] for g in same_holes], h["dir"], about_z, axes)
         if pitch:
             f["pcd"] = clean(pitch)
-        thread = next((m for d, m in TAP_DRILLS.items() if same(d, h["dia"], 0.01)), None)
+        thread = next((m for d, m in threads if same(d, h["dia"], 0.01)), None)
         if thread:
             f["thread_hint"] = f"{thread} tap drill"
         entry_of.update((id(g), f) for g in same_holes)
@@ -389,12 +402,12 @@ def _group(holes, about_z, axes, grooves=()):
     return out + [{**f, "parent": entry_of[id(h)]} for h, f in grooves]
 
 
-def find(faces, about_z, is_air, clear, partial=(), notes=None):
+def find(faces, about_z, is_air, clear, partial=(), notes=None, inch=False):
     """[hole features]. On a round part a coaxial hole is a bore for the turning tool, unless a drill tip ends it.
 
     partial: ids of cylinders that no other rule wants. Whole ones that a drill can get to are holes, wherever they lie. So
     are those that a slit or slot has cut open, if they are more than half round or have a drill's tip. A stack of holes that
-    cannot be measured is left out, with a note."""
+    cannot be measured is left out, with a note. inch: the file is in inches, so that a hole may be for a UNC or UNF thread."""
     notes = [] if notes is None else notes
     tipped = lambda f: any(g.kind == "cone" and not g.outward and axis_gap(g, f.origin, f.axis) < TOL for _, g in f.meets("concave"))
     # only walls that go all the way round: a rounded pocket corner is part of a cylinder too
@@ -443,4 +456,5 @@ def find(faces, about_z, is_air, clear, partial=(), notes=None):
             if hole:
                 grooves.append((hole, _groove(b, c, own, hole)))
     holes.sort(key=lambda h: -round(h["dia"], 4))       # parents, which are wider, come first
-    return safety.only_sound("holes", _group(holes, about_z, [(b.o, b.d) for b in bores], grooves), notes)
+    threads = [*TAP_DRILLS.items(), *((25.4 * d, m) for d, m in INCH_DRILLS.items() if inch)]
+    return safety.only_sound("holes", _group(holes, about_z, [(b.o, b.d) for b in bores], grooves, threads), notes)

@@ -15,6 +15,7 @@ import cad
 from cncid import features as recogniser
 from cncid import geometry, tooling
 from cncid.planning import failures, leftovers, make_plan, worth_trying
+from cncid.planning.common import Side
 from cncid.planning.live import Live
 from test_planning import verify
 
@@ -692,7 +693,7 @@ def test_another_main_axis_is_only_worth_it_if_the_lost_feature_is_cut_another_w
 def test_a_square_flange_gets_its_shape_before_a_hole_goes_into_its_side(tmp_path):
     """Both in setup 1 where the hub is too short to hold the part beside a tool that lies flat."""
     disc = cad.cut(cad.turned([(12, 0), (20, 0), (20, -14), (45, -14), (45, -26), (12, -26)]), outside(32, -30, -10))
-    ops = planned(cad.cut(disc, cad.drill(5, (32, 0, -20), (-1, 0, 0), 20)), tmp_path)
+    ops = planned(cad.cut(disc, cad.drill(5, (32, 0, -20), (-1, 0, 0), 25)), tmp_path)
     side = next(k for k, o in enumerate(ops) if o["type"] == "drill" and o["plane"]["B"] == 90)
     rim = [k for k, o in enumerate(ops) if o["type"] == "area_finish"]
     assert rim and max(rim) < side
@@ -737,3 +738,52 @@ def test_the_rounded_mouth_of_a_drilled_hole_on_the_axis_is_turned(tmp_path):
     shape = edges(bar(hole), 1, lambda x, y, z: abs(z) < 0.01 and abs(math.hypot(x, y) - 9) < 0.01, BRepFilletAPI_MakeFillet)
     ops = planned(shape, tmp_path)
     assert any(o["type"] == "id_finish" for o in ops) and not any(o["type"] == "surface_finish" for o in ops)
+
+
+def posts(top, r=24, foot=-20):
+    return [cad.drill(12, (r * math.cos(a), r * math.sin(a), top - 0.5), DOWN, top - 0.5 - foot) for a in (0, math.pi / 2, math.pi, -math.pi / 2)]
+
+
+def test_a_cutter_goes_round_what_stands_in_a_bore(tmp_path):
+    """Four posts on the floor of a wide bore: turned above them, milled down to the floor, also in the way between them and the wall."""
+    ring = cad.turned([(15, -15), (35, -15), (35, 0), (45, 0), (45, -40), (15, -40)])
+    ops = planned(cad.fuse(ring, *posts(-13)), tmp_path)
+    areas = [o for o in ops if o["type"] == "area_finish"]
+    assert areas and all(o["bottom"] == -15 for o in areas) and any(o.get("info", {}).get("gap") == pytest.approx(5) for o in areas)
+
+
+def test_walls_that_face_each_other_get_a_cutter_that_goes_between(tmp_path):
+    """The jaws of a coupling."""
+    ring = cad.turned([(12, 0), (32, 0), (32, -50), (12, -50)])
+    data, features = _loaded(cad.cut(ring, cad.box(-40, 40, -8, 8, -18, 1)), tmp_path)
+    sides = [f["id"] for f in data["faces"] if f["surface"] == "plane" and abs(f["normal"][1]) > 0.99]
+    assert Live(data, features, Side(50), 1)._opposite({"faces": sides, "dir": [0, 0, -1.0]}) == pytest.approx([16] * len(sides))
+
+
+def test_a_relief_slot_at_the_root_of_a_v_comes_after_its_slopes(tmp_path):
+    vee = cad.prism([(-20, 1), (-20, 0), (0, -20), (20, 0), (20, 1)], (0, 60, 0), (1, 0, 0), (0, -1, 0), 120)
+    ops = planned(cad.cut(cad.box(-30, 30, -50, 50, -40, 0), vee, cad.box(-1.5, 1.5, -51, 51, -23, 0)), tmp_path)
+    slopes = [k for k, o in enumerate(ops) if o["name"] == "FACE_FINISH"]
+    root = [(k, o) for k, o in enumerate(ops) if o["name"].startswith("ROOT")]
+    assert len(slopes) == 2 and len(root) == 2 and all(k > max(slopes) and o["top"] == -18.5 and o["bottom"] == -23 for k, o in root)
+
+
+@pytest.mark.parametrize("groove", [True, False])
+def test_a_dovetail_is_cleared_with_a_straight_cutter_first(tmp_path, groove):
+    lean = 8 / math.tan(math.radians(60))
+    outline = [(-10, 1), (10, 1), (10, 0), (10 + lean, -8), (-10 - (lean if groove else 0), -8), (-10, 0)]
+    shape = block(cad.prism(outline, (0, 60, 0), (1, 0, 0), (0, -1, 0), 120), h=25)
+    data, features = _loaded(shape, tmp_path)
+    fid = next(f["id"] for f in features["features"] if f["type"] == "dovetail")
+    ops = [o for o in make_plan(data, features)["operations"] if fid in o["features"]]
+    assert [o["type"] for o in ops] == ["area_rough", "area_finish", "dovetail_mill"]
+    assert all((o["top"], o["bottom"]) == (0, -8) for o in ops) and ops[-1]["info"]["angle"] == 60
+    assert not groove or ops[0]["info"]["gap"] == pytest.approx(20)
+    assert not groove or ops[-1]["info"]["floor_width"] == pytest.approx(20 + 2 * lean, abs=1e-3)
+
+
+def test_the_floor_between_two_horns_is_cut_from_the_end(tmp_path):
+    """The flats on their sides are cut from the side, and that tool never comes to the middle."""
+    horns = cad.cut(cad.box(-40, 40, -40, 40, -12, 1), *[cad.box(x - 6, x + 6, -6, 6, -13, 2) for x in (-14, 14)])
+    ops = planned(cad.cut(cad.turned([(0, 0), (17, 0), (17, -30), (22, -30), (22, -40), (0, -40)]), horns), tmp_path)
+    assert any(o["type"] == "area_finish" and o["plane"]["B"] == 0 and o["bottom"] == -12 for o in ops)

@@ -15,9 +15,10 @@ from .words import RAPID_FEED
 IGNORED = {"G5.1", "G28", "G49", "G54", "G55", "G56", "G57", "G58", "G59", "G40", "G17", "G18", "G19", "G80",
            "G0", "G1", "G2", "G3", "G68.1", "G69.1", "G92", "G94", "G95", "G96", "G97"}
 KINDS = {"G83": "peck", "G84": "tap", "G85": "ream"}        # G83 whose Q covers the whole depth is a plain drill
-TOOL_NAMES = (("TAP", "tap"), ("SPOT", "spot_drill"), ("CENT", "center_drill"), ("DRILL", "drill"), ("REAM", "reamer"),
-              ("FACE", "face_mill"), ("CHAMFER", "chamfer_mill"), ("SLOT", "t_slot_cutter"), ("BALL", "ball_mill"),
-              ("BULL", "bull_mill"), ("", "end_mill"))
+# the first word that occurs in the name decides: TAP comes after the drills, some of which have a TAPER shank
+TOOL_NAMES = (("DOVETAIL", "dovetail_cutter"), ("SPOT", "spot_drill"), ("CENT", "center_drill"), ("DRILL", "drill"), ("REAM", "reamer"),
+              ("TAP", "tap"), ("FACE", "face_mill"), ("CHAMFER", "chamfer_mill"), ("COUNTERSINK", "chamfer_mill"),
+              ("SLOT", "t_slot_cutter"), ("BALL", "ball_mill"), ("BULL", "bull_mill"), ("", "end_mill"))
 INSERT_NAMES = (("THREAD", "thread"), ("GROOVE", "groove"), ("", "turn"))
 
 
@@ -87,6 +88,10 @@ class _Reader:
             side = "id" if "ID" in re.split(r"[^A-Z]+", name.upper()) else "od"
             return {**tool, "kind": "cutoff" if "CUTOFF" in name.upper() else f"{kind}_{side}", "insert": size}
         tool["kind"] = next(k for word, k in TOOL_NAMES if word in name.upper())
+        if m := re.fullmatch(r"(?:([\d.]+) MEASURED, )?([\d.]+) AT SHARP CORNER, (?:TIP R([\d.]+), )?ANGLE ([\d.]+), CONE HEIGHT ([\d.]+)", size):
+            measured, *sizes = (v and float(v) for v in m.groups())
+            tool |= {k: v for k, v in zip(("dia", "corner_r", "angle", "flute_len"), sizes) if v}
+            return tool | ({"info": {"measured_dia": measured}} if measured else {})
         return {**tool, "dia": float(size)} if re.fullmatch(r"\d*\.?\d+", size) and float(size) else tool
 
     # ---- operations

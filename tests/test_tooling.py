@@ -418,7 +418,7 @@ def test_drill_reamer_and_tap():
     tap, a = by_op(result)[2]
     assert (tap["dia"], tap["pitch"]) == (6, 1) and a["feed"] == a["rpm"] * tap["pitch"]
     odd = select(*milled({**hole, "dia": 7.77}, {"type": "drill", "dia": 7.77, "bottom": -12}))
-    assert odd["refused"][0]["closest"].startswith("DRILL_D7.8")
+    assert odd["refused"][0]["closest"].startswith("DRILL_D7.75")
     assert select(*milled({**hole, "dia": 8}, {"type": "ream", "dia": 8, "bottom": -12}))["tools"][0]["name"] == "D8_REAMER_H7"
     deep = select(*milled({**hole, "dia": 10}, {"type": "drill", "dia": 10, "bottom": -85}))
     assert deep["tools"][0]["flute_len"] > 85 and deep["assignments"][0]["peck"] <= 10
@@ -1257,3 +1257,116 @@ def test_circlip_groove_limits():
     slot = {"type": "t_slot", "neck_width": 11, "head_width": 20, "depth": 18}
     head = select(*milled(slot, {"type": "t_slot_mill", "name": "T_SLOT_HEAD", "top": -10, "bottom": -18, "info": {"part": "head", "head_height": 8}}))
     assert all(t["catalogue"].startswith("TSLOT") for t in head["tools"])
+
+
+# ---- drills in between the tenths, and inch sizes
+
+ISO_TAP_DRILLS = {                                                          # nominal diameter: {pitch: drill}
+    1.6: {.35: 1.25}, 2: {.4: 1.6, .25: 1.75}, 2.5: {.45: 2.05, .35: 2.15}, 3: {.5: 2.5, .35: 2.65}, 4: {.7: 3.3, .5: 3.5}, 5: {.8: 4.2, .5: 4.5},
+    6: {1: 5, .75: 5.25}, 8: {1.25: 6.8, 1: 7, .75: 7.25}, 10: {1.5: 8.5, 1.25: 8.8, 1: 9, .75: 9.25}, 12: {1.75: 10.2, 1.5: 10.5, 1.25: 10.8, 1: 11},
+    14: {2: 12, 1.5: 12.5, 1.25: 12.8, 1: 13}, 16: {2: 14, 1.5: 14.5, 1: 15}, 18: {2.5: 15.5, 2: 16, 1.5: 16.5, 1: 17}, 20: {2.5: 17.5, 2: 18, 1.5: 18.5, 1: 19},
+    22: {2.5: 19.5, 2: 20, 1.5: 20.5, 1: 21}, 24: {3: 21, 2: 22, 1.5: 22.5, 1: 23}, 27: {3: 24, 2: 25, 1.5: 25.5, 1: 26}, 30: {3.5: 26.5, 3: 27, 2: 28, 1.5: 28.5, 1: 29}}
+
+
+def drilled(dia, depth=5, **op):
+    hole = {"type": "hole", "dia": dia, "depth": depth, "through": False, "tip": 118}
+    return select(*milled(hole, {"type": "drill", "dia": dia, "bottom": -depth, **op}))
+
+
+def test_every_iso_tap_drill_is_there():
+    for d in sorted({d for threads in ISO_TAP_DRILLS.values() for d in threads.values()}):
+        tool, = drilled(d)["tools"]
+        assert tool["dia"] == d and "INCH" not in tool["name"]
+
+
+@pytest.mark.parametrize("dia, size", [(5.1562, "13/64"), (5.1594, "13/64"), (5.105, "NO7"), (1.778, "NO50"), (6.528, "F"), (8.433, "Q"), (19.05, "3/4")])
+def test_inch_holes_get_inch_drills(dia, size):
+    result = drilled(dia)
+    tool, = result["tools"]
+    assert tool["name"].endswith("_INCH_" + size) and abs(tool["dia"] - dia) <= 0.0127
+    off = abs(tool["dia"] - dia)
+    assert (f"{off:.4f} mm" in result["assignments"][0]["reason"]) == (off > 1e-3)
+
+
+def test_inch_drills_stay_out_of_metric_holes():
+    for t in catalogue.tools():
+        if t["kind"] == "drill" and "INCH" not in t["catalogue"] and not t["info"].get("flat"):
+            assert "INCH" not in drilled(t["dia"], 0.5 * t["dia"])["tools"][0]["name"]
+    assert drilled(5.14)["refused"] and drilled(5.18)["refused"] == []      # 5.1594 is 0.019 off, number 6 is 0.0016 off
+    assert drilled(7.77)["refused"]
+
+
+# ---- small cutters with a long neck
+
+def test_a_narrow_slot_far_down_gets_a_long_neck():
+    slot = {"type": "slot", "open": True, "width": 3, "depth": 23}
+    tool, = select(*milled(slot, {"type": "area_finish", "bottom": -23}))["tools"]
+    assert tool["dia"] <= 3 and tool["info"]["reach"] >= 23 and tool["neck_dia"] < tool["dia"]
+    tool, = select(*milled({**slot, "depth": 6}, {"type": "area_finish", "bottom": -6}))["tools"]
+    assert "NECK" not in tool["name"]
+
+
+# ---- dovetails
+
+def dovetail(angle=45, high=5, floor=40, material="aluminium", faces=(), kind="groove", **info):
+    lean = high / math.tan(math.radians(angle))
+    y = floor / 2
+    walls = [{"foot": [[-40, k * y, -high], [40, k * y, -high]], "into": [0, k if kind == "groove" else -k, 0]} for k in (1, -1)]
+    f = {"type": "dovetail", "angle": angle, "depth": high, "at": [[0, 0, -high]], "info": {"walls": walls},
+         **({"floor_width": floor, "width": floor - 2 * lean} if kind == "groove" else {})}
+    return select(*milled(f, {"type": "dovetail_mill", "bottom": -high, "info": {"angle": angle, "height": high, **info}}, material=material, faces=faces))
+
+
+@pytest.mark.parametrize("material", ["aluminium", "steel", "stainless"])
+@pytest.mark.parametrize("angle, high, floor", [(45, 5, 40), (45, 2, 12), (60, 8, 30), (60, 3, 9), (55, 5, 25), (45, 3.5, 17)])
+def test_dovetail_cutter_suits_the_groove(angle, high, floor, material):
+    result = dovetail(angle, high, floor, material)
+    (tool, a), = by_op(result).values()
+    assert tool["kind"] == "dovetail_cutter" and tool["angle"] == angle and tool["flute_len"] >= high and tool["corner_r"] <= 0.4
+    assert tool["dia"] < floor and tool["info"]["reach"] > high
+    core = tool["dia"] - 2 * tool["flute_len"] / math.tan(math.radians(angle))
+    assert tool["neck_dia"] <= core + 0.01                                   # so the neck follows where the cone has been
+    assert a["depth_of_cut"] == high and 0 < a["stepover"] < tool["dia"] / 4
+    note = a["info"]["notes"][0]
+    assert f"{tool['info']['measured_dia']:g} mm across its tips" in note and f"tip radius of {tool['corner_r']:g}" in note
+    assert f"up to {(tool['dia'] - tool['info']['measured_dia']) / 2:.2f} mm stays" in note
+
+
+def test_dovetail_diameter_is_at_the_sharp_corner():
+    for t in catalogue.tools():
+        if t["kind"] == "dovetail_cutter":
+            half, r = math.radians(t["angle"] / 2), t["corner_r"]
+            assert t["dia"] == pytest.approx(t["info"]["measured_dia"] + 2 * (r / math.tan(half) - r), abs=1e-3)
+            assert 0 < r <= 0.4 and t["dia"] > t["info"]["measured_dia"]    # never taken as sharp: that would be the unsafe side
+
+
+def test_dovetail_limits():
+    reason = lambda **k: dovetail(**k)["refused"][0]["reason"]              # noqa: E731
+    assert "flank of" in reason(angle=47)
+    assert not dovetail(angle=45.05)["refused"] and dovetail(angle=45.2)["refused"]
+    assert "cone" in reason(high=12, floor=80)
+    assert "between the feet" in reason(floor=3)
+    slide = dovetail(kind="slide", floor=30)
+    assert slide["tools"][0]["dia"] > 25
+    beside = {"id": "f9", "surface": "plane", "area": 1, "normal": [0, 1, 0], "origin": [0, -30, 0], "box": [[-40, -30, -3], [40, -30, 5]]}
+    near = dovetail(kind="slide", high=3, floor=30, faces=[beside, {**beside, "id": "f8", "normal": [0, -1, 0], "origin": [0, 30, 0], "box": [[-40, 30, -3], [40, 30, 5]]}])
+    assert near["tools"][0]["dia"] <= 15
+
+
+def test_a_thin_cutter_does_not_clear_an_outline_for_one_slit():
+    """A block with a 5 mm slit from the side: a stiff cutter goes round and leaves the slit, unless the operation is for the slit."""
+    points = [(-60, -40), (60, -40), (60, -2.5), (20, -2.5), (20, 2.5), (60, 2.5), (60, 40), (-60, 40)]
+    contour = {"closed": True, "segments": [{"kind": "line", "from": [*a, 0], "to": [*b, 0]} for a, b in zip(points, points[1:] + points[:1])]}
+    rounded_slit = {**contour, "segments": [*contour["segments"][:3],
+                    {"kind": "arc", "from": [20, -2.5, 0], "to": [20, 2.5, 0], "centre": [20, 0, 0], "ccw": False}, *contour["segments"][4:]]}
+    outline = {"type": "outer_profile", "contour": rounded_slit, "depth": 34.5}
+
+    def tools(bottom=-34.5, **info):
+        ops = [{"type": f"contour_{k}", "bottom": bottom, "info": info, **more} for k, more in (("rough", {"leave": {"wall": 0.3}}), ("finish", {}))]
+        return by_op(select(*milled(outline, *ops)))
+    around = tools()
+    assert around[1][0]["dia"] >= 10 and around[2][0]["dia"] >= 10 and "compromise" in around[2][1]["reason"]
+    slit = tools(gap=5)
+    assert slit[2][0]["dia"] < 5 and slit[2][0]["info"]["reach"] >= 34.5
+    slot = {"type": "slot", "open": True, "width": 5, "depth": 34.5}
+    assert by_op(select(*milled(slot, {"type": "area_finish", "bottom": -34.5})))[1][0]["dia"] < 5

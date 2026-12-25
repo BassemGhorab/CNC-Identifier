@@ -25,6 +25,7 @@ SAID = {"rapid_in_material": "a rapid move runs {d} mm into material",
         "tool_in_holding": "the tool enters the holding zone by {d} mm",
         "bad_arc": "start and end of an arc lie on different radii, {d} mm apart",
         "drill_moved_sideways": "a drill, reamer or tap is fed sideways",
+        "plunge_in_material": "the dovetail cutter goes {d} mm into material while it moves up or down: it must come in level, from an open end",
         "tap_in_material": "the tap's core is {d} mm larger than, or runs past, the hole drilled for it",
         "shank_in_material": "cut deeper than the flutes: the shank touches material",
         "holder_in_material": "the tool holder runs {d} mm into material"}

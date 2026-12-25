@@ -149,6 +149,17 @@ def as_wall(f, faces):
             "dir": f["dir"], "at": [middle], "info": {"wall": True, **({"outer": True} if outer and size > 0.1 else {})}}
 
 
+def at_mouth(f, faces):
+    """A dovetail described like the slot between its upper edges: `at` in the middle of its mouth instead of on its floor."""
+    if f["type"] != "dovetail" or "depth" not in f or "dir" not in f:
+        return f
+    m = frames.plane_from_setup(frames.plane_for(f["dir"]))[:, :3]
+    seen = np.array([m @ [b[i][0], b[j][1], b[k][2]] for g in faces if g["id"] in f["faces"] for b in [g["box"]] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+    lo, hi = seen.min(0), seen.max(0)
+    mouth = float((m @ f["at"][0])[2]) + f["depth"]
+    return {**f, "at": [(m.T @ [*(lo + hi)[:2] / 2, mouth]).tolist()], "size": [num(v) for v in (hi - lo)[:2]]}
+
+
 def _trace(contour, direction):
     """Points along a contour in their order, arcs included. Arcs are counter-clockwise as seen by the tool."""
     out, axis = [], -np.asarray(direction, float)
@@ -560,7 +571,7 @@ class Live:
 
     def _ring(self, fs):
         """The narrowest way between a round boss and a round wall around it, down to the floor that these features share, or None."""
-        holes = {i for f in self.fs.values() if f["type"] in ("hole", "bore") for i in f["faces"]}
+        holes = {i for f in self.fs.values() if f["type"] == "hole" for i in f["faces"]}
         round_ = [g for g in self.part["faces"] if g["surface"] == "cylinder" and "outward" in g and abs(g["axis"][2]) > 0.9999 and g["id"] not in holes]
         floors = [f["at"][0][2] + (f["dir"][2] * f["depth"] if f["type"] == "boss" else 0) for f in fs]
         stands = [g for g in round_ if any(g["box"][0][2] - 0.05 < z < g["box"][1][2] + 0.05 for z in floors)]
@@ -608,6 +619,21 @@ class Live:
         info = {"part": "head", "head_height": head, "neck_width": f["neck_width"], "head_width": f["head_width"]}
         return [*neck, *((n, Cut(POCKET, "t_slot_mill", "T_SLOT_HEAD", [f["id"]], c.plane, c.bottom + head, c.bottom, last.low, {"info": info}))
                          for _, c in neck[1::2])]
+
+    def dovetail(self, f, n):
+        """All between the upper edges with a straight cutter down to the floor, then what lies under the leaning walls, from an open end."""
+        if "angle" not in f or not f.get("info", {}).get("walls"):
+            raise Refuse("The angle or the walls of this dovetail are missing.")
+        neck, wide = self.area({**f, "type": "slot"}, n), {k: f[k] for k in ("width", "floor_width") if k in f}
+        for _, c in neck:
+            c.name = "DOVETAIL_NECK_" + c.name.rsplit("_", 1)[1]
+            past = RULE["dovetail_past"]                        # half of the wide cutter reaches past the end of the foot
+            limit = [num(v + k * past) for v, k in zip(c.more["info"]["limit"], (-1, -1, 1, 1))]
+            c.more = {**c.more, "info": {**c.more["info"], "limit": limit, **({"gap": num(f["width"])} if "width" in f else {})}}
+            c.low -= past * math.sin(math.radians(c.plane["B"]))
+        last = neck[-1][1]
+        return [*neck, (n, replace(last, rank=POCKET, kind="dovetail_mill", name="DOVETAIL", more={"info": {
+            "limit": last.more["info"]["limit"], "angle": f["angle"], "height": f["depth"], **wide}}))]
 
     def groove(self, f, n):
         """A groove inside a hole that is not on the axis of a lathe: a slotting cutter goes down the middle and once round."""
@@ -817,11 +843,34 @@ class Live:
         top, bottom, more = seen[:, 2].max(), seen[:, 2].min(), {"info": {"limit": limit}}
         hollows = [g["radius"] for g in self.part["faces"] if g["id"] in f["faces"] and g["surface"] == "cylinder" and not g.get("outward", True)
                    and abs(np.dot(g["axis"], f["dir"])) > 0.999]
-        if hollows and 2 * min(hollows) < RULE["wide_gap"]:
-            more["info"]["gap"] = num(2 * min(hollows) + 0.1)
+        room = min([2 * r + 0.1 for r in hollows] + self._opposite(f) + [self.failed.left.get((f["id"], self.front(n)), 99)])
+        if room < RULE["wide_gap"]:
+            more["info"]["gap"] = num(room)
         low = bottom - RULE["cutter_clearance"] if plane["B"] < 1e-6 else self._side_low(n, plane, corners, np.ptp(seen[:, 0]) / 2 + RULE["side_reach"])
         return [(n, Cut(AREA_ROUGH, "area_rough", "WALL_ROUGH", [f["id"]], plane, top, bottom, low, {**more, "leave": dict(RULE["leave"])})),
                 (n, Cut(AREA_FINISH, "area_finish", "WALL_FINISH", [f["id"]], plane, top, bottom, low, more))]
+
+    def _opposite(self, f):
+        """[distance] from an upright flat wall to those that look at it over a gap which a cutter has to get into."""
+        walls = [g for g in self.part["faces"] if g["surface"] == "plane" and abs(np.dot(g["normal"], f["dir"])) < 1e-4]
+        out = []
+        for a in (g for g in walls if g["id"] in f["faces"]):
+            normal, along = np.array(a["normal"], float), np.array([np.cross(a["normal"], f["dir"]), f["dir"]], float).T
+            for b in walls:
+                gap = np.subtract(b["origin"], a["origin"]) @ normal
+                if normal @ b["normal"] < -0.9999 and gap > 0.1:
+                    p, q = self._ends(a) @ along, self._ends(b) @ along
+                    if (np.minimum(p.max(0), q.max(0)) - np.maximum(p.min(0), q.min(0)) > 1).all():     # side by side and at one height
+                        out.append(num(gap))
+        return out
+
+    @staticmethod
+    def _ends(g):
+        """Corners of an upright flat face: those of the corners of its box that lie in its plane."""
+        b = g["box"]
+        corners = np.array([[b[i][0], b[j][1], b[k][2]] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+        off = np.abs((corners - g["origin"]) @ np.array(g["normal"], float))
+        return corners[off <= off.min() + 0.01 * np.ptp(corners, 0).max() + 0.01]
 
     def edge(self, f, n):
         """A broken edge: a chamfer along the sharp edge that Features gives as the contour, a rounding with a ball mill over it."""
@@ -912,6 +961,8 @@ class Live:
             return self.groove(f, n)
         if kind == "t_slot":
             return self.t_slot(f, n)
+        if kind == "dovetail":
+            return self.dovetail(f, n)
         if kind == "chamfer" and self.failed(("chamfer_mill",), f["id"]):       # no room for a cone: an end mill square to it
             own, groups = [g for g in self.part["faces"] if g["id"] in f["faces"]], []
             for g in own if all(g["surface"] == "plane" for g in own) else []:      # one cut for each plane

@@ -59,8 +59,8 @@ def opened(sweeps, frames, stock, section):
     moves, levels = [], {}
     for s in sweeps:
         m = frames[s.frame]
-        if abs(abs(m[2, 2]) - 1) > 1e-7 or np.hypot(*m[:2, 3]) > 1e-6:
-            continue                                                # not along the axis: never counted
+        if abs(abs(m[2, 2]) - 1) > 1e-7 or np.hypot(*m[:2, 3]) > 1e-6 or s.cut.lean:
+            continue                                                # not along the axis, or narrower upwards: never counted
         back = np.hstack([m[:, :3].T, -m[:, :3].T @ m[:, 3:]])
         path = _Path(s, back, 1 if m[2, 2] > 0 else -1)
         if path.key in levels:

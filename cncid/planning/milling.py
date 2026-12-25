@@ -10,11 +10,11 @@ import numpy as np
 
 from ..contracts import schemas
 from .common import EPS, Failures, SIZES, Operations, Side, at_least, best_of, clear_of_jaws, end_of, num, standard, tip
-from .live import AREA_FINISH, BODY, FACE, Cut, Live, Refuse, along_outline, as_wall, axial, channel, hollow, is_closed, remains, upright
+from .live import AREA_FINISH, BODY, FACE, Cut, Live, Refuse, along_outline, as_wall, at_mouth, axial, channel, hollow, is_closed, remains, upright
 
 RULE = SIZES["milling"]
 UP = {"B": 0, "C": 0}
-ALONE = ("hole", "t_slot", "chamfer", "fillet", "id_groove")
+ALONE = ("hole", "t_slot", "dovetail", "chamfer", "fillet", "id_groove")
 
 
 def _facing(f):
@@ -40,6 +40,7 @@ class Milling:
             if whole and along_outline(f, part["faces"]):       # a notch in the outline, seen from the side
                 f = {**as_wall(f, part["faces"]), "dir": [0.0, 0.0, -1.0]}
                 self.notched.add(f["id"])
+            f = at_mouth(f, part["faces"])
             f = as_wall(f, part["faces"]) if upright(f, part["faces"]) else self.rounded_edge(f)
             why = self.refusal(f)
             if why:
@@ -130,7 +131,7 @@ class Milling:
         """[(setup, Cut)] of the outside, and of everything that one tool from the end clears along with it."""
         out, side, rule = [], self.side, RULE
         level = {n: 0.0 if self.ends[n] else None for n in (1, 2)}              # None: the raw stock is not faced
-        areas, surfaces, outlines = {1: [], 2: []}, {1: [], 2: []}, []
+        areas, surfaces, outlines, roots = {1: [], 2: []}, {1: [], 2: []}, [], []
         for f in self.fs:
             if f["type"] == "freeform_surface":
                 for n, a, b in self.seen(f, side):
@@ -141,6 +142,8 @@ class Milling:
             n = 1 if self.live.tilt(1, f["dir"]) < 0 else 2
             if f["type"] == "outer_profile" and f.get("contour", {}).get("closed"):
                 outlines.append(f)
+            elif self.at_a_root(f, n):
+                roots.append((f, n))
             else:
                 areas[n].append(f)
 
@@ -255,10 +258,29 @@ class Milling:
                         ends = [(n, level[n], -num(self.length / 2 + rule["halves_meet"])) for n in (1, 2)]        # too deep for so slim a cutter: from both ends
                     out += [(n, replace(c, name=f"AREA_REST_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": num(2 * r + 0.1), "floor_r": 0}}))
                             for n, top, low in ends for _, c in pair(n, "area", [f], top, low)]
+        for f, n in roots:                                      # once the slopes above are cut, so that it is no deeper than itself
+            seen = np.array([self.live.view(n, f["dir"])[1](p)[:2] for p in self.live._corners(f)])
+            past = [0.1 if span < f["width"] + 0.1 else rule["into_raw"] for span in np.ptp(seen, 0)]         # it runs out at its ends only
+            limit = [num(v) for v in (*(seen.min(0) - past), *(seen.max(0) + past))]
+            out += [(n, replace(c, name=c.name.replace("AREA", "ROOT"), rank=AREA_FINISH + 0.05, more={**c.more, "info": {"limit": limit}})) for _, c in pair(
+                n, "area", [f], num(deepest(n, [f]) + f["depth"]), num(deepest(n, [f])), floor=rule["leave"]["floor"])]
         for n in (1, 2):
             if surfaces[n]:
                 out += self.surface(n, surfaces[n], areas[n], level[n], deepest, n == 1 and not outlines)
         return out
+
+    def at_a_root(self, f, n):
+        """Does this slot begin where a tilted face ends, as the relief at the bottom of a V does?"""
+        if f["type"] != "slot" or "depth" not in f or "width" not in f:
+            return False
+        mouth, own = self.live.depth_in(n, f["at"][0]), self.live._corners(f)
+        for g in self.fs:
+            if g["type"] == "angled_face" and 0.1 < -self.live.tilt(n, g["dir"]) < 0.99 and not g.get("info", {}).get("wall"):
+                box = self.live._corners(g)
+                beside = np.maximum(own.min(0) - box.max(0), box.min(0) - own.max(0))[:2].max() < 0.1
+                if beside and mouth > 1 and abs(max(self.live.depth_in(n, p) for p in box) - mouth) < 0.05:
+                    return True
+        return False
 
     def surface(self, n, surfaces, areas, top, deepest, outside):
         """Free form: clear in levels, finish the flat floors, then the surface with a ball and its foot with an end mill.

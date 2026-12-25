@@ -647,6 +647,96 @@ def test_tilted_and_radial_holes_and_a_t_slot():
     assert "shank_in_material" in kinds(verify.run(part, feats, retool(rec, 3, neck_dia=12)))
 
 
+def dovetail(angle=45, tip=0.2, dia=16.0, height=6.2, foot=12.0, **tool):
+    """A groove 6 deep and 24 wide at the floor, cut along both feet with a tool that touches floor and walls."""
+    a = math.radians(angle)
+    lean = 6 / math.tan(math.radians(tool.pop("wall", angle)))
+    mouth = 12 - lean
+    groove = cad.prism([(-12, -6), (12, -6), (mouth, 0), (mouth, 1), (-mouth, 1), (-mouth, 0)], (0, 30, 0), (1, 0, 0), (0, -1, 0), 60)
+    part = as_part("dovetail", cad.clean(cad.cut(cad.box(-30, 30, -20, 20, -20, 0), groove)))
+    feats = features(part, F2=lambda p: (abs(p[:, 0]) < 12.01) & (p[:, 2] > -6.01), F1=lambda p: p[:, 2] < 9)
+    neck = dia - 2 * height / math.tan(a)
+    x = foot - dia / 2                                              # dia is that of the sharp corner, whatever the tip
+    pre = [m for k in (-mouth + 4, 0, mouth - 4) for m in (rapid(k, -40, 5), rapid(k, -40, -6), line(k, 40, -6), rapid(k, 40, 5))]
+    feet = [m for k in (-x, x) for m in (rapid(k, -40, 5), rapid(k, -40, -6), line(k, 40, -6), rapid(k, 40, 5))]
+    tools = {1: {"kind": "end_mill", "dia": 8, "corner_r": 0, "flute_len": 20},
+             2: {"kind": "dovetail_cutter", "dia": dia, "angle": angle, "flute_len": height, "corner_r": tip, "neck_dia": round(neck - .1, 3),
+                 "shank_dia": 12, "info": {"reach": 9}, **tool}}
+    rec = program({"form": "block", "min": [-30, -20, -20], "max": [30, 20, 0]}, {1: c.frames.IDENTITY}, tools,
+                  [(1, 1, 1, "mill", "slot_mill", ["F2"], pre), (2, 1, 2, "mill", "dovetail_mill", ["F2"], feet)])
+    return part, feats, rec
+
+
+@pytest.mark.parametrize("angle, tip", [(45, 0.2), (45, 0.4), (55, 0.4), (60, 0.3), (45, 0)])
+def test_dovetail_groove_passes(angle, tip):
+    v = verify.run(*dovetail(angle, tip))
+    assert v["passed"] and not v["warnings"], v
+    assert [k["radius"] for k in v["corners"]] == ([pytest.approx(tip, abs=0.01)] * 2 if tip else [])
+    assert v["gouge"]["max"] < 0.002 and v["uncut"]["max"] < 0.003
+
+
+def test_dovetail_faults():
+    v = verify.run(*dovetail(tip=0.45))                             # touches floor and wall, but is rounder than 0.4
+    assert v["safe"] and not v["passed"] and v["uncut"]["max"] == pytest.approx(0.45 * (1 / math.sin(math.pi / 8) - 1), abs=0.005)
+    assert "corner left with R0.5" in feature(v, "F2")["note"] or "corner left with R0.4" in feature(v, "F2")["note"]
+    v = verify.run(*dovetail(angle=44, wall=45))
+    assert v["safe"] and not v["passed"] and v["uncut"]["max"] == pytest.approx(6 * (1 / math.tan(math.radians(44)) - 1) * math.sin(math.pi / 4), abs=0.02)
+    v = verify.run(*dovetail(angle=46, wall=45))
+    assert not v["safe"] and feature(v, "F2")["gouge"] == pytest.approx(6 * (1 - 1 / math.tan(math.radians(46))) * math.sin(math.pi / 4), abs=0.02)
+    v = verify.run(*dovetail(height=5, neck_dia=4))                 # a wedge of 1 x 1 mm stays under the upper edge
+    assert v["safe"] and not v["passed"] and v["uncut"]["max"] == pytest.approx(0.5, abs=0.02)
+    v = verify.run(*dovetail(height=5))                             # and a neck as thick as the end of the cone runs into it
+    assert "shank_in_material" in kinds(v) and not v["safe"]
+    v = verify.run(*dovetail(height=5.5, neck_dia=4, info={"reach": 5.6}))   # the shank does not fit through the mouth
+    assert "shank_in_material" in kinds(v) and not v["safe"]
+    v = verify.run(*dovetail(foot=12.1))
+    assert not v["safe"] and feature(v, "F2")["gouge"] == pytest.approx(0.1 * math.sin(math.pi / 4), abs=0.01)
+
+
+def test_dovetail_cutter_only_moves_up_and_down_in_the_open():
+    part, feats, rec = dovetail()
+    x = rec[-2]["p"][0]
+    halves = {"rapid out": [line(x, 0, -6), rapid(x, 0, 5)], "fed out": [line(x, 0, -6), line(x, 0, 5)], "ramped out": [line(x, 0, -6), line(x, 15, 1)],
+              "stairs": [line(x, 0, -6), *(line(x, 0, -6 + k / 50) for k in range(1, 400))]}
+    for name, moves in halves.items():
+        v = verify.run(part, feats, change(rec, 2, lambda ms: [*ms, rapid(x, -40, 5), rapid(x, -40, -6), *moves, rapid(x, 0, 20)]))
+        assert not v["safe"] and kinds(v) & {"rapid_in_material", "plunge_in_material"}, name
+        assert feature(v, "F2")["gouge"] > 0.5 or feature(v, "F1")["gouge"] > 0.5 or name == "rapid out", name
+    v = verify.run(part, feats, change(rec, 2, lambda ms: [rapid(x, 0, 5), line(x, 0, -6), *ms]))
+    assert "plunge_in_material" in kinds(v) and "open end" in next(k["info"]["note"] for k in v["collisions"] if k["kind"] == "plunge_in_material")
+    # down through stock that has to go anyway: no gouge, but still not allowed
+    solid = as_part("slab", cad.clean(cad.box(-30, 30, -20, 20, -20, -6)))
+    feats = features(solid, F2=lambda p: p[:, 2] < 9)
+    v = verify.run(solid, feats, change(rec, 2, lambda ms: [rapid(20, 0, 5), line(20, 0, -6), line(25, 0, -6), line(25, 0, 5), rapid(25, 0, 6)]))
+    assert kinds(v) == {"plunge_in_material"} and v["gouge"]["max"] < 0.002
+
+
+def test_dovetail_cutter_that_cannot_be_judged():
+    part, feats, rec = dovetail()
+    for key in ("angle", "flute_len", "corner_r", "neck_dia"):
+        v = verify.run(part, feats, [{k: x for k, x in r.items() if r["rec"] != "tool" or r["t"] != 2 or k != key} for r in rec])
+        assert not v["safe"] and f"has no {key}" in v["warnings"][0]
+    assert "do not fit" in verify.run(part, feats, retool(rec, 2, dia=10))["warnings"][0]
+
+
+@pytest.mark.parametrize("angle, tip", [(45, 0.4), (55, 0), (60, 1.5)])
+def test_dovetail_cutter_shape_and_skin(angle, tip):
+    cut, _ = milling.cutter({"t": 1, "kind": "dovetail_cutter", "dia": 20, "angle": angle, "flute_len": 7, "corner_r": tip, "neck_dia": 5})
+    tan, far = math.tan(math.radians(angle)), 10
+    whole = shapely.Polygon([(-far, 0), (far, 0), (far - 9 / tan, 9), (9 / tan - far, 9)])
+    whole = (whole.buffer(-tip).buffer(tip, quad_segs=400) if tip else whole).intersection(shapely.box(-99, -99, 99, 7))
+    assert whole.bounds[2] == pytest.approx(10 - tip * (1 / math.tan(math.radians(angle / 2)) - 1), abs=1e-3) == pytest.approx(cut.radius, abs=1e-3)
+    q = np.random.default_rng(0).uniform([0, -6], [18, 16], (4000, 2))
+    for longer in (0.0, 2.5):
+        body = shapely.union_all([whole, shapely.affinity.translate(whole, 0, longer)]).convex_hull
+        points = shapely.points(q)
+        real = np.where(shapely.contains(body, points), -1, 1) * shapely.distance(body.exterior, points)
+        assert abs(milling.body_distance(cut, q[:, 0], q[:, 1], longer) - real).max() < 1e-3
+    for inset in (0.0, 0.03, 0.6):
+        skin = np.array(milling.dovetail_skin(cut, inset))
+        assert milling.body_distance(cut, *skin.T) == pytest.approx(-inset, abs=1e-6)
+
+
 def test_dogleg_rapid():
     part, feats, rec = plate()
     away = [rapid(0, 0, 30), rapid(0, -160, -10), rapid(0, -160, 30)]       # straight: 10 above the edge of the stock; bent: into it
@@ -900,7 +990,8 @@ def test_the_solid_knows_its_inside_close_to_the_surface(ident):
         assert solid.depth((-35.0339, 11.6013, -23.4977)) == 0
 
 
-@pytest.mark.parametrize("tool", [{"kind": "end_mill", "corner_r": 0}, {"kind": "bull_mill", "corner_r": 1}, {"kind": "ball_mill"}, {"kind": "drill", "point_angle": 118}])
+@pytest.mark.parametrize("tool", [{"kind": "end_mill", "corner_r": 0}, {"kind": "bull_mill", "corner_r": 1}, {"kind": "ball_mill"}, {"kind": "drill", "point_angle": 118},
+                                  {"kind": "dovetail_cutter", "dia": 12, "angle": 60, "flute_len": 5, "corner_r": 0.4, "neck_dia": 5}])
 def test_distance_to_a_sweep_against_brute_force(tool):
     cut, _ = milling.cutter({"t": 1, "dia": 8, "flute_len": 20, **tool})
     a, rng, m = np.array([3., 0, 0]), np.random.default_rng(0), np.array(c.frames.IDENTITY)
@@ -911,4 +1002,7 @@ def test_distance_to_a_sweep_against_brute_force(tool):
         brute = np.min([s.at(q, np.full(len(q), u)) for u in np.linspace(0, 1, 4001)], 0)
         near = np.abs(brute) < 5
         d, _ = milling.field(q, [s], [m], 50.0)
+        if cut.lean and centre is None and math.dist(a[:2], b[:2]) == 0:               # what a cone clears on its way down is deeper than any one place of it
+            assert (d <= brute + 1e-9).all() and ((d > 0) == (brute > 0)).all()
+            near &= brute > 0
         assert np.abs(d - brute)[near].max() < 0.006 and (d - brute).max() < 0.001       # brute force itself steps 0.01 mm

@@ -60,7 +60,7 @@ FEATURE = obj(
     {"z": RZ, "dia": POS, "dia2": POS, "width": POS, "length": POS, "size": arr(POS, 2), "depth": POS, "corner_r": NONNEG,
      "floor_r": NONNEG, "closed": BOOL, "open": BOOL, "through": BOOL, "at": arr(VEC, least=1), "dir": VEC, "count": OP_ID,
      "tip": POS, "cbore_dia": POS, "cbore_depth": POS, "csink_dia": POS, "csink_angle": POS, "pcd": POS, "on_axis": BOOL,
-     "interrupted": BOOL, "angle": NUM, "normal": VEC, "across_flats": POS, "head_width": POS, "neck_width": POS,
+     "interrupted": BOOL, "angle": NUM, "normal": VEC, "across_flats": POS, "head_width": POS, "neck_width": POS, "floor_width": POS,
      "contour": CONTOUR, "thread_hint": STR, "side": enum("front", "back"), "parent": FEATURE_ID, "info": INFO})
 
 FEATURES = obj(

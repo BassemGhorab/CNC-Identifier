@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import contracts as c
-from .words import CYCLES, RAPID_FEED, num, sweep, text
+from .words import CYCLES, RAPID_FEED, num, plain, sweep, text
 
 LIMIT = 2000.0                                              # mm; a coordinate beyond it is a mistake, not a part
 MAX_FEED = {"mm/rev": 10.0, "mm/min": 20000.0}              # catches a feed given in the wrong unit
@@ -122,7 +122,14 @@ class _Program:
         if t > 999:
             raise ValueError(f"tool number {t} has more than 3 digits")
         turning = tool["kind"].endswith(("_od", "_id")) or tool["kind"] == "cutoff"
-        size = insert + text(tool.get("insert", tool["catalogue"])) if turning else dia + f"{tool.get('dia', 0):g}"
+        size = insert + text(tool.get("insert", tool["catalogue"])) if turning else dia + f"{round(tool.get('dia', 0), 3):g}"
+        if tool["kind"] == "dovetail_cutter":
+            if not {"dia", "angle", "flute_len"} <= set(tool):
+                raise ValueError(f"tool {t} ({tool['name']}): a dovetail cutter needs its dia, angle and flute_len")
+            measured = tool.get("info", {}).get("measured_dia")        # over the rounded tip; `dia` is where the edges would meet
+            tip = f"TIP R{plain(tool['corner_r'])}, " if tool.get("corner_r") else ""
+            size = (dia + (f"{plain(measured)} MEASURED, " if measured else "") + f"{plain(tool['dia'])} AT SHARP CORNER, {tip}"
+                    f"ANGLE {plain(tool['angle'])}, CONE HEIGHT {plain(tool['flute_len'])}")
         return f"(T{t:03d}{t:03d} | {text(tool['name'])} |  {size})"
 
     # ---- one operation

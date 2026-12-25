@@ -21,6 +21,7 @@ What an operation carries in `info`:
                  diameter already, from the height `mouth`, and only the cone at its bottom is taken out
   t_slot_mill    part: "head", head_height, neck_width, head_width
   t_slot_mill    groove: true, hole_dia: a groove from `top` to `bottom` in a hole that narrow, `dia` is the groove's
+  dovetail_mill  angle, height, limit; width (at the mouth) and floor_width of a groove. A straight cutter was there before it
   tap            pitch, thread_dia
   od_rough/finish  hand: "left" for a shoulder that only an insert feeding away from the chuck can reach
   od/id_groove   recess: true, width, depth, when it clears a recess between larger diameters; `features` are all that lie in it

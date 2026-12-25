@@ -1,11 +1,13 @@
 # Starting values, not proven ones. vc in m/min, feeds in mm/rev or mm/tooth, ap and ae as shares of the tool diameter.
 # "typical handbook range" = a middle value of what general machining handbooks print; no single source.
-# [G], [GC], [W], [K], [Z] as in catalogue.yaml.
+# [G], [GC], [W], [K], [Z], [RL] as in catalogue.yaml.
 
 limits: {turn_rpm: 2000, mill_rpm: 8000}                # defaults; select() takes other values
 feed_dia: [3, 6, 8, 10, 12, 16, 20]                     # diameters of the fz lists of end mills
 drill_dia: [2.5, 4, 6.3, 10, 16, 25, 40]                # diameters of the drill and reamer feed lists
 t_slot_dia: [12.5, 16, 18, 21, 25, 32, 40, 50]
+dovetail_dia: [3.2, 6.4, 9.5, 12.7, 15.9, 19, 25.4]    # of the fz lists of carbide dovetail cutters; the lanes are 0.1 x D wide, own choice
+dovetail_hss_dia: [16, 20, 25, 32, 40]
 ring_dia: [3.8, 5.8, 7.8, 9.8, 11.8]                    # diameters of the fz lists of carbide groove cutters
 plunge: 0.3                                             # of the feed of an end mill; own choice
 finish_fz: 0.8                                          # of the roughing feed; own choice
@@ -33,6 +35,8 @@ materials:
     tap: 20                                             # typical handbook range 15-30
     t_slot: {vc: 38, fz: [0.01, 0.017, 0.018, 0.022, 0.036, 0.047, 0.055, 0.065]} # [Z] cast aluminium
     ring_groove: {vc: 250, fz: [0.02, 0.03, 0.04, 0.055, 0.07]}      # [GC] casting alloys; wrought ones 350 and a little more feed
+    dovetail: {vc: 275, fz: [0.005, 0.025, 0.05, 0.076, 0.08, 0.09, 0.1]}       # [RL] 275-396, low end of the feeds; from D15.9 on less, own choice
+    dovetail_hss: {vc: 41, fz: [0.011, 0.014, 0.018, 0.022, 0.028]}  # [Z] cast aluminium
   steel:                                                # up to about 850 N/mm2
     turn: {rough: [220, 0.25, 2.0], finish: [250, 0.12], bore_rough: [180, 0.15, 1.0], bore_finish: [200, 0.08]}
                                                         # typical handbook range 150-300 for coated carbide
@@ -46,6 +50,8 @@ materials:
     tap: 12                                             # typical handbook range 8-15
     t_slot: {vc: 24, fz: [0.008, 0.013, 0.014, 0.017, 0.028, 0.036, 0.042, 0.05]} # [Z] up to 850 N/mm2
     ring_groove: {vc: 110, fz: [0.015, 0.02, 0.025, 0.035, 0.045]}   # [GC] high-alloy steel; plain steel 140
+    dovetail: {vc: 76, fz: [0.005, 0.013, 0.025, 0.038, 0.05, 0.06, 0.07]}      # [RL] low carbon 76-168, medium carbon 30-76
+    dovetail_hss: {vc: 24, fz: [0.01, 0.012, 0.015, 0.019, 0.024]}   # [Z] up to 850 N/mm2
   stainless:                                            # austenitic, 1.4301 / 1.4404
     turn: {rough: [150, 0.2, 1.5], finish: [170, 0.1], bore_rough: [120, 0.12, 0.8], bore_finish: [130, 0.08]}
                                                         # typical handbook range 100-200
@@ -59,3 +65,5 @@ materials:
     tap: 6                                              # typical handbook range 4-8
     t_slot: {vc: 12, fz: [0.006, 0.01, 0.011, 0.013, 0.021, 0.027, 0.031, 0.037]} # own estimate below [Z] steel
     ring_groove: {vc: 95, fz: [0.01, 0.015, 0.025, 0.035, 0.04]}     # [GC] austenitic
+    dovetail: {vc: 76, fz: [0.005, 0.005, 0.025, 0.025, 0.04, 0.05, 0.05]}      # [RL] austenitic 76-122
+    dovetail_hss: {vc: 12, fz: [0.007, 0.009, 0.011, 0.014, 0.017]}  # own estimate below [Z] steel

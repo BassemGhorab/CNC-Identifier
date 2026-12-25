@@ -170,7 +170,8 @@ mill where a ball cannot reach the foot of a steep wall.
 
 **T-slot.** The neck as an open slot, then `t_slot_mill`, entered from the open end.
 **Dovetail.** First all that a straight cutter can take between the upper edges, down to the floor; then `dovetail_mill` along each
-foot, entered from an open end, never from above. The `dovetail_cutter` has its largest `dia` at the bottom, `angle` between
+foot, entered from an open end, never from above. The `dovetail_cutter` has its largest `dia` at the bottom, measured
+at the sharp corner where bottom and flank would meet (`corner_r` only rounds it, so a real cutter measures less), `angle` between
 its bottom and its flank, `flute_len` as the height of the cone, `corner_r` at the tip, and `neck_dia` where the cone ends. Its
 angle must be the wall's within 0.1 degree and its cone at least as high as the wall.
 
