@@ -222,7 +222,9 @@ def _say_uncut(part, surf, uncut, idx, rest, tol, ops):
     worst = idx[int(np.argmax(rest))]
     place = f"at {_place(surf.pts[worst])} (part frame)"
     if ops and under.all():
-        return f"corner left with R{radius:.1f}, {rest.max():.2f} mm of material {place} (needs erosion or a corner radius in the drawing)"
+        help = "erosion" if any(o["mode"] == "mill" for o in ops) else "a smaller nose radius"
+        return (f"corner left with R{radius:.1f}, {rest.max():.3f} mm of material {place}, more than the {tol:g} mm allowed here "
+                f"(needs {help} or a corner radius in the drawing)")
     where = surface.describe(part.faces[surf.ids[surf.face[worst]]])
     if not ops:
         return f"up to {rest.max():.2f} mm of material is left on {where} {place}: no operation cuts this feature"

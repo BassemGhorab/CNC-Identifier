@@ -110,7 +110,7 @@ def attempt(stp, axis, material, tap):
             if best is None:
                 raise
             break                                           # no further way; an earlier round stands
-        lost = len(new) + len(r["plan"]["not_planned"])
+        lost = len(new) + 3 * len(r["plan"]["not_planned"])  # a feature given up loses all its operations, not one
         if best is None or lost < best[0]:
             best = lost, r
         if not lost or all(e in avoid for e in new):
