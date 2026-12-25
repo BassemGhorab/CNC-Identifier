@@ -20,6 +20,8 @@ def _xy(s, p):
 
 def t_slot(s, path):
     """Through the head of an open T-slot: up the middle, then back along one side and forth along the other."""
+    if s.op.get("info", {}).get("groove"):
+        return _groove(s, path)
     t, r, width = s.tool, s.r, s.tool["width"]
     neck = t.get("neck_dia", t.get("shank_dia", 0)) / 2
     lo, hi = _across(s, 0), _across(s, 1)
@@ -45,6 +47,31 @@ def t_slot(s, path):
                     path.line(a + 1j * along * side)
                     path.line(a - 1j * along * side)
                     path.line(b - 1j * along * side)
+
+
+def _groove(s, path):
+    """A ring groove in the wall of a finished hole: down its middle, on a half circle to the wall, once round, and back."""
+    width, tall, hole = s.tool["width"], s.top - s.bottom, s.op["info"]["hole_dia"] / 2
+    out, deep = s.op["dia"] / 2 - s.r, s.op["dia"] / 2 - hole
+    if width > tall + 1e-3:
+        raise ValueError(f"operation {s.op['id']}: a cutter {width:g} mm wide is too wide for a groove of {tall:g} mm")
+    if s.r > hole - 0.2:
+        raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']:g} mm cutter does not go down freely in the {2 * hole:g} mm hole")
+    if deep < 0.01:
+        raise ValueError(f"operation {s.op['id']}: the groove is not wider than the hole")
+    n = max(1, math.ceil(tall / width - 1e-3))
+    heights = [s.bottom + max(0, tall - width) * (n - 1 - k) / max(1, n - 1) for k in range(n)]
+    rings = [out - deep / 2, out] if deep > width / 3 else [out]
+    for c in s.holes():
+        if s.stock.height(_disc(c, s.r + 0.1), s.bottom) > s.bottom + 0.01:
+            raise ValueError(f"operation {s.op['id']}: the hole near X{c.real:.1f} Y{c.imag:.1f} of its plane is not free down to the groove")
+        for z in heights:
+            path.down(c, z, z)
+            for r in rings:
+                a, b = c + r, c - r
+                for g in (Seg(c, a, (c + a) / 2), Seg(a, b, c), Seg(b, a, c), Seg(a, c, (c + a) / 2)):
+                    path.seg(g)
+        path.over(c)
 
 
 def _across(s, k):

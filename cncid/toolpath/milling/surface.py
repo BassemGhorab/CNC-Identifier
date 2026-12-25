@@ -15,6 +15,7 @@ RIDGE = 0.02        # height of the ridges between two passes of a ball
 ROUND = 0.008       # the same on a rounded edge
 STAIR = 0.03        # and of the stairs an end mill leaves on a slope
 ALONG = 0.4         # spacing of the points along a pass, before it is refined
+MANY = 600          # passes over one surface
 CLEAR = 0.005       # how far such a row stays off the wall, because the chords of the mesh reach a little into the hollow
 STRAIGHT = 0.012    # points nearer than this to a straight line are dropped
 
@@ -24,7 +25,7 @@ class DropCutter:
     cell knows its highest triangle corner, and one point of the surface for a first guess that is never too high."""
 
     def __init__(self, tris, normal, r):
-        self.t, self.n, self.r = tris, normal, r
+        self.t, self.n, self.r, self.known = tris, normal, r, {}
         self.size = size = max(0.5, r / 5)
         lo, hi = tris[:, :, :2].min(1), tris[:, :, :2].max(1)
         self.lo, self.hi, self.high = lo, hi, tris[:, :, 2].max(1)
@@ -72,10 +73,16 @@ class DropCutter:
         self.around = np.stack([dx[near], dy[near]], 1)
 
     def __call__(self, pts):
-        """pts: complex positions."""
+        """pts: complex positions. The answers are kept: a pass that has to be lifted asks for nearly all of them again."""
+        name = np.asarray(pts).tobytes()
+        if name in self.known:
+            return self.known[name].copy()
         out = np.full(len(pts), -np.inf)
         for k in range(0, len(pts), 256):
             out[k:k + 256] = self._rest(pts[k:k + 256].real, pts[k:k + 256].imag)
+        if len(self.known) > 50000:
+            self.known.clear()
+        self.known[name] = out.copy()
         return out
 
     def _rest(self, x, y):
@@ -162,15 +169,34 @@ def _own_ids(s):
     return {int(f[1:]) for f in s.op.get("info", {}).get("faces") or [f for i in s.op["features"] for f in s.features[i]["faces"]]}
 
 
-def _hollow(s, r):
+def _cutter(s):
+    """The ball on the solid; the last one is kept with the view of the part."""
+    if getattr(s.view, "ball", (None,))[0] != s.r:
+        s.view.ball = s.r, DropCutter(s.view.tris, s.view.normal, s.r)
+    return s.view.ball[1]
+
+
+def _hollow(s, r, narrow):
     """How much closer the passes must be, per triangle of the surface: in a hollow of radius R the ball touches R / (R - r)
-    times as far on as its middle moves, which makes the ridges R / (R - r) times as high."""
+    times as far on as its middle moves, which makes the ridges R / (R - r) times as high. A hollow narrower than the ball it
+    does not touch at all, however close the passes are: `narrow` is the rate there."""
     rate = {}
     for f in s.job["part"].get("faces", []):
         size = f.get("minor_radius") if f["surface"] == "torus" else f.get("radius")
         if f["surface"] in ("cylinder", "torus", "sphere") and size and not f.get("outward", True):
-            rate[int(f["id"][1:])] = math.sqrt(size / max(size - r, size / 25)) if size > r - 0.02 else 5.0
+            rate[int(f["id"][1:])] = math.sqrt(size / max(size - r, size / 25)) if size > r - 0.02 else narrow
     return np.array([rate.get(int(k), 1.0) for k in _own(s)])
+
+
+def _walled(s, tris):
+    """Which triangles a waterline operation from the same side cuts: those wholly between its bottom and its top, and if it
+    names faces, only on these."""
+    out, own, low, high = np.zeros(len(tris), bool), _own(s), tris[:, :, 2].min(1), tris[:, :, 2].max(1)
+    for o in s.plan["operations"]:
+        if o["type"] == "waterline_finish" and o["setup"] == s.op["setup"] and o["plane"] == s.op["plane"] and set(o["features"]) & set(s.op["features"]):
+            faces = o.get("info", {}).get("faces")
+            out |= (high <= o["top"]) & (low >= o["bottom"] - 0.01) & (np.isin(own, [int(f[1:]) for f in faces]) if faces else True)
+    return out
 
 
 def raster(s, path):
@@ -180,13 +206,11 @@ def raster(s, path):
     if all(s.features[i]["type"] == "fillet" for i in s.op["features"]) and "faces" not in s.op.get("info", {}):
         return _roundings(s, path)
     tris, normal = _faces(s)
-    r, rest = s.r, DropCutter(s.view.tris, s.view.normal, s.r)
-    foot = max([o["top"] for o in s.plan["operations"] if o["type"] == "waterline_finish" and o["setup"] == s.op["setup"]
-                and o["plane"] == s.op["plane"] and set(o["features"]) & set(s.op["features"])], default=-math.inf)
-    open_ = tris[:, :, 2].max(1) > foot                             # an end mill goes round what lies below
+    r, rest = s.r, _cutter(s)
+    open_ = ~_walled(s, tris)                                       # an end mill goes round the rest
     if not open_.any():
         raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']:g} mm ball mill finds nothing it can remove: all of the surface of "
-                         f"{', '.join(s.op['features'])} lies below {foot:g}, where the waterline operation is to cut it")
+                         f"{', '.join(s.op['features'])} lies between the bottom and the top of a waterline operation, which is to cut it")
     lean = np.hypot(normal[:, 0], normal[:, 1])[open_].max(initial=0.5)
     zone = joined(tris, -math.inf).buffer(r * lean + 0.05)          # as far out as the ball stands when it touches the edge
     stands = tris[:, :, :2] + r * normal[:, None, :2]               # and nowhere else: a hollow surface needs less room
@@ -199,13 +223,16 @@ def raster(s, path):
     turn = 1 if x1 - x0 >= y1 - y0 else 1j                          # passes along the longer side: work in a turned frame
     lo, hi = (y0, y1) if turn == 1 else (-x1, -x0)
     across = normal[:, 1] if turn == 1 else -normal[:, 0]
-    steep = np.minimum(np.hypot(1, across / np.maximum(normal[:, 2], 1e-3)), 5) * _hollow(s, r)
     where = ((tris[:, :, 1] if turn == 1 else -tris[:, :, 0]) + (r * across)[:, None])     # where the ball touches a triangle
     first, last = np.clip(((np.stack([where.min(1), where.max(1)]) - lo) / 0.1).astype(int), 0, int((hi - lo) / 0.1) + 1)
-    need = np.ones(int((hi - lo) / 0.1) + 3)
-    for a, b, k in zip(first[open_], last[open_], steep[open_]):
-        need[a:b + 1] = np.maximum(need[a:b + 1], k)
     widest = min(s.a.get("stepover", r), math.sqrt(8 * r * RIDGE))
+    for narrow in (5.0, 1.0):
+        steep = np.minimum(np.hypot(1, across / np.maximum(normal[:, 2], 1e-3)), 5) * _hollow(s, r, narrow)
+        need = np.ones(int((hi - lo) / 0.1) + 3)
+        for a, b, k in zip(first[open_], last[open_], steep[open_]):
+            need[a:b + 1] = np.maximum(need[a:b + 1], k)
+        if need.sum() * 0.1 / widest < MANY:                        # else thousands of passes, only for a hollow it never touches
+            break
     # where the ball would have to go lower than the plan allows, although there is room for it
     tip = tris[:, :, 2].mean(1) + r * normal[:, 2] - r
     deep = np.flatnonzero(open_ & (tip < s.bottom - 0.05))

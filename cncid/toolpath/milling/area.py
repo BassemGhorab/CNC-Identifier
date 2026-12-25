@@ -132,7 +132,8 @@ def _is_hole(s, p, d0, z):
         if abs(way) < 0.9999:
             continue
         for size, deep in ((f.get("dia"), f.get("depth")), (f.get("cbore_dia"), f.get("cbore_depth"))):
-            if size is None or abs(x1 - x0 - size + 2 * d0) > 0.1:
+            # a cutter with rounded corners gets a little closer to a wall that ends just above its tip
+            if size is None or not -0.1 < x1 - x0 - size + 2 * d0 < 0.1 + 2 * s.tool.get("corner_r", 0):
                 continue
             for at in f.get("at", [[0, 0, 0]]):
                 x, y, mouth = frames.point(s.m, at)
@@ -271,11 +272,13 @@ def _heights(s, floor, fine):
 
 def _deepest(s):
     """Depth of cut above the planned top. That of the operation itself may be small only because it was planned to be shallow:
-    so what the same tool may do in the other operations of its kind."""
+    so what the same tool may do in the other operations of its kind, or a fifth of its diameter, less if it is long."""
     kinds = {o["id"]: o["type"].endswith("rough") for o in s.plan["operations"]}
     own = [a.get("depth_of_cut", 0) for a in s.job["tools"]["assignments"]
            if a["t"] == s.a["t"] and kinds.get(a["op"]) == kinds[s.op["id"]]]
-    return min(max(own + [s.a.get("depth_of_cut", 0)]), s.edge) or None
+    dia = s.tool["dia"]
+    safe = dia / 5 * min(1, (4 * dia / s.tool.get("stickout", dia)) ** 2)
+    return min(max([*own, s.a.get("depth_of_cut", 0), safe]), s.edge)
 
 
 def _clear(path, level, finish):

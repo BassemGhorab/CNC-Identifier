@@ -214,6 +214,11 @@ def _hub(width, thick, radius, high):
                        drill(1.2 * radius, (0, 0, high), DOWN, thick + high + 1))
 
 
+def _low_hub(groove):
+    bore = [(0, 11), (26, 11), *([(26, 6), (27.5, 6), (27.5, 3.8), (26, 3.8)] if groove else []), (26, -10), (18, -10), (18, -31), (0, -31)]
+    return lambda: cut(_hub(90, 30, 35, 10)(), turned(bore))
+
+
 def _lugs(length):
     """A ring of diameter 100 with three lugs of thickness 12 at its front end."""
     lugs = [prism([(35, -9), (62, -9, "r", 8.9), (62, 9, "r", 8.9), (35, 9)], (0, 0, -12), (math.cos(a), math.sin(a), 0), (0, 0, 1), 12)
@@ -229,11 +234,18 @@ HEXAGON = lambda: prism(_hex(15), (0, 0, -10), (1, 0, 0), (0, 0, 1), 10)
 SQUARE = lambda: box(-12, 12, -12, 12, -10, 0)
 BOUNDARY = {
     "hexagon screw": (_screw(HEXAGON, 50), 15),
-    "hexagon screw, short": (_screw(HEXAGON, 15), None),
+    "hexagon screw, short": (_screw(HEXAGON, 15), 15),
     "square-head screw": (_screw(SQUARE, 60), 12 * math.sqrt(2)),
     "square flange, short hub": (_hub(100, 15, 30, 20), None),
     "square flange, long hub": (_hub(60, 8, 25, 60), 30 * math.sqrt(2)),
     "square plate, low boss": (_hub(100, 20, 45, 8), None),
+    "square flange, hub half as wide as the corners": (_hub(80, 12, 30, 14), 40 * math.sqrt(2)),
+    "the same beyond the largest bar": (_hub(180, 30, 70, 30), None),
+    "oblong flange with a hub": (lambda: fuse(box(-40, 40, -28, 28, -12, 0), turned([(0, 20), (28, 20), (28, -1), (0, -1)])), None),
+    "stub axle on a square shank": (lambda: fuse(box(-20, 20, -20, 20, -100, 0), turned([(0, 80), (12, 80), (18, 20), (18, -1), (0, -1)])), 20 * math.sqrt(2)),
+    "square shank, short pin": (lambda: fuse(box(-20, 20, -20, 20, -100, 0), turned([(0, 40), (18, 40), (18, -1), (0, -1)])), None),
+    "thick square flange, low hub": (_low_hub(False), None),
+    "the same with a groove for a circlip": (_low_hub(True), 45 * math.sqrt(2)),
     "square block, big bore": (lambda: cut(box(-40, 40, -39, 39, -60, 0), drill(66, (0, 0, 0), DOWN, 70)), None),
     "ring as thin as its lugs": (_lugs(12), None),
     "long ring with lugs": (_lugs(60), 62),
@@ -242,6 +254,15 @@ BOUNDARY = {
     "shaft with a long arm": (lambda: fuse(turned([(0, 0), (10, 0), (10, -100), (0, -100)]), box(0, 100, -8, 8, -10, 0)), None),
     "ball pin": (lambda: fuse(_ball(10), drill(8, (0, 0, 0), DOWN, 40)), 10),
 }
+
+
+def test_partly_turned_parts_say_so(tmp_path):
+    d = geometry.load(write(clean(BOUNDARY["stub axle on a square shank"][0]()), tmp_path / "p.stp", tumbled(3)[0])).data
+    o, z = d["orientation"], np.array(d["file_from_part"])[:, 2]
+    assert o["method"] == "round_envelope" and "turned over 45% of the length" in o["reason"] and 0.5 < o["confidence"] < 0.7
+    assert abs(z @ o["runner_up"]["axis_in_file"]) < 1e-6 and "block" in o["runner_up"]["reason"]       # the other choice is to mill it lying down
+    d = geometry.load(write(clean(BOUNDARY["the same with a groove for a circlip"][0]()), tmp_path / "q.stp")).data
+    assert "groove inside" in d["orientation"]["reason"]
 
 
 def _ball(r):

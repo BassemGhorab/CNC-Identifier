@@ -9,7 +9,7 @@ from .. import contracts as c
 
 HERE = Path(__file__).parent
 FIELDS = {**c.schemas.TOOL_FIELDS[0], **c.schemas.TOOL_FIELDS[1]}
-LISTS = {"noses": "nose_r", "corners": "corner_r", "widths": "width"}       # one row, several tools
+LISTS = {"dias": "dia", "noses": "nose_r", "corners": "corner_r", "widths": "width"}       # one row, several tools
 
 
 def _read(name):
@@ -44,6 +44,9 @@ def _length(t, shank):
         t["flute_len"] = round((t["dia"] - t["tip_dia"]) / 2 / math.tan(math.radians(t["point_angle"] / 2)), 2)
     if t.get("indexable"):
         pass                                                                # everything is in its row
+    elif t.get("flat"):                                                     # goes on behind its flutes, with a neck of 10 x D or a thin shank
+        t["stickout"] = l1 - shank[t["shank_dia"]]
+        t["reach"] = min(t.pop("neck", 1e3) * t["dia"], t["stickout"])
     elif kind == "drill":
         t.update(stickout=t["flute_len"], reach=round(t["flute_len"] - 1.5 * t["dia"], 2))      # room for the chips
     elif kind in ("turn_id", "groove_id", "thread_id"):

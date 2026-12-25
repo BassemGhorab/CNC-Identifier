@@ -8,7 +8,7 @@ live.py     holes, pockets, areas, flats, T-slots and chamfers in any plane, for
 stock.yaml  standard sizes, allowances and clearances
 
 What an operation carries in `info`:
-  drill          pilot: true before a bore_mill
+  drill          pilot: true before a bore_mill; point: angle of the cone drawn at the end of the hole
   drill, pocket_*  half: true when the other half is cut from the far end
   any            long: true asks for the tool whose holder stays highest, narrow: true for the slimmest one, after the first ran into something;
                  on od/id_finish narrow asks for the next smaller nose
@@ -17,20 +17,25 @@ What an operation carries in `info`:
                  those copies of a row of holes that belong to this setup
   area_*         limit: [xmin, ymin, xmax, ymax] in the PLANE frame; gap: the narrowest gap that the cutter
                  has to pass, between bosses or between the shoulders beside a flat; floor_r: 0 asks for a square end mill
-  bore_mill      floor_r: radius between wall and floor of a blind bore, for a bull-nose cutter
+  bore_mill      floor_r: radius between wall and floor of a blind bore, for a bull-nose cutter; drilled, mouth: the hole is drilled to that
+                 diameter already, from the height `mouth`, and only the cone at its bottom is taken out
   t_slot_mill    part: "head", head_height, neck_width, head_width
+  t_slot_mill    groove: true, hole_dia: a groove from `top` to `bottom` in a hole that narrow, `dia` is the groove's
   tap            pitch, thread_dia
+  od_rough/finish  hand: "left" for a shoulder that only an insert feeding away from the chuck can reach
   od/id_groove   recess: true, width, depth, when it clears a recess between larger diameters; `features` are all that lie in it
   od/id_groove   reach: how deep the insert must reach, where a shoulder rises right beside the groove
   chamfer_mill   countersinks only, which also have `dia`: angle (included), hole_dia
 surface_finish and waterline_finish span the heights top..bottom of their free-form surface; for a rounded edge `bottom` leaves room
 for the ball below the rounding.
 """
+import numpy as np
+
 from .. import contracts as c
 from . import milling, turning
-from .common import EPS, Failures, end_of, tool_way
+from .common import EPS, FAULTS, Failures, end_of, tool_way
 
-__all__ = ["classify", "failures", "leftovers", "make_plan"]
+__all__ = ["classify", "failures", "leftovers", "make_plan", "worth_trying"]
 
 
 def _turnable(f, length):
@@ -93,12 +98,44 @@ def leftovers(plan, verify):
     return _entries(plan, lost)
 
 
-def _stuck(plan, avoid):
-    """Would every feature that was lost before be tried again in the very same way?"""
+def _ways(part, features, plan):
+    """{face: from where its operations come, as directions in the file}: turned about an axis, a hole along a line, all else from one side."""
+    out, to_file = {}, np.array(part["file_from_part"])[:, :3]
+    faces, setups = {f["id"]: f["faces"] for f in features["features"]}, {s["id"]: s for s in plan["setups"]}
+    for o in plan["operations"]:
+        d = to_file @ (tool_way(o, setups[o["setup"]]) or [0, 0, 1])
+        line = o["mode"] == "turn" or o["type"] in ("drill", "bore_mill", "tap")
+        if line and d[np.argmax(np.abs(d) > 0.05)] < 0:         # no matter from which end
+            d = -d
+        way = "turn" if o["mode"] == "turn" else "line" if line else "side", *(int(v) for v in np.rint(20 * d))
+        for face in (face for i in o["features"] for face in faces.get(i, [])):
+            out.setdefault(face, set()).add(way)
+    return out
+
+
+def worth_trying(result, part, features):
+    """Can the part on another main axis do better than this result of the first one? `part`, `features`: on the other axis.
+
+    Only if something that was lost is cut in another way there: from another side, or milled instead of turned."""
+    if not result["verify"]["safe"]:
+        return True
+    try:
+        plan = make_plan(part, features)
+    except ValueError:
+        return False
+    faces, before, after = {f["id"]: f["faces"] for f in result["features"]["features"]}, _ways(result["part"], result["features"], result["plan"]), _ways(
+        part, features, plan)
+    lost = [faces[f["id"]] for f in result["verify"]["features"] if not f["passed"]]
+    return not lost or any(after.get(face, set()) - before.get(face, set()) for own in lost for face in own)
+
+
+def _stuck(plan, avoid, gaps=()):
+    """Would every feature that was lost before be tried again in the very same way? `gaps`: widths of the passes added for what was left."""
     key = lambda e: (e["type"], tuple(sorted(e["features"])), e.get("front"), repr((e.get("dir"), e.get("range"))), repr(sorted((e.get("info") or {}).items())))      # noqa: E731
     tried, again = {key(e) for e in avoid}, _entries(plan, {o["id"]: "" for o in plan["operations"]})
     same = {i for e in again if key(e) in tried for i in e["features"]}
-    return {i for e in avoid for i in e["features"]} <= same
+    fresh = any(e["type"].startswith("area_") and (e["info"].get("gap") in gaps) and key(e) not in tried for e in again)
+    return not fresh and {i for e in avoid for i in e["features"]} <= same
 
 
 def _entries(plan, lost):
@@ -110,17 +147,44 @@ def _entries(plan, lost):
             for o in plan["operations"] if o["id"] in lost]
 
 
+def _netted(plan, part, features, tap, failed):
+    """A plan; if one feature makes it throw, the plan of all the others, with that one as not planned."""
+    try:
+        return plan(part, features, tap, failed)
+    except FAULTS as why:
+        for f in sorted(features["features"], key=lambda f: f["type"] in ("outer_profile", "face", "flat_face", "od_step", "bore")):
+            profile = {k: [s if s.get("feature") != f["id"] else {**s, "feature": None} for s in run] for k, run in features.get("turned_profile", {}).items()}
+            fewer = {**features, "features": [g for g in features["features"] if g is not f], **({"turned_profile": profile} if profile else {})}
+            try:
+                body = plan(part, fewer, tap, failed)
+            except FAULTS:
+                continue
+            body["not_planned"] = [*body["not_planned"], {"feature": f["id"], "reason": f"No plan can be made for it, internal fault: {type(why).__name__}: {why}"}]
+            return body
+        raise
+
+
 def make_plan(part, features, material="aluminium", tap=False, avoid=()):
     """avoid: what failed in earlier rounds, from failures(); such operations are replaced by another way if there is one.
     If there is none for any of them, that is a ValueError: the earlier plan stands."""
     failed = Failures(avoid)
     c.check("part", part), c.check("features", features)
     process, reason = classify(part, features)
-    if process != "milling" and not features.get("turned_profile", {}).get("outer"):
-        process, reason = "milling", "The outside is round, but its half-section is not known, so it is milled instead of turned."
-        body = milling.plan(part, _for_milling(features, -part["envelope"]["min"][2]), tap, failed)
-    else:
-        body = (milling if process == "milling" else turning).plan(part, features, tap, failed)
+    body, trouble = None, "it is not known"
+    make = {"turning": turning.plan, "milling": milling.plan}
+    if process != "milling" and features.get("turned_profile", {}).get("outer"):
+        try:
+            body = _netted(make["turning"], part, features, tap, failed)
+        except FAULTS as why:                                   # a half-section that does not hang together: never a crash
+            trouble = f"it does not hang together ({type(why).__name__}: {why})"
+    if body is None:
+        if process != "milling":
+            process, reason = "milling", f"The outside is round, but its half-section cannot be used: {trouble}. So it is milled instead of turned."
+            features = _for_milling(features, -part["envelope"]["min"][2])
+        try:
+            body = _netted(make["milling"], part, features, tap, failed)
+        except FAULTS as why:
+            raise ValueError(f"no plan can be made for {part['id']}: its description does not hang together ({type(why).__name__}: {why})") from why
     failed.other_tools(body)
     notes = [f"The material is {material}; the .stp file does not say.", *body.pop("notes")]
     tapped = {i for o in body["operations"] if o["type"] == "tap" for i in o["features"]}
@@ -138,6 +202,6 @@ def make_plan(part, features, material="aluminium", tap=False, avoid=()):
     plan = c.check("plan", {"contract": "plan/1", "part": part["id"], "process": process, "reason": reason,
                             "material": material, **body, "assumptions": notes})
     c.check_chain(part, features, plan)
-    if avoid and _stuck(plan, avoid):
+    if avoid and _stuck(plan, avoid, set(failed.left.values())):
         raise ValueError(f"there is no other way to cut {part['id']} than those that failed")
     return plan

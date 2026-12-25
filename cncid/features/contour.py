@@ -84,9 +84,13 @@ def edge_foot(e, m, wall=None):
 
 
 def chain(feet):
-    """Join footprints end to end: [(closed, [Foot, ...])]."""
+    """Join footprints end to end: [(closed, [Foot, ...])]. A wall that a bore has parted in two has one footprint twice."""
     near = lambda a, b: np.linalg.norm(a - b) < JOIN
-    left, out = list(feet), []
+    twice = lambda f, g: f.sweep * g.sweep == f.sweep ** 2 == g.sweep ** 2 and near(f.a, g.a) and near(f.b, g.b)
+    left, out = [], []
+    for f in feet:
+        if not any(twice(f, g) for g in left):
+            left.append(f)
     while left:
         run = [left.pop(0)]
         for front in (False, True):

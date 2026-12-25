@@ -146,14 +146,18 @@ def _fill(pieces):
 
 
 def bore(faces, segs, is_air):
-    """[[Piece]]: runs of coaxial walls round an open axis. A stretch where milling has taken the wall is bridged at the
+    """[([Piece], open at the top, open at the bottom)]: runs of coaxial walls round an open axis. A stretch where milling has taken the wall is bridged at the
     smaller radius of its two sides; solid material on the axis ends a run. A wall counts only if all is open between it and
-    the axis: the outer wall of a ring round a hub does not, even where a centre hole opens the hub."""
+    the axis, over its whole height: the outer wall of a ring round a hub does not, even where a centre hole opens the hub.
+    A run is open where the part goes no further into it: at an end face, or in one that lies deeper than the end of the part."""
     levels, runs = heights(faces, segs), [[]]
     open_to = lambda r, z: all(is_air(np.array([k * r * math.cos(a), k * r * math.sin(a), z])) for k in np.linspace(0.05, 0.95, 10) for a in (0.3, 2.4, 4.5))
+    ends = lambda s: sorted((s.p[1], s.q[1]), reverse=True)
+    inside = lambda s: [ends(s)[0] - k * (ends(s)[0] - ends(s)[1]) for k in (0.02, 0.5, 0.98)]
+    segs = [s for s in segs if all(open_to(radius(s, z), z) for z in inside(s))]
     for top, low in zip(levels, levels[1:]):
         mid = (top + low) / 2
-        on = [s for s in segs if radius(s, top) is not None and radius(s, low) is not None and open_to(radius(s, mid), mid)]
+        on = [s for s in segs if radius(s, top) is not None and radius(s, low) is not None]
         if not is_air(np.array([0, 0, mid])):
             runs.append([])
         elif on:
@@ -170,7 +174,7 @@ def bore(faces, segs, is_air):
             if p.seg is None:
                 p.r0 = p.r1 = min(run[i - 1].r1, run[i + 1].r0)
         if run:
-            out.append(run)
+            out.append((run, open_to(run[0].r0, run[0].top + 0.05), open_to(run[-1].r1, run[-1].low - 0.05)))
     return out
 
 

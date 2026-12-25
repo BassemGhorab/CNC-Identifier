@@ -1111,3 +1111,149 @@ def test_small_ball_mills_with_a_neck():
     assert set(necks) == {3, 4, 5}
     for d, t in necks.items():
         assert t["neck_dia"] < d and t["flute_len"] <= 5 and t["info"]["reach"] in (20, 25) and t["stickout"] >= 39
+
+
+def test_floor_of_a_drilled_hole_takes_a_cutter_that_goes_down_freely():
+    """The drill has the full size, only its cone is milled: no helix, but the reach counts from the mouth."""
+    hole = {"type": "hole", "dia": 11, "depth": 49, "through": False, "cbore_dia": 17, "cbore_depth": 32}
+    op = {"type": "bore_mill", "dia": 11, "bottom": -49}
+    drill = {"type": "drill", "dia": 11, "bottom": -45.6}
+    assert select(*milled(hole, op))["refused"]
+    for material in ("aluminium", "steel"):
+        result = select(*milled(hole, drill, {**op, "top": -45.6, "info": {"drilled": 11}}, material=material))
+        tool = result["tools"][-1]
+        assert not result["refused"] and tool["dia"] == 10 and tool["corner_r"] == 0 and tool["info"]["reach"] >= 49 and tool["stickout"] >= 50
+        assert "goes down freely" in result["assignments"][-1]["reason"]
+    tight = select(*milled({**hole, "dia": 10.45}, {**op, "dia": 10.45, "top": -45.6, "info": {"drilled": 10.45}}))["refused"][0]
+    assert "drilled 10.45 mm hole" in tight["reason"]
+    deep = select(*milled({**hole, "depth": 130}, {**op, "top": -126.6, "bottom": -130, "info": {"drilled": 11}}))["refused"][0]
+    assert "the cut is 130 mm deep" in deep["reason"]
+    low = {"drilled": 11, "mouth": -32}                                     # drilled from the floor of a counterbore that is there already
+    assert select(*milled({**hole, "depth": 70}, {**op, "top": -66.6, "bottom": -70, "info": low}))["tools"][0]["info"]["reach"] >= 38
+
+
+def test_groove_at_the_foot_of_a_blind_bore_is_measured_from_the_bore():
+    """The flat floor of the bore belongs to the groove, and it runs on to the axis."""
+    bore, groove = [(18, 0), (18, -46)], [(18, -46), (19.5, -49), (19.5, -55), (0, -55)]
+    drill = {"type": "drill", "features": ["F1"], "dia": 36, "top": 0, "bottom": -55}
+    for turn in (False, True):
+        part, features, plan = turned(inner=[*bore, *groove[1:]], op="id_groove", before=[drill], info={"reach": 1.5}, z_range=[-46, -55])
+        lines = features["turned_profile"]["inner"]
+        for s in lines[1:]:
+            s["feature"] = "F2"
+        features["features"].append({"id": "F2", "type": "id_groove", "faces": ["f2"], "dia": 39, "width": 9, "z": [-46, -55]})
+        plan["operations"][-1]["features"] = ["F2"]
+        if turn:                                                            # the same bore from the back of the part
+            features["turned_profile"]["inner"] = [{**s, "from": [s["to"][0], -s["to"][1]], "to": [s["from"][0], -s["from"][1]]} for s in lines[::-1]]
+            features["features"][-1]["z"] = [55, 46]
+            plan["operations"][-1]["z_range"] = [46, 55]
+            plan["setups"][0]["setup_from_part"] = [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0]]
+            plan["operations"][0].update(top=0, bottom=-55)
+        result = select(part, features, plan)
+        tool = result["tools"][-1]
+        assert tool["kind"] == "groove_id" and 1.5 <= tool["max_depth"] <= 4.5, result["refused"]
+        assert "deep enough for 1.5 mm" in result["assignments"][-1]["reason"]
+
+
+@pytest.mark.parametrize("dia, depth, tool", [(3, 8, "EM_D3"), (10, 78, "FLAT_DRILL_D10"), (9, 78, "FLAT_DRILL_D9"), (11, 49, "EM_D10_XXL"), (4, 38, "FLAT_DRILL_D4")])
+def test_floor_of_a_drilled_hole_down_to_the_last_choice(dia, depth, tool):
+    """First a cutter with room around it, then an end mill of the size of the hole, then a flat drill of that size."""
+    hole = {"type": "hole", "dia": dia, "depth": depth, "through": False}
+    op = {"type": "bore_mill", "dia": dia, "top": 0.3 * dia - depth, "bottom": -depth, "info": {"drilled": dia, "mouth": 0}}
+    result = select(*milled(hole, op))
+    found, = result["tools"]
+    assert found["catalogue"] == tool and found["info"]["reach"] >= depth and found["stickout"] > depth
+    assert "peck" not in result["assignments"][0]
+    assert not any(t["catalogue"].startswith("FLAT") for t in select(*milled(hole, {"type": "drill", "dia": dia, "bottom": -min(depth, 30)}))["tools"])
+
+
+def test_flat_drills_are_not_for_stainless_and_need_their_own_size():
+    op = {"type": "bore_mill", "top": -75, "bottom": -78, "info": {"mouth": 0}}
+    for dia, material in ((10, "stainless"), (10.6, "aluminium")):
+        hole = {"type": "hole", "dia": dia, "depth": 78, "through": False}
+        assert select(*milled(hole, {**op, "dia": dia, "info": {"drilled": dia, "mouth": 0}}, material=material))["refused"]
+
+
+def test_no_cutter_works_deeper_than_its_flutes_with_a_neck_of_its_own_width():
+    """In a hole of its own size such a neck would slide along the wall."""
+    for t in catalogue.tools():
+        if t["kind"] in ("end_mill", "bull_mill", "ball_mill") and t["info"]["reach"] > t["flute_len"]:
+            assert t.get("neck_dia", t["dia"]) < t["dia"], t["catalogue"]
+
+
+BARBS = [(8.5, 0), (9.5, -3), (11.25, -13), (9.5, -13), (11.25, -23), (9.5, -23), (11.25, -33), (9.5, -33), (9.5, -51), (12.5, -51), (12.5, -56), (18, -56), (18, -63)]
+
+
+def barbs(op, z_range, turn=False, **info):
+    """A hose tail: square shoulders that face the chuck, a slope behind each. turn = the part the other way round."""
+    part, features, plan = turned(BARBS, op=op, info=info)
+    features["features"].append({"id": "F2", "type": "od_step", "faces": ["f2"]})
+    for s in features["turned_profile"]["outer"]:
+        s["feature"] = "F1" if s["from"][1] <= 0 and s["to"][1] >= -33 else "F2"
+    if turn:
+        lines = features["turned_profile"]["outer"]
+        features["turned_profile"]["outer"] = [{**s, "from": [s["to"][0], -s["to"][1]], "to": [s["from"][0], -s["from"][1]]} for s in lines[::-1]]
+        plan["setups"][0]["setup_from_part"] = [[1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0]]
+        z_range = [-z for z in z_range]
+    plan["operations"][0]["z_range"] = z_range
+    return select(part, features, plan)
+
+
+@pytest.mark.parametrize("turn", [False, True])
+@pytest.mark.parametrize("op", ["od_rough", "od_finish"])
+def test_left_hand_tool_for_shoulders_that_face_the_chuck(op, turn):
+    result = barbs(op, [-33, 0], turn, hand="left")
+    tool, = result["tools"]
+    assert tool["tip"] == [-1, 1] and tool["catalogue"].endswith("_LEFT") and tool["insert_angle"] == 55 and tool["info"]["hand"] == "left"
+    reason = result["assignments"][0]["reason"]
+    assert reason.startswith("Left-hand") and "clears the 18.435 degree fall" in reason          # the slope at the free end
+    for t in barbs(op, [0, -33], turn)["tools"]:                            # without the hint the usual ones, whatever comes of it
+        assert t["tip"][1] == -1
+
+
+def test_left_hand_tool_looks_back_at_the_shoulders_near_the_chuck():
+    part, features, plan = turned([(10, 0), (10, -30), (10, -40), (20, -40), (20, -60)], op="od_rough", info={"hand": "left"})
+    for s in features["turned_profile"]["outer"][2:]:
+        s["feature"] = "F2"
+    features["features"].append({"id": "F2", "type": "od_step", "faces": ["f2"]})
+    for start, angle in ((-10, 55), (-28, 35)):                             # atan(10 / 30) = 18 degrees, atan(10 / 12) = 40 degrees
+        plan["operations"][0]["z_range"] = [start, 0]
+        assert select(part, features, plan)["tools"][0]["insert_angle"] == angle
+
+
+def test_drill_with_the_point_that_is_drawn():
+    def drill(depth, dia=25, **info):
+        hole = {"type": "hole", "dia": dia, "depth": depth, "through": False, "tip": 118}
+        result = select(*milled(hole, {"type": "drill", "dia": dia, "bottom": -depth, "info": info}))
+        return result["tools"][0]["point_angle"] if result["tools"] else result["refused"]
+    assert (drill(40), drill(40, point=118), drill(40, point=175)) == (175, 118, 175)
+    assert drill(40, point=140) == 118
+    assert drill(12, dia=8, point=90) == 118                                # never refused for the angle alone
+
+
+def ring_groove(dia=65, wide=2.2, deep=1.5, top=-4, material="aluminium", **info):
+    hole = {"type": "hole", "dia": dia - 2 * deep, "depth": 30, "id": "F2", "through": True}
+    part, features, plan = milled({"type": "id_groove", "dia": dia, "width": wide, "depth": deep, "at": [[0, 0, top]], "parent": "F2"},
+                                  {"type": "t_slot_mill", "name": "GROOVE_MILL", "dia": dia, "top": top, "bottom": top - wide,
+                                   "info": {"groove": True, "hole_dia": dia - 2 * deep, **info}}, material=material)
+    features["features"].append({"faces": ["f2"], "at": [[0, 0, 0]], "dir": [0, 0, -1], **hole})
+    return select(part, features, plan)
+
+
+@pytest.mark.parametrize("material", ["aluminium", "steel", "stainless"])
+@pytest.mark.parametrize("dia, wide, deep", [(65, 2.2, 1.5), (31.4, 1.3, 0.7), (10.4, 1.1, 0.2), (103.5, 3.15, 1.75)])
+def test_circlip_groove_in_a_hole(dia, wide, deep, material):
+    result = ring_groove(dia, wide, deep, material=material)
+    tool, = result["tools"]
+    assert tool["kind"] == "t_slot_cutter" and tool["width"] <= wide and tool["dia"] <= dia - 2 * deep - 0.5
+    assert (tool["dia"] - tool["neck_dia"]) / 2 >= deep + 0.2 and tool["info"]["reach"] >= 4 + wide
+
+
+def test_circlip_groove_limits():
+    assert "deep beside its neck" in ring_groove(80, 5, 12)["refused"][0]["reason"]
+    assert "groove is 0.4 mm" in ring_groove(65, 0.4)["refused"][0]["reason"]
+    assert "is needed" in ring_groove(top=-40)["refused"][0]["reason"]      # counted from the mouth of the hole
+    assert ring_groove(way=1, hole_dia=9)["refused"]                         # a narrow place on the way in
+    slot = {"type": "t_slot", "neck_width": 11, "head_width": 20, "depth": 18}
+    head = select(*milled(slot, {"type": "t_slot_mill", "name": "T_SLOT_HEAD", "top": -10, "bottom": -18, "info": {"part": "head", "head_height": 8}}))
+    assert all(t["catalogue"].startswith("TSLOT") for t in head["tools"])

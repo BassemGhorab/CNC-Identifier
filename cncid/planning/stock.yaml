@@ -25,12 +25,15 @@ turning:
   min_bored: 14         # smaller bores are drilled to size
   max_pilot: 30         # largest drill before boring
   max_drilled: 40       # ... if they are no wider than this
+  finished_edge: 3      # an edge of a bore that is wider than this is roughed first
   min_bar: 10           # no boring bar goes into a smaller hole: its steps and edges are milled
   deep_bore: 5          # bores deeper than this many diameters are drilled to size, from both ends
+  long_bore: 140        # no boring bar goes further: bored from both ends
   bore_overrun: 0.5     # through bores are bored this far past the end of the part ...
   bar_overrun: [3, 1.5] # ... and a boring bar needs this much room behind the end of its cut: wanted, and least if the grip is short
   run_out: 3            # so far beyond the edge of a bore nothing may stand that a turning tool would hit
   beside: 2             # so far beside a groove the stock may still be as high as the shoulder there
+  deep_rim: 60          # a rim that is not round is cut from the end; a longer one flat by flat from the side
   short_flat: 15        # the cutter for a flat gets no wider than one that is shorter than this
   profile_fall: 50      # steepest fall of the profile, in degrees from the axis, that a slim profile insert follows
   vee_slope: 70         # the same where the walls on both sides are no steeper than this
@@ -55,8 +58,13 @@ milling:
   min_grip: [6, 0.15]   # setup 1: at least this deep, and this share of the part's height
   min_grip_finished: [3, 0.15]
   squeezed_bore: 0.4    # jaws that press across a bore wider than this share of their distance are avoided
-  max_drill: 20         # larger holes are milled
+  max_drill: 20         # larger holes are milled if they are short
+  max_sized: 40         # largest drill that makes a deep hole in its size
+  short_hole: 2         # a hole that is no deeper than this many diameters is milled if its floor is flat or it is wide
   deep_mouth: 3         # a through hole whose mouth lies deeper than this many diameters is drilled from the other end
+  draft: 10             # a cone up to this slope, in degrees ...
+  high_wall: 10         # ... and higher than this is cut around with an end mill, not in rows with a ball
+  ring_foot: 6          # a hollow rounding along a ring, up to this radius, is cut round and round with an end mill
   crowded: 5            # an edge is rounded with a leaning ball if something higher stands nearer to it than this
   neck_lean: 30         # so many degrees the tool leans up from the ground for a neck that it does not reach lying flat
   long_way_in: 40       # ... or that is further than this from the edge of the ground

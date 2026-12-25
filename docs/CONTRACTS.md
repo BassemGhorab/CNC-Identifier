@@ -70,6 +70,8 @@ heights along the tool axis in the **PLANE** frame.
   `info.levels` = `[top, low]` says where that holds (also on a `pocket` with posts in its walls). `info.wall` also marks an
   upright `freeform_surface` or `fillet`. `contour` is missing, with a warning, when no clean outline exists.
 - `floor_r` is the smallest fillet at the foot of the walls; `info.sharp_foot` when another part of the foot is sharp.
+- An `id_groove` across the main axis, such as a circlip groove in a cross bore, has `at`, `dir` and `depth` like a hole. A
+  slotting cutter mills it (`t_slot_mill`), if one fits down the hole and is no wider than the groove.
 - `info.open_floor`: a closed pocket, slot or keyway whose floor is partly open, because it breaks into a bore.
 - A hole with several countersinks has the further ones in `info.sinks`: `at`, `dir`, `csink_dia`, `csink_angle`, `dia` each.
   The edge where it opens into the floor of a larger hole belongs to the smaller one.
@@ -85,6 +87,10 @@ heights along the tool axis in the **PLANE** frame.
   slimmer one; on finish turning `narrow` is the next smaller nose. `info.faces`: only these faces. `info.half`: one of two halves that meet in the middle of the part.
 - `info.gap`: narrowest gap between bosses that the cutter must pass; `info.floor_r`: radius at the foot of a wall that the
   cutter must have. The header of `cncid/planning/__init__.py` lists every other `info` field.
+- `info.drilled`, `info.mouth`: the hole is already drilled to that diameter from that height; the `bore_mill` only takes out
+  the cone at its bottom. `info.point`: angle of the cone drawn at the end of a drilled hole. `info.hand: left`: the insert
+  feeds from the chuck to the free end. `info.groove` with `info.hole_dia`: a `t_slot_mill` op that cuts a ring groove in a
+  hole of that diameter; `dia` is the groove's.
 - `holding.z` is the gripped zone, PART frame. No part of a tool may enter it, a drill's tip
   included, not even in the middle of the stock. The plan must hold low enough for the tip of every through drill to break out.
 

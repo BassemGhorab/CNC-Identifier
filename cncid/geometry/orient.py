@@ -16,6 +16,10 @@ WEAK = 0.25
 LEANS, FREE = 2, 0.15       # score lost per share of the surface that leans, beyond what chamfers and roundings make of any part
 HIDDEN = 5                  # the same for surface that leans and is out of sight from both ends as well: 5 % outweigh a few holes
 TALL = 120                  # mm: a part higher than this lies down already when it is twice as high as wide
+SQUARE = 1.25               # a flange or shank at most this much longer than wide goes into a round bar
+BOSS = 0.5                  # rounds that reach half the radius of the corners are a shaft or a hub, smaller ones a boss on a plate
+STEPS, GROOVED = 0.4, 0.2   # share of the length with a round outline that asks for a lathe; the second if a groove hides in the bore
+BAR = 100                   # mm, radius: no thicker bar is taken to turn a part that is round in places only
 AXES = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}
 
 
@@ -86,11 +90,13 @@ def _holes(faces, data):
 # ---- 1. a round envelope
 
 def round_envelope(solid, along=None):
-    """-> (point, axis, radius, share) if the part is a round one, else None. `along`: only axes parallel to this.
+    """-> (point, axis, radius, share, why, block) if the part is a round one, else None. `along`: only axes parallel to this.
+    `block`: it could be milled from a block as well.
 
     Round is a part whose turned surfaces about one line reach its full radius all around (share = 1). So is one whose
     corners or lugs stick out beyond them, if more than half of its material is in stretches with a turned outline: a
-    bolt with a hexagon head, but not a square flange with a round hub."""
+    bolt with a hexagon head. A heavy square flange or shank is allowed too if it is about as wide as high and the turned
+    outline is no mere boss and takes up a good part of the length: a stub axle, but not a plate with a hub."""
     turned = [(i, *(d.get("revolved") or (d["origin"], d["axis"]))) for i, d in enumerate(solid.data)
               if "revolved" in d or d["surface"] in ("cylinder", "cone", "torus")]
     lines = []
@@ -116,18 +122,45 @@ def round_envelope(solid, along=None):
         rim = (pts[r > r.max() - 1e-3] - o) @ frame(a, across(a)).T
         # The rim may be broken by flats, but must leave no open side: a chuck has to hold it.
         if r.max() > far - 0.005 - 1e-4 * far and gap_around(rim) < np.radians(120):
-            return o, a, float(max(r.max(), far)), 1.0
+            return o, a, float(max(r.max(), far)), 1.0, "", False
+    partly = []
     for o, a, members in [n for n in lines if any(solid.data[i].get("outward", True) for i in n[2])][:3]:
         f = frame(a, footprint(solid, a)[0])
         # A long arm would need a huge bar: twice the material of a block is the limit (a square head needs 1.57).
         if np.pi * _radii(solid.mesh.points, o, a).max() ** 2 > 2 * np.prod(np.ptp(solid.mesh.points @ f[:2].T, axis=0)):
             continue
         areas, is_turned = solid.mesh.sections(f, o, members)
-        share = float(areas[is_turned].sum() / areas.sum())
+        share, long = float(areas[is_turned].sum() / areas.sum()), float(is_turned.mean())
+        far = float(max(reach(solid.shape, o, a), _radii(_turned_points(solid, members, o, a), o, a).max()))
         if share > 0.5:
-            far = max(reach(solid.shape, o, a), _radii(_turned_points(solid, members, o, a), o, a).max())
-            return o, a, float(far), share
+            return o, a, far, share, f"which encloses the corners that stick out; {share:.0%} of the material is turned", False
+        outside = [i for i in members if solid.data[i].get("outward", True)]
+        wide = np.ptp(solid.mesh.points @ f[:2].T, axis=0)
+        if long > GROOVED and far < BAR and wide.max() < SQUARE * wide.min() and \
+                _radii(_turned_points(solid, outside, o, a), o, a).max() > BOSS * far:
+            groove = _hidden_groove(solid, o, a, members)
+            if long >= STEPS or groove:
+                partly.append((long, o, a, far, "which encloses the corners that stick out; the outside is turned over "
+                               f"{long:.0%} of the length" + " and a groove inside cannot be reached from the ends" * groove))
+    if partly:
+        long, o, a, far, why = max(partly, key=lambda p: p[0])
+        return o, a, far, long, why, True
     return None
+
+
+def _hidden_groove(solid, o, a, members):
+    """Is there a wall about this axis that is wider than the bore on both sides of it, as in a groove for a circlip?"""
+    m, f = solid.mesh, frame(a, across(a))
+    for i in members:
+        if solid.data[i].get("outward", True):
+            continue
+        p = m.centres[m.owner == i]
+        foot = o + ((p - o) @ a)[:, None] * a
+        p = (foot + 0.98 * (p - foot)) @ f.T
+        top, low, _ = m.along(f, p[:, :2])
+        if np.mean((top > p[:, 2] + 0.01) & (low < p[:, 2] - 0.01)) > 0.5:
+            return True
+    return False
 
 
 def _turned_points(solid, members, o, a):
@@ -417,13 +450,13 @@ def orient(solid, axis=None):
                 break
     ring = round_envelope(solid, user)
     if ring:
-        o, a, radius, share = ring
+        o, a, radius, share, why, block = ring
         xs = off_axis(solid, o, a)
         ranked = rank(solid, [(a, xs[0], (o, radius))])
         x_for = lambda z: xs
         what = f"round envelope of radius {radius:.6g} about this axis"
         if share < 1:
-            what += f", which encloses the corners that stick out; {share:.0%} of the material is turned"
+            what += f", {why}"
     else:
         o = radius = None
         ranked = rank(solid, [(user, footprint(solid, user)[0], None)] if user is not None else directions(solid))
@@ -473,6 +506,11 @@ def orient(solid, axis=None):
         if tie and all("nothing" in e[3] for e in ranked):
             info.update(method="longest_axis", reason="no feature tells the sides apart; the largest side, then the longest axis")
     info["reason"] += note
-    if others:
-        info["runner_up"] = {"axis_in_file": others[0][1], "reason": others[0][3]}
+    second = (others[0][1], others[0][3]) if others else None
+    if ring and block:                                              # milled from a block it might lie another way: tried if turning fails
+        _, z, _, text = rank(solid, directions(solid))[0]
+        if not parallel(z, a):
+            second = z, f"milled from a block; {text}"
+    if second:
+        info["runner_up"] = {"axis_in_file": second[0], "reason": second[1]}
     return f, o, radius, info

@@ -9,12 +9,12 @@ from dataclasses import replace
 import numpy as np
 
 from ..contracts import schemas
-from .common import EPS, Failures, SIZES, Operations, Side, at_least, clear_of_jaws, end_of, num, standard, tip
+from .common import EPS, Failures, SIZES, Operations, Side, at_least, best_of, clear_of_jaws, end_of, num, standard, tip
 from .live import AREA_FINISH, BODY, FACE, Cut, Live, Refuse, along_outline, as_wall, axial, channel, hollow, is_closed, remains, upright
 
 RULE = SIZES["milling"]
 UP = {"B": 0, "C": 0}
-ALONE = ("hole", "t_slot", "chamfer", "fillet")
+ALONE = ("hole", "t_slot", "chamfer", "fillet", "id_groove")
 
 
 def _facing(f):
@@ -78,7 +78,7 @@ class Milling:
 
     def refusal(self, f):
         kind = f["type"].replace("_", " ")
-        if f["type"] in schemas.TURNED:
+        if f["type"] in schemas.TURNED and not (f["type"] == "id_groove" and "at" in f and "dir" in f):
             return f"This {kind} needs a lathe, and the half-section of the part is not known."
         if f["type"] == "freeform_surface":
             return None if self.dirs(f) else "No tool sees the whole of this surface."
@@ -165,6 +165,9 @@ class Milling:
                         out += cleared(n, own, top, low if own is around or not around else max(low, deepest(n, own)), floor)
                 return out
             made = pair(n, "area", fs, top, low, floor=floor)
+            gap = min((self.live.failed.left.get((f["id"], self.live.front(n)), 99) for f in fs), default=99)
+            if gap < 99:                                        # the simulation still found material: once more with a cutter that gets further
+                made += [(m, replace(c, name=c.name.replace("AREA", "AREA_REST"), rank=BODY + 0.3, more={**c.more, "info": {"gap": gap, "floor_r": 0}})) for m, c in made]
             deep, more = min(-low, self.length), []
             round_feet = [f for f in fs if f.get("floor_r") and "depth" in f]
             refused = [f for f in round_feet if self.live.failed(("area_rough", "area_finish"), f["id"], self.live.front(n))]
@@ -188,7 +191,8 @@ class Milling:
                     levels.setdefault(num(deepest(n, [f])), []).append(f)
             for level, own in levels.items():
                 rest = made if level < low + 1 else pair(n, "area", own, top, level, floor=floor)
-                again = remains(rest, [f for f in own if f["type"] == "boss"])
+                bosses = [f for f in own if f["type"] == "boss"]
+                again = remains(rest, bosses, self.live.beside_bosses(bosses, level, self.live.view(n, bosses[0]["dir"])[1]) if bosses else None)
                 if not again and level > low + 1 and deep > rule["long_cutter"]:
                     again = [(m, replace(c, name=c.name.replace("AREA", "AREA_REST"), rank=BODY + 0.1)) for m, c in rest]
                 more += again
@@ -246,7 +250,7 @@ class Milling:
                 if r and rule["least_hollow"] <= r < self.length / rule["slender"]:        # its inner corners with a cutter of their own
                     a, b = sorted(-side.z(f["at"][0][2] + k * f["depth"] * f["dir"][2]) for k in (0, 1))
                     deep = min(b, self.cut_to)
-                    ends = [(1, level[1] if a < EPS else -a, num(-deep - (rule["overcut"] if deep > self.length - EPS else 0)))]
+                    ends = [(1, level[1], num(-deep - (rule["overcut"] if deep > self.length - EPS else 0)))]
                     if a < EPS and b > self.length - EPS and any(self.live.failed(("area_rough",), f["id"], end, gap=num(2 * r + 0.1)) for end in (True, False)):
                         ends = [(n, level[n], -num(self.length / 2 + rule["halves_meet"])) for n in (1, 2)]        # too deep for so slim a cutter: from both ends
                     out += [(n, replace(c, name=f"AREA_REST_{c.kind[5:].upper()}", rank=BODY + 0.1, more={**c.more, "info": {"gap": num(2 * r + 0.1), "floor_r": 0}}))
@@ -532,8 +536,15 @@ def _without(span, gaps):
 
 def plan(part, features, tap=False, failed=Failures()):
     """The end with the deeper features first, unless that leaves something out or gives setup 2 a much poorer grip."""
-    first, other = (Milling(part, features, tap, swap, failed) for swap in (False, True))
-    a, b = first.plan(), other.plan()
+    def way(swap):
+        made = Milling(part, features, tap, swap, failed)
+        return made, made.plan()
+
+    done = []
+    best_of([lambda s=s: done.append(way(s)) or 0 for s in (False, True)], int)     # raises only if neither can be planned
+    if len(done) == 1:
+        return done[0][1]
+    (first, a), (other, b) = done
     lost = failed.lost(a) - failed.lost(b)
     better = lost > 0 or lost == 0 and (other.sound > first.sound or other.sound == first.sound and other.contact > 2 * first.contact)
     return b if better and b["operations"] else a

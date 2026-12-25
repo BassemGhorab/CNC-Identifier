@@ -2,19 +2,21 @@
 
 Everything is in the setup frame with x = radius outside and x = -radius inside a bore, so that boring is outside turning
 seen in a mirror: the tool always has its tip at (-1, -1), feeds to -Z and retracts
-to (+1, +1), or steeper if the insert is so slim that its back edge would touch there."""
+to (+1, +1), or steeper if the insert is so slim that its back edge would touch there. A left-hand tool, which feeds to +Z,
+is the same again with z mirrored: then the chuck is behind the tool and the free end in front of it."""
 import math
 
 import shapely
 from shapely import affinity
 
-from .geometry import (Seg, above, at, below, chords, cut, envelope, heading, height, length, material, meet, merge, offset,
-                       one_way, points, reachable, shift, split_valleys, straight_after_peak, upright, where)
+from .geometry import (Seg, above, at, below, chords, cut, envelope, heading, height, length, material, meet, merge, mirror,
+                       offset, one_way, points, reachable, shift, split_valleys, stand_off, straight_after_peak, upright, where)
 
 SAFE = 3.0              # home position beyond the raw stock, in x and z
 FRONT = 1.5             # approach in front of the current stock
 SKIM = 0.3              # left on cylinders by the roughing passes for the pass along the contour
 OUT = 1 + 1j
+RUB = 0.02              # the holder of a grooving insert is this much wider on both sides, so that it never rubs
 SPARE = 0.1             # left by the plunges into a groove for the cuts along its walls and floor
 
 
@@ -24,13 +26,15 @@ class Cut:
         self.inside = op["type"].startswith("id_")
         self.sign = -1 if self.inside else 1
         self.nose = tool.get("nose_r", 0)
-        if tuple(tool.get("tip", (-self.sign, -1))) != (-self.sign, -1):
-            raise ValueError(f"operation {op['id']}: only tools with tip {[-self.sign, -1]} are supported here")
+        tip = tuple(tool.get("tip", (-self.sign, -1)))
+        self.hand = -1 if tip == (-1, 1) and not self.inside and tool["kind"] == "turn_od" else 1
+        if tip != (-self.sign, -self.hand):
+            raise ValueError(f"operation {op['id']}: a {tool['kind']} tool with tip {list(tip)} is not supported here")
         setup = next(s for s in job["plan"]["setups"] if s["id"] == op["setup"])
-        self.k, self.z0 = z_map(setup)
+        self.k, self.z0 = (self.hand * v for v in z_map(setup))
         self.stock = affinity.affine_transform(stock, [self.sign, 0, 0, self.k, 0, self.z0])
         raw = affinity.affine_transform(raw_stock(job["plan"]["stock"]), [1, 0, 0, self.k, 0, self.z0]).bounds
-        self.home = complex(self.sign * (raw[2] + SAFE), raw[3] + SAFE)
+        self.home = complex(self.sign * (raw[2] + SAFE), raw[3] + SAFE if self.hand > 0 else raw[1] - SAFE)
         self.start, self.end = sorted((self.z(z) for z in op["z_range"]), reverse=True) if "z_range" in op else (None, None)
         hold = max(self.z(z) for z in setup["holding"]["z"])
         self.back_off = 0.4 if self.inside else 1.0
@@ -38,8 +42,13 @@ class Cut:
         back = min(135, tool.get("lead_angle", 95) + tool.get("insert_angle", 80) - 2)
         self.out = 1 - 1j / math.tan(math.radians(back))
         self.body, self.behind, self.bars = self._shapes()
-        hold -= min(0, self.behind.bounds[1])               # a neutral insert leans ahead of its tip
-        self.floor = max(hold, min(hold + 1, math.inf if self.end is None else self.end))
+        self.ceiling = math.inf
+        if self.hand > 0:
+            hold -= min(0, self.behind.bounds[1])           # a neutral insert leans ahead of its tip
+            self.floor = max(hold, min(hold + 1, math.inf if self.end is None else self.end))
+        else:                                               # what trails behind the tip must stay clear of the grip
+            self.floor, hold = -math.inf, -math.inf
+            self.ceiling = min(self.z(z) for z in setup["holding"]["z"]) - self.behind.bounds[3] - self.back_off * self.out.imag
         self.hole = 0
         if self.inside:
             self._milled_above()
@@ -47,10 +56,15 @@ class Cut:
         self.moves, self.pos, self.left = [], None, []      # left: what the operation should cut and cannot
         if self.end is not None and hold > self.end + 1e-3:
             self.left.append(f"it stops {hold - self.end:.2f} mm before the end of its range, where the insert would enter the grip")
+        if self.start is not None and self.start > self.ceiling + 1e-3:
+            self.left.append(f"it begins {self.start - self.ceiling:.2f} mm after the start of its range, where the holder would enter the grip")
         self.go(self.home)
 
     def z(self, part_z):
         return self.k * part_z + self.z0
+
+    def place(self, p):
+        return f"x {abs(p.real):.2f} z {self.hand * p.imag:.2f}"
 
     def _shapes(self):
         """Around the programmed point (0, 0): the insert, what else stands behind it, and the parts of a boring bar."""
@@ -58,7 +72,7 @@ class Cut:
         if tool["kind"].startswith("groove"):
             w, far = tool["width"], tool.get("max_depth") or 2 * tool["width"]
             pts = [centre, centre + 1j * (w - 2 * n), far + 1j * (w - n), far + 1j * n]
-            behind = shapely.box(far, -0.05, far + 20, w + 0.05)
+            behind = shapely.box(far, -RUB, far + 20, w + RUB)
         else:
             edge, lead = tool.get("edge_len", 10), math.radians(tool.get("lead_angle", 95))
             back = lead + math.radians(tool.get("insert_angle", 80))
@@ -110,7 +124,7 @@ class Cut:
         return shapely.union_all([shapely.union(a, b).convex_hull for a, b in zip(placed, placed[1:])] or placed)
 
     def _write(self, rec, p, **more):
-        out = [round(self.sign * p.real, 4) + 0.0, 0, round(p.imag, 4) + 0.0]
+        out = [round(self.sign * p.real, 4) + 0.0, 0, round(self.hand * p.imag, 4) + 0.0]
         if self.moves and self.moves[-1]["p"] == out:
             return
         self.moves.append({"rec": rec, "p": out, **more})
@@ -148,7 +162,7 @@ class Cut:
 
     def _stuck(self, q):
         """Say what has no room at q."""
-        where_ = f"operation {self.op['id']}: at x {abs(q.real):.2f} z {q.imag:.2f} "
+        where_ = f"operation {self.op['id']}: at {self.place(q)} "
         bars, self.bars = self.bars, []
         if bars and self.clear(q):
             raise ValueError(where_ + f"the boring bar does not fit between the walls of the bore: it needs {self.tool['min_bore']:g} mm, "
@@ -163,26 +177,27 @@ class Cut:
         if abs(s.b - s.a) < 5e-5:
             return
         n = 1
-        if s.turn and abs(s.a - s.c) > 1e-3:
+        if s.turn and abs(s.a - s.c) > 1e-3 and abs(s.b - s.a) > 5e-3:         # shorter arcs mean nothing to a control
             n = chords(s)
-            centre = [round(self.sign * s.c.real, 4) + 0.0, 0, round(s.c.imag, 4) + 0.0]
+            centre = [round(self.sign * s.c.real, 4) + 0.0, 0, round(self.hand * s.c.imag, 4) + 0.0]
             # seen from +Y the (radius, z) drawing is mirrored, hence ccw there is clockwise in the drawing
-            self._write("arc", s.b, f=f, centre=centre, axis="y", ccw=s.turn * self.sign < 0)
+            self._write("arc", s.b, f=f, centre=centre, axis="y", ccw=s.turn * self.sign * self.hand < 0)
         else:
             self._write("line", s.b, f=f)
         way = [at(s, i / n) for i in range(n + 1)]
         self.stock = self.stock.difference(self._swept(self.body, way))
         if not self._swept(self.behind, way).intersection(self.stock).buffer(-0.01).is_empty:
-            raise ValueError(f"operation {self.op['id']}: at x {abs(s.b.real):.2f} z {s.b.imag:.2f} the stock is higher than the insert "
+            raise ValueError(f"operation {self.op['id']}: at {self.place(s.b)} the stock is higher than the insert "
                              "reaches, and its holder would run into it; it has to be roughed first")
         if self._bar_hits(way):
-            raise ValueError(f"operation {self.op['id']}: at x {abs(s.b.real):.2f} z {s.b.imag:.2f} the boring bar or its holder "
+            raise ValueError(f"operation {self.op['id']}: at {self.place(s.b)} the boring bar or its holder "
                              f"would run into the part; it sticks out {self.tool.get('stickout', 0):g} mm")
         self.pos = s.b
 
     def stock_box(self, z0, z1, x0=-1e4):
         """Bounds of the stock between two heights and outside x0, or None; without a core that is too thin to bore."""
-        part = self.stock.intersection(shapely.box(x0, z0, -self.hole if self.inside else 1e4, z1))
+        # a floor or shoulder just at z0 or z1 does not count
+        part = self.stock.intersection(shapely.box(x0, z0 + 1e-3, -self.hole if self.inside else 1e4, max(z0 + 2e-3, z1 - 1e-3)))
         return part.bounds if part.area > 1e-3 else None
 
     # ---- the contour to follow
@@ -293,10 +308,18 @@ class Cut:
             chain[-1:] = [s._replace(b=edge)] * (abs(edge - s.a) > 1e-3) + [Seg(edge, edge - 1000j)]
         return chain
 
+    def rolled(self, chain):
+        """The path of the nose centre; what it has to leave out is reported."""
+        lost = []
+        path = offset(chain, self.nose, lost)
+        self.left += [f"the profile from {self.place(a)} to {self.place(b)} is not followed exactly, "
+                      "material may be left standing there" for a, b in lost]
+        return path
+
     def contour(self, leave, beyond):
         """Path of the programmed point along the profile (+ leave), over the grooves, and `beyond` past the range."""
         chain = self.over_the_hole(self.profile())
-        self.open = self.start >= chain[0].a.imag - 0.01                            # begins at the free end
+        self.open = self.hand > 0 and self.start >= chain[0].a.imag - 0.01          # begins at the free end
         mine = self.op["features"]
         chain = self.without_recesses(straight_after_peak(self.without_grooves(chain, keep=mine), mine))
         chain, first = shift(chain, leave), self.start + 0.5
@@ -307,13 +330,13 @@ class Cut:
                 pts = [complex(x, self.start + 50), complex(x, self.start), rest[0].a]
                 chain, first = [Seg(a, b) for a, b in zip(pts, pts[1:])] + rest, self.start + 2
         chain = reachable(chain, self.tool.get("lead_angle", 95), self.tool.get("insert_angle", 80), self.end)
-        path = shift(offset(chain, self.nose), -self.nose * OUT)
+        path = shift(self.rolled(chain), -self.nose * OUT)
         if self.open:
             wanted = {f["type"] for f in self.job["features"]["features"] if f["id"] in self.op["features"]}
             skip = {"ray"} if "face" in wanted else {"ray", "face"}
             path = path[next((i for i, s in enumerate(path) if s.tag not in skip), len(path)):]
         else:
-            path = below(path, first)
+            path = below(path, min(first, self.ceiling))
         path = above(path, max(self.end - beyond, self.floor))
         if not path:
             raise ValueError(f"operation {self.op['id']}: nothing of the profile lies in z_range {self.op['z_range']}")
@@ -329,8 +352,10 @@ class Cut:
             self.go(complex(q.real, max(top, q.imag)))
             self.line(q)
         else:
-            steps = [self.back_off + i / 2 for i in range(200)]
-            self.go(p + next((d for d in steps if self.clear(p + d * self.out)), self.back_off) * self.out)
+            # farther out if the stock is still high there; a left-hand tool comes in radially, as the chuck is behind it
+            more = self.out if self.hand > 0 else 1
+            ways = [p + self.back_off * self.out + i / 2 * more for i in range(200)]
+            self.go(next((q for q in ways if self.clear(q)), ways[0]))
         self.line(p)
         for s in path:
             self.feed(s)
@@ -441,6 +466,13 @@ class Cut:
     def one_groove(self, own, before, after):
         """Plunges side by side, the deepest first, then down each wall and along the floor to the middle."""
         width, plunge = self.tool["width"], self.a.get("plunge_feed", self.a["feed"])
+        # a floor that goes on beside the groove, or a face in front of it: the holder must not rub there
+        deep, beside = min(p.real for p in points(own)), material([*before, *own, *after])
+        true, spare = beside, own[0].a.imag - own[-1].b.imag - width
+        if spare > 1.5 * RUB and affinity.translate(self.behind, deep, own[-1].b.imag).intersection(beside).area > 1e-3:
+            own, after = stand_off(own, after, 1.5 * RUB)
+        if spare > 3 * RUB and affinity.translate(self.behind, deep, own[0].a.imag - width).intersection(beside).area > 1e-3:
+            own, before = (mirror(c) for c in stand_off(mirror(own), mirror(before), 1.5 * RUB))
         high, low, name = own[0].a.imag, own[-1].b.imag, own[0].tag or self.op["features"][0]
         room = high - low - width
         if room < -1e-3:
@@ -449,7 +481,7 @@ class Cut:
             raise ValueError(f"operation {self.op['id']}: groove {name} is in the holding zone or below the hole")
         # the path of each corner of the insert, both given for the programmed corner
         around = [*before, *(s._replace(tag=own) for s in upright(own)), *after]
-        ring, solid, true = offset(around, self.nose), material(around), material([*before, *own, *after])
+        ring, solid = self.rolled(around), material(around)
         back, front = shift(ring, -self.nose * OUT), shift(ring, -self.nose - 1j * (width - self.nose))
 
         def depth(z):

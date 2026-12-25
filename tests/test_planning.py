@@ -75,8 +75,8 @@ def verify(part, features, plan):
         assert np.ptp(setup["holding"]["z"]) >= 3 - 1e-6
         if o["mode"] == "turn":
             start, end = (c.frames.point(setup["setup_from_part"], [0, 0, z])[2] for z in o["z_range"])
-            assert start > end, "z_range runs in feeding direction"
-            assert end >= grip + (3 if o["type"].startswith("id_") else 1.5) - 1e-6, (o, setup)
+            assert (start > end) == (o.get("info", {}).get("hand") != "left"), "z_range runs in feeding direction"
+            assert min(start, end) >= grip + (3 if o["type"].startswith("id_") else 1.5) - 1e-6, (o, setup)
         else:
             assert o["top"] > o["bottom"]
             some = {"at": o["info"]["at"]} if "at" in o.get("info", {}) else {}             # only these copies of the feature

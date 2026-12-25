@@ -12,7 +12,7 @@ from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
 from OCP.TopAbs import TopAbs_EDGE
 from OCP.TopoDS import TopoDS
 
-from . import envelope
+from . import envelope, safety
 from .contour import (Foot, air_left, area, axes, chain, corner_r, edge_foot, extent, fault, footprint, from_records, length, merged, ordered,
                       records)
 from .graph import TOL, Edge, axis_gap, clean, curve, entry, explore, loops, parallel, same, square
@@ -35,32 +35,56 @@ class Milled:
         self.lo, self.hi = np.array(envelope["min"], float), np.array(envelope["max"], float)
         self.cloud = np.vstack([f.points for f in faces])
         self.notes = []                                  # said to the user about faces that stay unrecognised
+        self.now, self.aside = None, set()               # see guard
         self.made, self.standing = [], set()             # standing: faces of bosses
         self.closed_off = set()                          # faces known to need a tool of another kind
         self.breaks, self.behind = {}, {}                # chamfer or rounding -> normal of the plane it was cut from; face -> [face across a broken edge]
 
     def run(self):
-        self.broken_edges()
-        if not self.round:
-            self.end_faces()
-        self.closed_pockets()
-        self.windows()
+        rules = [self.broken_edges, self.closed_pockets, self.windows, self.notches]
         if self.round:
-            self.flats()
+            rules += [self.flats, self.bosses, self.floors]
         else:
-            self.outside()
-        self.bosses()
-        self.floors()
-        if not self.round:
-            self.other_outlines()
-            self.roundings()
-        self.slits()
-        self.tilted()
-        self.lone_floors()
+            rules[1:1] = [self.end_faces]
+            rules += [self.outside, self.bosses, self.floors, self.other_outlines, self.roundings]
+        for rule in rules + [self.slits, self.tilted, self.lone_floors]:
+            self.guard(rule)
 
     def result(self):
-        self.check_contours()
-        return self.group(), [f.id for f in self.left], self.notes
+        self.guard(self.check_contours)
+        for f in self.made:                              # known only to the rules
+            f.pop("line", None)
+            f.pop("reach", None)
+        return safety.attempt("group", self.notes, self.made, self.group), [f.id for f in self.left], self.notes
+
+    def guard(self, rule, *args):
+        """Run a rule. If it throws at one face, it runs again without that face, so that all others are still found."""
+        before = list(self.made)
+        self.aside = set()
+        while True:
+            self.now = None                              # the face at work, set by `each`
+            try:
+                rule(*args)
+                break
+            except Exception as e:
+                self.notes.append(safety.note(rule.__name__, e, f" at {self.now.id}" if self.now else ""))
+                if self.now is None:
+                    break
+                self.aside.add(self.now)
+        new = [f for f in self.made if not any(f is g for g in before)]
+        good = safety.only_sound(rule.__name__, new, self.notes)
+        if len(good) < len(new):
+            back = {i for f in new if not any(f is g for g in good) for i in f["faces"]}
+            self.made = before + good
+            self.left = [f for f in self.faces if f in self.left or f.id in back]
+
+    def each(self, faces):
+        """The faces one by one, without those that the rule at work has failed on."""
+        for f in faces:
+            if f not in self.aside:
+                self.now = f
+                yield f
+        self.now = None
 
     # ---- helpers ----
 
@@ -197,7 +221,7 @@ class Milled:
 
     def lone_floors(self):
         """What is left square to the axis without a flat wall beside it: the plane round a boss, the top of an island."""
-        for f in self.planes(lambda f: parallel(f.normal, Z) or any(g.id in self.standing for _, g in f.meets())):
+        for f in self.each(self.planes(lambda f: parallel(f.normal, Z) or any(g.id in self.standing for _, g in f.meets()))):
             walls = [g for bend, g in self.near(f) if bend != "convex" and g.kind != "freeform" and g.id not in self.standing]
             foot = [g for g in walls if g.kind in ("torus", "cylinder") and not g.outward and any(h.id in self.standing for _, h in g.meets("tangent"))]
             if len(foot) == len(walls) and self.open_above(f):
@@ -250,7 +274,7 @@ class Milled:
 
     def closed_pockets(self):
         """A floor with walls all round it, square to it. Keyways and closed slots are pockets with two round ends."""
-        for floor in self.planes(lambda f: True):
+        for floor in self.each(self.planes(lambda f: True)):
             (walls, blends, floor_r, closed), inner = self.sides(floor)
             if floor not in self.left or not walls or not closed or not all(whole for *_, whole in inner):
                 continue
@@ -311,7 +335,7 @@ class Milled:
         """A ring of walls along one direction, round an opening. Without a floor it goes right through. With what is left of
         a floor it is a pocket that breaks into something behind it, such as a keyway over a bore: still one cut."""
         found, todo = [], list(self.left)
-        for w in todo:
+        for w in self.each(todo):
             for e, g in w.meets("concave", "tangent"):
                 v = e.line
                 if v is None or w not in self.left or g not in self.left or not footprint(w, axes(v)) or not footprint(g, axes(v)):
@@ -368,6 +392,49 @@ class Milled:
             at = o + top * d
             self.pocket(ring, loop, [], m, at, float(at @ -d), depth, d, 0.0, [], turn, size, through=True, **({"interrupted": True} if joined else {}))
 
+    def notches(self):
+        """A slot of one width that breaks right through a wall and runs out at one end: two facing walls, the round or square end
+        between them, no floor. It is cut across the wall, which is thin, and not along it."""
+        tried = set()
+        for w in self.each(list(self.left)):
+            for e, g in w.meets("concave", "tangent"):
+                v = e.line
+                if v is None or not self.round and parallel(v, Z) or not {w, g} <= set(self.left):    # upright on a block: part of an outline
+                    continue
+                m, ring = axes(v), [w]
+                for f in ring:
+                    ring += [x for e, x in f.meets("concave", "tangent") if x not in ring and x in self.left and footprint(x, m)]
+                if frozenset(ring) in tried:
+                    continue
+                tried.add(frozenset(ring))
+                runs = chain([x for f in ring for x in footprint(f, m)])
+                if len(runs) != 1 or runs[0][0] or any(bend != "convex" for f in ring for bend, x in self.near(f) if x not in ring):
+                    continue
+                a, b = runs[0][1][0].wall, runs[0][1][-1].wall
+                if len(ring) < 3 or not a.kind == b.kind == "plane" or a.normal @ b.normal > -1 + 1e-9 or a.level() + b.level() > -TOL:
+                    continue
+                n, width = a.normal, -a.level() - b.level()
+                if any(f.span(n)[0] < a.level() - TOL or f.span(n)[1] > -b.level() + TOL for f in ring):
+                    continue
+                u = np.cross(v, n)                       # towards the open end, away from the end wall
+                u = u if all(sum(f.span(u)) < sum(a.span(u)) + TOL for f in ring if f not in (a, b)) else -u
+                low, high = min(f.span(u)[0] for f in ring), max(self.height(f, u) for f in (a, b))
+                near, far = min(f.span(v)[0] for f in ring), max(f.span(v)[1] for f in ring)
+                thick, mid = far - near, (a.level() - b.level()) / 2 * n + (low + high) / 2 * u
+                within = [mid + (near + far) / 2 * v + k * (high - low) * u for k in (-0.4, -0.2, 0, 0.2, 0.4)]
+                ways = [d for d in (v, -v) if all(self.clear(p, d) for p in within)]      # through what lies opposite no tool comes
+                square_end = any(f.kind == "plane" for f in ring if f not in (a, b))
+                if not ways or square_end and (len(ways) > 1 or high - low < thick):     # its end is a floor for a tool along the wall: that is the better way
+                    continue
+                d = min(ways, key=lambda d: (round(max(a.span(d)[0], b.span(d)[0]), 3) if self.round else 0, drill_direction(d) @ d < 0))
+                m, top = axes(d), self.top_of([a, b], -d) if within[2] @ d < 0 else max(self.height(f, -d) for f in (a, b))
+                _, run = chain([x for f in ring for x in footprint(f, m)])[0]
+                run = run if air_left(run[0], m) else [f.reverse() for f in run[::-1]]
+                self.add(ring, type="slot", open=True, through=True, width=clean(width), length=clean(high - low), corner_r=clean(corner_r(run, False)),
+                         depth=clean(top + max(f.span(d)[1] for f in ring)), at=[clean(mid - top * d)], count=1, dir=clean(d),
+                         contour={"closed": False, "segments": records(run, m, top)})
+                break
+
     def broken_floor(self, ring, floors, blends, ends):
         """A closed pocket of which only a part of the floor is there."""
         d = -floors[0].normal
@@ -392,7 +459,7 @@ class Milled:
 
     def bosses(self):
         """Studs and pads standing on a floor. The floor round them is a flat face of its own."""
-        for floor in [f for f in self.faces if f.kind == "plane"]:
+        for floor in self.each([f for f in self.faces if f.kind == "plane"]):
             _, inner = self.sides(floor)
             n = floor.normal
             m = axes(-n)
@@ -579,10 +646,9 @@ class Milled:
         """A closed contour is handed on only if a tool could follow it: simple, nowhere without width, and, for an
         outline, as large as the walls it stands for."""
         by_id = {f.id: f for f in self.faces}
-        for f in self.made:
-            path = f.get("contour")
-            if not path or not path["closed"]:
-                continue
+
+        def fault_of(f):
+            path = f["contour"]
             m = axes(np.array(f["dir"], float))
             loop = from_records(path["segments"], m)
             wrong = fault(loop) or next((k for i in path.get("islands", []) for k in [fault(from_records(i, m))] if k), None)
@@ -591,9 +657,14 @@ class Milled:
                 (c0, s0, _), (c1, s1, _) = extent(loop, 0.0), extent(feet, 0.0)
                 if (c0 - s0 / 2 < c1 - s1 / 2 - 0.02).any() or (c0 + s0 / 2 > c1 + s1 / 2 + 0.02).any():
                     wrong = "is larger than its walls"
-            if wrong:
-                del f["contour"]
-                self.notes.append(f"the contour of the {f['type']} with {', '.join(f['faces'][:6])} {wrong}, so it is left out")
+            return wrong
+
+        for f in self.made:
+            if f.get("contour", {}).get("closed"):
+                wrong = safety.attempt("check_contours", self.notes, "could not be checked", fault_of, f)
+                if wrong:
+                    del f["contour"]
+                    self.notes.append(f"the contour of the {f['type']} with {', '.join(f['faces'][:6])} {wrong}, so it is left out")
 
     def outline(self, loop, walls, top, depth, **more):
         centre, size, _ = extent(loop, 0.0)
@@ -608,7 +679,7 @@ class Milled:
         the floor: a cut in a shaft that is open at its end is still a cut from the side."""
         rank = lambda f: (-round(f.area, 3) if self.round else 0, -abs(round(f.normal[2], 6)), -round(f.normal[2], 6),
                           -round(f.area, 3), tuple(np.round(f.origin, 3)))
-        for floor in sorted(self.planes(lambda f: True), key=rank):
+        for floor in self.each(sorted(self.planes(lambda f: True), key=rank)):
             if floor not in self.left:
                 continue
             n = floor.normal
@@ -650,7 +721,7 @@ class Milled:
     def slits(self):
         """Two planes that face each other with only air between them and no floor: a cut into a bore, as in a clamp. It is
         taken from the side where it is shallowest."""
-        for f in self.planes(lambda f: True):
+        for f in self.each(self.planes(lambda f: True)):
             n = f.normal
             if f not in self.left or any(bend != "convex" for bend, _ in self.near(f)):
                 continue
@@ -759,7 +830,11 @@ class Milled:
                     "info": {"head_height": clean(-roofs[0][0].level() - floor.level())}}
         top, m = self.top_of(own, n), axes(-n)
         place = lambda lo, hi: mid * across + (lo + hi) / 2 * along + top * n
-        if not self.clear(place(lo, hi), -n):
+        in_bore = any(g.kind == "cylinder" and not g.outward and parallel(g.axis, along) for w in a + b for _, g in self.near(w))
+        hidden = not any(roofs) and self.seen(floor, -n).mean() < 0.5
+        if hidden and not in_bore:                       # something stands before it, as when a window is looked at from the wrong side
+            return
+        if hidden or not self.clear(place(lo, hi), -n):
             self.closed_off |= {f.id for f in own + [floor]}
             self.notes.append(f"the slot {clean(width)} wide at {', '.join(f.id for f in own + [floor])} opens where no rotating tool can come from, such as "
                               "a keyway in a bore; it needs a broach")
@@ -828,7 +903,7 @@ class Milled:
     def roundings(self):
         """Large roundings across the main axis that end smoothly in their neighbours are outside contours, such as the
         top of an ear. A small one that is left has no edge that a rule could name."""
-        for f in [f for f in self.left if f.kind == "cylinder" and f.outward and not f.full]:
+        for f in self.each([f for f in self.left if f.kind == "cylinder" and f.outward and not f.full]):
             if len({g.id for _, g in f.meets("tangent")}) < 2:
                 continue
             d = drill_direction(f.axis)
@@ -850,7 +925,7 @@ class Milled:
     def flats(self):
         """Planes along the axis of a round part, cut into the turned envelope: a single flat, or a square or hexagon."""
         cuts = {}
-        for f in self.planes(lambda f: square(f.normal, Z)):
+        for f in self.each(self.planes(lambda f: square(f.normal, Z))):
             ends = [g for bend, g in self.near(f) if bend != "convex"]
             lo, hi = f.span(Z)
             r = self.turned_radius(lo, hi)
@@ -873,7 +948,7 @@ class Milled:
 
     def tilted(self):
         """Planes neither along nor across Z that stand clear on all sides."""
-        for f in self.planes(lambda f: not parallel(f.normal, Z) and not square(f.normal, Z)):
+        for f in self.each(self.planes(lambda f: not parallel(f.normal, Z) and not square(f.normal, Z))):
             if any(bend != "convex" for bend, _ in self.near(f)):
                 continue
             m = axes(-f.normal)
@@ -886,12 +961,11 @@ class Milled:
 
     # ---- the rest: faces that no rule names, but that a tool can see ----
 
-    def rest(self, left):
+    def rest(self):
         """Curved faces are given as surfaces to be followed, planes as faces, each with the directions from which a
         straight tool sees them. What no tool sees stays unrecognised, and the reason is noted."""
-        self.left = [f for f in self.left if f.id in left]
         hidden = []
-        for f in self.planes(lambda f: True):
+        for f in self.each(self.planes(lambda f: True)):
             if f.id not in self.closed_off and not self.plane(f):
                 way = self.directions(f)
                 if len(way) == 1 and abs(f.normal @ way[0]) > 0.02:
@@ -899,9 +973,11 @@ class Milled:
                     continue
                 hidden.append(f)
         todo = [f for f in self.left if f.kind != "plane"]
-        ways = {f: self.directions(f) for f in todo}
+        ways = {f: self.directions(f) for f in self.each(todo)}
+        todo = list(ways)
         while todo:
             patch = [todo.pop(0)]
+            self.now = patch[0]
             if not ways[patch[0]]:
                 hidden.append(patch[0])
                 continue
@@ -999,8 +1075,6 @@ class Milled:
         out, seen = [], {}
         for f in self.made:
             path = f.get("contour")
-            f.pop("line", None)
-            f.pop("reach", None)
             if path and "count" in f:
                 near = lambda p: tuple(np.round(np.subtract(p, f["at"][0]), 3) + 0.0)
                 loose = f["type"] in ("step", "chamfer", "fillet", "outer_profile")

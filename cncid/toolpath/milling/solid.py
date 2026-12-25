@@ -252,6 +252,14 @@ def profile(tool):
     return [(c * k, c - c * math.sqrt(1 - (1 - k) ** 2)) for k in (0, 0.03, 0.1, 0.2, 0.35, 0.55, 0.8)] + [(c, 0.0)]
 
 
+def _edges(s, z):
+    """The same at every height at which a face of the part ends beside the rounded corner of a cutter with its tip at z: the edge
+    of a floor there would else lie unseen between two of the heights of `profile`."""
+    c = s.tool.get("corner_r", 0)
+    near = [e - z for e in s.view.ends if FOOT + 2e-3 < e - z < c]
+    return [(h - FOOT - 1e-3, c - math.sqrt(c * c - (c - h) ** 2)) for h in near]
+
+
 def _play(h, tool):
     """How far to the side a point of the cutter's edge moves when it goes TOUCH deep, square to its surface: far near the
     flat end of a rounded corner, only TOUCH at its side. The chords of the mesh reach as far."""
@@ -263,6 +271,7 @@ def wall(s, z):
     """What a cutter with its tip at z must keep its full radius from: the shadow of the part, and where the cutter is still
     narrow that much less. So a rounded cutter follows a rounded foot, and a square one stays off it."""
     *rounded, (corner, _) = profile(s.tool)
+    rounded += _edges(s, z)
     clean = s.view.shadow(z + corner + SKIN / 4)                    # above its rounded corner: the true line of the wall
     foot = [_shrunk(s.view.shadow(z + h + FOOT), inset + _play(h, s.tool), s.r) for h, inset in rounded]
     return union([clean, *foot]) if foot else clean
@@ -285,7 +294,7 @@ def _shrunk(g, d, r):
 
 def bites(s, centres, z):
     """Would the cutter go into the part with its tip at z and its centre anywhere in `centres`?"""
-    for h, inset in profile(s.tool):
+    for h, inset in profile(s.tool) + _edges(s, z):
         into = centres.buffer(s.r - inset - _play(h, s.tool), 32).intersection(s.view.shadow(z + h + FOOT))
         if thick(into, 0.002).area > 0.01:
             return True

@@ -37,12 +37,12 @@ def remember(job):
 
 def key(op, assignment, tool, job):
     """Everything that the path of an operation depends on, as one short text: when a new plan has the same, so is the path.
-    The stock comes from the earlier operations, each with its own key. Of a later one only its place counts, not its info."""
+    The stock comes from the earlier operations, each with its own key. Of a later one only its place and its faces count."""
     keys, operations = remember(job)["keys"], job["plan"]["operations"]
     at = [o["id"] for o in operations].index(op["id"])
     by, tools = {a["op"]: a for a in job["tools"]["assignments"]}, {t["t"]: t for t in job["tools"]["tools"]}
     early = [(o, by.get(o["id"]), tools.get(by.get(o["id"], {}).get("t")), keys.get(o["id"])) for o in operations[:at]]
-    late = [({k: v for k, v in o.items() if k != "info"}, o["id"] in by) for o in operations[at + 1:]]
+    late = [({k: v for k, v in o.items() if k != "info"}, o.get("info", {}).get("faces"), o["id"] in by) for o in operations[at + 1:]]
     rest = {k: v for k, v in job["plan"].items() if k in ("stock", "setups")}
     text = json.dumps([op, assignment, tool, early, late, rest, job["features"]], sort_keys=True, default=lambda x: x.tolist())
     keys[op["id"]] = hashlib.sha256(text.encode()).hexdigest()
@@ -263,7 +263,8 @@ def _bodies(t, r, slim=False):
     that are narrower than the cutter only if `slim`: they follow in its way."""
     edge = t.get("width") if t["kind"] == "t_slot_cutter" else t.get("flute_len", math.inf)
     reach, stick = max(edge, t.get("info", {}).get("reach", 0)), t.get("stickout", math.inf)
-    bodies = [("shank", edge, reach, t.get("neck_dia", 0) / 2, 0.0), ("shank", reach, stick, t.get("shank_dia", 0) / 2, RUB),
+    neck = t.get("neck_dia", t.get("shank_dia", 0) if t["kind"] == "t_slot_cutter" else 0)
+    bodies = [("shank", edge, reach, neck / 2, 0.0), ("shank", reach, stick, t.get("shank_dia", 0) / 2, RUB),
               ("holder", stick, math.inf, t.get("holder_dia", 0) / 2, 0.0)]
     return [(name, h, wide, rub) for name, h, end, wide, rub in bodies
             if h < end and wide and (name == "holder" or slim or wide + rub > r + 1e-6)]
@@ -337,18 +338,25 @@ def body_lift(s, step=0.5):
     """A function that gives for points of the plane the lowest height of the tip at which shank and holder are free there."""
     bans = []
     for _, h, wide, rub in _bodies(s.tool, s.r, slim=True):
-        z = s.bottom
-        while z + h < s.stock.top:                                  # what is free at one height is free at all above
+        up = []
+        for k in range(math.ceil((s.stock.top - h - s.bottom) / step) - 1, -1, -1):      # falling, as the stock likes to be asked
+            z = s.bottom + k * step
             there = s.stock.above(z + h).union(s.view.shadow(z + h))
-            if there.is_empty:
-                break
-            bans.append((z + step, there.buffer(wide + rub + NEAR)))
-            z += step
+            if not there.is_empty:
+                ban = there.buffer(wide + rub + NEAR)
+                shapely.prepare(ban)
+                up.insert(0, (z + step, ban))
+        bans.append(up)
 
     def lift(q):
         out = np.full(np.shape(q), -math.inf)
-        for z, ban in bans:
-            out = np.where(shapely.intersects_xy(ban, q.real, q.imag), np.maximum(out, z), out)
+        for up in bans:
+            inside = np.arange(len(q))
+            for z, ban in up:                                       # what is free at one height is free at all above
+                inside = inside[shapely.intersects_xy(ban, q.real[inside], q.imag[inside])]
+                if not len(inside):
+                    break
+                out[inside] = np.maximum(out[inside], z)
         return out
     return lift
 

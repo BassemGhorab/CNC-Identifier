@@ -176,16 +176,17 @@ def _level(chain):
     return chain
 
 
-def _section(faces, segs, shape, is_air):
-    """(outer, inner) from the envelope, for parts where milling has broken the chain of coaxial faces."""
+def _sides(segs):
+    """(outside, inside) of the curved segments: whether the face looks away from the axis or towards it."""
     outward = lambda s: s.faces[0].outward if s.kind in ("cylinder", "cone") else \
         envelope.bulge(s) == s.faces[0].outward
     curved = [s for s in segs if s.kind != "plane"]
     curved += [Seg(s.faces, s.kind, s.p, s.q, s.centre, tags={"bulge": False}) for s in curved if s.kind == "torus" and s.tags]
-    pieces = envelope.outside(faces, [s for s in curved if outward(s)], shape)
-    runs = envelope.bore(faces, [s for s in curved if not outward(s)], is_air)
-    top, low, taken = pieces[0].top, pieces[-1].low, set()
+    return [s for s in curved if outward(s)], [s for s in curved if not outward(s)]
 
+
+def _flats(faces, top, low, taken):
+    """flats(z, r0, r1, up): the faces of a flat step of the half-section, each given only once."""
     def flats(z, r0, r1, up=None):
         end = same(z, top) or same(z, low)
         up = up or (1 if r1 > r0 else -1)
@@ -193,29 +194,61 @@ def _section(faces, segs, shape, is_air):
                  and (end or any(min(r0, r1) - TOL < r < max(r0, r1) + TOL for r, _ in _rings(f)))]
         taken.update(f.id for f in found)
         return found
+    return flats
 
-    new = lambda f, kind, p, q, centre: Seg(f, kind, p, q, centre)
-    mouth = runs[0][0].r0 if runs and same(runs[0][0].top, top) else 0.0
-    tail = runs[-1][-1].r1 if runs and same(runs[-1][-1].low, low) else 0.0
-    outer = envelope.chain(pieces, (mouth, top), (tail, low), lambda z, a, b: flats(z, a, b, 1 if same(z, top) else -1 if same(z, low) else None), new)
-    inner = []
-    for run in runs:                                     # a bore narrows towards a shoulder that faces the front
+
+def _new(faces, kind, p, q, centre):
+    return Seg(faces, kind, p, q, centre)
+
+
+def _is_bore(run, front, back, mouths):
+    """True for a hollow that a boring bar gets into: open at both ends, with a drilled hole in its floor, closing on the
+    axis in a ball, or a cylinder at least as deep as its radius. A shallow recess with a floor across the axis is milled."""
+    depth, round_ = run[0].top - run[-1].low, [p for p in run if p.seg and p.seg.kind == "cylinder"]
+    if front and back or any(run[-1].low - 0.05 < z < run[0].top + 0.05 for _, z in mouths):
+        return bool(round_)
+    ball = any(p.seg and p.seg.centre and min(p.r0, p.r1) < TOL for p in run)
+    return ball or bool(round_) and depth > min(p.r0 for p in round_) - TOL
+
+
+def _bores(faces, segs, is_air, top, low, flats, mouths=None):
+    """(inner, radius at the front, radius at the back) from the walls round an open axis. A radius is 0 where no bore opens
+    in that end of the part: it may still open in a face that lies deeper, inside a recess. mouths: rings where drilled
+    centre holes begin; when given, only real bores count, see _is_bore."""
+    runs, inner = [r for r in envelope.bore(faces, segs, is_air) if mouths is None or _is_bore(*r, mouths)], []
+    for run, front, back in runs:                        # a bore narrows towards a shoulder that faces the front
         a, b = run[0], run[-1]
-        inner += envelope.chain(run, None if same(a.top, top) else (0.0, a.top), None if same(b.low, low) else (0.0, b.low),
-                                lambda z, r0, r1: flats(z, r0, r1, 1 if r1 < r0 else -1), new)
+        inner += envelope.chain(run, None if front else (0.0, a.top), None if back else (0.0, b.low),
+                                lambda z, r0, r1: flats(z, r0, r1, 1 if r1 < r0 else -1), _new)
+    mouth = runs[0][0][0].r0 if runs and same(runs[0][0][0].top, top) else 0.0
+    tail = runs[-1][0][-1].r1 if runs and same(runs[-1][0][-1].low, low) else 0.0
+    return inner, mouth, tail
+
+
+def _section(faces, segs, shape, is_air):
+    """(outer, inner) from the envelope, for parts where milling has broken the chain of coaxial faces."""
+    outside, inside = _sides(segs)
+    pieces = envelope.outside(faces, outside, shape)
+    top, low = pieces[0].top, pieces[-1].low
+    flats = _flats(faces, top, low, set())
+    inner, mouth, tail = _bores(faces, inside, is_air, top, low, flats)
+    outer = envelope.chain(pieces, (mouth, top), (tail, low), lambda z, a, b: flats(z, a, b, 1 if same(z, top) else -1 if same(z, low) else None), _new)
     return outer, inner
 
 
-def _profile(faces, hole_faces, mouths, shape, is_air):
+def _profile(faces, hole_faces, mouths, shape, is_air, exact):
     """(outer, inner) chains front to back. The coaxial faces themselves if they chain up, else the envelope."""
     segs = [s for f in faces for s in [_segment(f, hole_faces)] if s]
     copy = [Seg(list(s.faces), s.kind, s.p, s.q, s.centre, tags=s.tags) for s in segs]
-    return _exact(faces, segs, mouths) or _section(faces, _unite(copy) if copy else [], shape, is_air)
+    copy = _unite(copy) if copy else []
+    recessed = lambda taken, top, low: _bores(faces, _sides(copy)[1], is_air, top, low, _flats(faces, top, low, taken), mouths)
+    return exact and _exact(faces, segs, mouths, recessed) or _section(faces, copy, shape, is_air)
 
 
-def _exact(faces, segs, mouths=()):
+def _exact(faces, segs, mouths=(), recessed=None):
     """(outer, inner), or None when the turned faces do not form a closed half-section. mouths: rings where a drilled centre
-    hole begins; a bore may end there, for instance behind the chamfer of the hole."""
+    hole begins; a bore may end there, for instance behind the chamfer of the hole. recessed: gives the bores of a part
+    that has a hub standing in a recess, see _bores."""
     if not segs:
         return None
     segs = _unite(segs)
@@ -243,11 +276,11 @@ def _exact(faces, segs, mouths=()):
             s.p, s.q = s.q, s.p
         inner += back[::-1]
     if any(s.kind == "cylinder" and s.faces[0].outward for s in inner):
-        # something stands in the recess, so it is milled: the ends of the part are then discs
-        for s, side in ((outer[0], "p"), (outer[-1], "q")):
+        # something stands in the recess, so that is milled, and the end of the part is a disc. The hub may still have a bore
+        inner, *radii = recessed({f.id for s in outer for f in s.faces}, start[1], end[1])
+        for s, side, r in ((outer[0], "p", radii[0]), (outer[-1], "q", radii[1])):
             if s.kind == "plane":
-                setattr(s, side, (0.0, s.p[1]))
-        inner = []
+                setattr(s, side, (r, s.p[1]))
     # an end without a face of its own, such as a ridge between two slopes, is still faced from the axis outwards
     if outer[0].p[0] > TOL and not (inner and _near(inner[0].p, start)):
         outer.insert(0, Seg([], "plane", (0.0, start[1]), outer[0].p))
@@ -263,12 +296,12 @@ def _covers(outer, faces):
         tops = [f for f in faces if f.kind == "plane" and f.normal[2] * up > 1 - 1e-9]
         z = max((f.origin[2] * up for f in tops), default=-math.inf) * up
         s = outer[0 if first else -1]
-        if s.kind != "plane" or z * up < s.p[1] * up + TOL:
+        if s.kind != "plane" or len(outer) < 2 or z * up < s.p[1] * up + TOL:
             continue
         rim, inner = (s.q, s.p) if first else (s.p, s.q)
         side = outer[1 if first else -2]
         beyond = [np.hypot(*p[:2]) for f in faces for p in f.points if (p[2] - rim[1]) * up > TOL]
-        edge = (clean(envelope.bridge_at(rim[0], max(beyond), side.kind != "cylinder")), rim[1])
+        edge = (clean(envelope.bridge_at(rim[0], max(beyond, default=rim[0]), side.kind != "cylinder")), rim[1])
         high = (edge[0], clean(z))
         s.faces = [f for f in tops if same(f.origin[2], z)]
         s.p, s.q = ((inner[0], high[1]), high) if first else (high, (inner[0], high[1]))
@@ -351,11 +384,16 @@ def _dips(chain, h, base=0, nested=False):
 
 def _bridge(chain):
     """Cover the rings cut into a front or back shoulder: they are milled as ring-shaped pockets, so the half-section
-    passes over them. Where the two sides of the ring differ in height it passes at the lower one."""
+    passes over them. Where the two sides of the ring differ in height it passes at the lower one.
+    The outer wall of a ring may flare a little; a cone without a ring round a hub is a dished face, which is turned."""
+    inward = lambda s: s.kind != "plane" and s.faces and not s.faces[0].outward
+    steep = lambda s: s.kind == "cone" and abs(s.p[1] - s.q[1]) > abs(s.p[0] - s.q[0])
+    passed = set()
     while True:
-        k = next((k for k, s in enumerate(chain) if s.kind == "cylinder" and s.faces and not s.faces[0].outward), None)
+        k = next((k for k, s in enumerate(chain) if inward(s) and (s.kind == "cylinder" or steep(s) and id(s) not in passed)), None)
         if k is None:
             return chain
+        wall = chain[k]
         planes = [(i, s) for i, s in enumerate(chain) if s.kind == "plane"]
         pair = [(i, j) for i, s in planes for j, t in planes if i < k < j and same(s.p[1], t.p[1]) and s.faces[0].normal @ t.faces[0].normal > 0]
         if pair:
@@ -365,13 +403,22 @@ def _bridge(chain):
             continue
         beside = [s for s in (*chain[:k][::-1], *chain[k + 1:]) if s.kind == "plane"]
         rise = bool(beside) and beside[0].faces[0].normal[2] > 0  # a ring in a front shoulder: the outer wall is its end
-        rim = chain[k + 1] if rise and k + 1 < len(chain) else chain[k - 1] if k else None
+        way = 1 if rise else -1
+        while 0 <= k + way < len(chain) and inward(chain[k + way]) and chain[k + way].kind != "torus":
+            k += way                                     # the wall may have several slopes
+        rim = chain[k + way] if 0 <= k + way < len(chain) else None
         if rim is None or rim.kind != "plane":
+            if wall.kind == "cone":
+                passed.add(id(wall))
+                continue
             return None
         z = rim.p[1]
         step = [i for i, s in enumerate(chain) if s.kind == "cylinder" and s.faces and s.faces[0].outward and (i < k) == rise
                 and min(s.p[1], s.q[1]) < z < max(s.p[1], s.q[1])]
         if not step:
+            if wall.kind == "cone":
+                passed.add(id(wall))
+                continue
             return None
         i = max(step) if rise else min(step)
         if rise:
@@ -446,10 +493,14 @@ def _classify(chain, od):
     groove = lambda s: s.feature and s.feature["type"].endswith("groove")
 
     def past_groove(k, way):
-        """An undercut in the corner before a shoulder does not end the step: the shoulder behind it does."""
+        """An undercut in the corner before a shoulder does not end the step: the shoulder behind it does. The same for a wider
+        recess at the floor of a blind bore: the bore goes down to that floor first, and the recess is cut from inside it."""
         j = k + way
-        while 0 <= j < n and groove(chain[j]) and chain[j].feature["width"] <= UNDERCUT:
+        while 0 <= j < n and groove(chain[j]):
             j += way
+        blind = not od and 0 <= j < n and min(chain[j].p[0], chain[j].q[0]) < TOL
+        if not blind and any(chain[i].feature["width"] > UNDERCUT for i in range(k + way, j, way)):
+            return k
         return j - way if 0 <= j < n and chain[j].kind == "plane" and not chain[j].feature else k
 
     i = 0
@@ -545,10 +596,10 @@ def _records(chain, od):
     return out
 
 
-def find(faces, hole_faces, shape, is_air):
-    """(features, turned_profile, segments of the outer half-section)"""
+def find(faces, hole_faces, shape, is_air, exact=True):
+    """(features, turned_profile, segments of the outer half-section). exact: try the chain of faces before the envelope."""
     mouths = [k for f in faces if f.id in hole_faces and f.kind == "cylinder" and np.linalg.norm(f.origin[:2]) < TOL and parallel(f.axis, Z) for k in _rings(f)]
-    outer, inner = _profile([f for f in faces if f.id not in hole_faces], hole_faces, mouths, shape, is_air)
+    outer, inner = _profile([f for f in faces if f.id not in hole_faces], hole_faces, mouths, shape, is_air, exact)
     made = _classify(outer, True)
     mine = {i: f for f in made for i in f["faces"]}
     for f in _classify(inner, False) if inner else []:   # a whole ring is outside and inside in one face

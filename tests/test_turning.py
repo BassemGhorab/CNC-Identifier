@@ -13,6 +13,7 @@ from cncid import geometry, planning, tooling, verify
 from cncid.features import recognise
 from cncid.pipeline import toolpath
 from cncid.toolpath import turning
+from cncid.toolpath.turning import geometry as geometry_of_paths
 
 T01 = Path(__file__).parent.parent / "examples" / "T01_motor_shaft"
 FLIP = [[1.0, 0, 0, 0], [0, -1.0, 0, 0], [0, 0, -1.0, 0]]
@@ -110,7 +111,6 @@ def section(profile):
 
 def insert(tool):
     n, (tx, tz) = tool["nose_r"], tool["tip"]
-    assert tz == -1
     if "width" in tool:
         body = shapely.box(n, n, 60, tool["width"] - n)
     else:
@@ -118,7 +118,7 @@ def insert(tool):
         u, v = ((size * math.sin(w), -size * math.cos(w)) for w in (a, b))
         body = shapely.Polygon([(n, n), (n + u[0], n + u[1]), (n + u[0] + v[0], n + u[1] + v[1]), (n + v[0], n + v[1])])
     body = body.buffer(n / math.cos(math.pi / 128), quad_segs=32)       # circles from outside, so that gouges are seen
-    return affinity.scale(body, -tx, 1, origin=(0, 0))
+    return affinity.scale(body, -tx, -tz, origin=(0, 0))
 
 
 def simulate(records):
@@ -580,6 +580,90 @@ def test_groove_with_round_walls_that_undercut_the_rims(bulge, over):
     assert uncut < UNCUT and not told if bulge < 0.02 else 0.3 < uncut < 0.51 and "stays in groove F2" in told[0]
 
 
+def test_rounded_rims_that_end_a_hair_past_their_groove():
+    """Rounded coordinates leave a piece of rim less than 0.001 mm long beside the bridge over the groove."""
+    a, wall = math.radians(79), math.radians(11)
+    for hair in (0.0002, 0.0008, 0.0015, 0.003, 0.02):
+        dip = 1 - math.sqrt(1 - hair ** 2)                                  # the arc's highest point lies `hair` before its end
+        end = (19 + math.cos(a), -10 - math.sin(a))
+        foot = (12, end[1] - (end[0] - 12) * math.tan(wall))
+        far = (19 + math.cos(a), -31 + math.sin(a))
+        rim, back = arc((20, -10), end, (19, -10), True), arc(far, (20 - dip, -31 - hair), (19, -31), True)
+        groove = rim + line(end, foot, (12, far[1] + (far[0] - 12) * math.tan(wall)), far) + back
+        outer = [{**s, "feature": "F1"} for s in line((0, 0), (20, 0), (20, -10))] + [{**s, "feature": "F2"} for s in groove]
+        outer += [{**s, "feature": "F1"} for s in line((20 - dip, -31 - hair), (20 - dip, -80), (0, -80))]
+        for nose in (0.2, 0.8, 1.2):
+            job = make_job(outer, 45, 80, [(*o[:3], {**o[3], "nose_r": nose}) for o in SHAFT],
+                           features=[{"id": "F2", "type": "od_groove", "faces": ["f2"], "z": [-10, -31 - hair], "parent": "F1"}])
+            job["features"]["features"][0]["z"] = [0, -80]
+            records, left, _ = run(job)
+            assert not records[0].get("info", {}).get("skipped"), (hair, nose)
+            wanted = shapely.box(0, -80, 20 - dip, 0)
+            gouge, uncut = errors(left, wanted)
+            assert gouge < GOUGE and uncut < UNCUT
+
+
+@pytest.mark.parametrize("fault", ["crossing", "piece", "both ways"])
+def test_a_spot_that_cannot_be_offset_costs_only_that_spot(monkeypatch, fault):
+    """A crossing or a piece of the offset is missed at the shoulder: it is found another way, or passed outside and reported."""
+    job = make_job(line((0, 0), (10, 0), (10, -30), (16, -30), (16, -45), (20, -45), (20, -80), (0, -80)), 45, 80, SHAFT)
+    exact = geometry_of_paths.offset
+
+    def broken(chain, d, lost=None):
+        with monkeypatch.context() as m:
+            meet, distance = geometry_of_paths.meet, geometry_of_paths.distance
+            if fault == "crossing":
+                m.setattr(geometry_of_paths, "meet", lambda s, t: [p for p in meet(s, t) if abs(p.imag + 30) > 2])
+            else:
+                m.setattr(geometry_of_paths, "distance", lambda s, p: 0 if 11 < p.real < 15.9 and -30 < p.imag < -29 else distance(s, p))
+            if fault == "both ways":
+                m.setattr(geometry_of_paths, "_bridge", lambda *_: None)
+            return exact(chain, d, lost)
+    monkeypatch.setattr("cncid.toolpath.turning.cutting.offset", broken)
+    records, left, ops = run(job)
+    assert len(ops) == 6
+    told = records[0].get("info", {}).get("skipped", [])
+    if fault != "both ways":
+        assert not told
+        return assert_clean(left, job, [(10, -30, 0.4), (16, -45, 0.4)])
+    assert [k["op"] for k in told] == [2, 3] and all("left standing" in k["reason"] and "z -" in k["reason"] for k in told)
+    wanted = section(job["features"]["turned_profile"])
+    assert errors(left, wanted)[0] < GOUGE
+    assert errors(left, wanted, [(16, -45, 0.4)], (-32, -80))[1] < UNCUT                          # all the rest is cut
+
+
+LEFT = {**DNMG, "catalogue": "L", "tip": [-1, 1]}
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_barbs_are_cut_with_a_left_hand_tool(over):
+    """Square shoulders that face the chuck with a slope behind each: fed towards the free end, in from the side."""
+    outer = [("F1", (0, 0)), ("F1", (11, 0)), ("F1", (11, -10)), ("F2", (14, -20)), ("F2", (11, -20)), ("F2", (14, -30)), ("F2", (11, -30)), ("F2", (11, -38)),
+             ("F1", (18, -38)), ("F1", (18, -80)), ("F1", (0, -80))]
+    outer = [{**line(a, b)[0], "feature": t} for (_, a), (t, b) in zip(outer, outer[1:])]
+    ops = [(1, "face_turn", (2, 0), CNMG), (1, "od_rough", (0, -82), CNMG), (1, "od_finish", (0, -82), DNMG),
+           (1, "od_groove", (-30, -38), GROOVE), (1, "od_rough", (-31, -10), {**LEFT, "nose_r": 0.8}), (1, "od_finish", (-31, -10), LEFT), (2, "face_turn", (-82, -80), CNMG)]
+    job = make_job(outer, 40, 80, ops, features=[{"id": "F2", "type": "od_step", "faces": ["f2"], "z": [-10, -38]}, {"id": "F3", "type": "od_groove", "faces": ["f3"], "z": [-30, -38], "parent": "F1"}])
+    for s in job["features"]["turned_profile"]["outer"][6:7]:
+        s["feature"] = "F3"
+    job["features"]["features"][0]["z"] = [0, -80]
+    for op, ids in zip(job["plan"]["operations"], (["F1"], ["F1"], ["F1"], ["F3"], ["F2"], ["F2"], ["F1"])):
+        op["features"] = ids
+    corners = [(11, -20, 0.6), (11, -30, 0.4), (11, -38, 0.4), (11, -10, 0.4)]
+    job, corners = (swapped(job, 80.0), [(r, -80 - z, n) for r, z, n in corners]) if over else (job, corners)
+    records, left, _ = run(job)
+    assert not records[0].get("info", {}).get("skipped")
+    assert_clean(left, job, corners)
+    fed = [r["p"] for r in records[-60:] if r["rec"] == "arc"]
+    assert fed
+    # with the chuck close behind, the holder must stay out of it and the operation says what that costs
+    job["plan"]["setups"][0]["holding"]["z"] = [-50, -70] if not over else [-30, -10]
+    n = 5
+    with pytest.raises(turning.Incomplete, match="after the start of its range, where the holder would enter the grip") as found:
+        turning.make(job["plan"]["operations"][n], job["tools"]["assignments"][n], job["tools"]["tools"][job["tools"]["assignments"][n]["t"] - 1], job)
+    assert min(r["p"][2] for r in found.value.moves) > -50 + 15
+
+
 def test_long_flat_arc():
     """R300: chords that are too long would look like a cut into the part."""
     rise = 300 - math.sqrt(300 ** 2 - 40 ** 2)
@@ -845,6 +929,43 @@ def test_a_mouth_below_the_end_face_was_milled_free_before():
     del job["plan"]["operations"][0]
     with pytest.raises(ValueError):
         turning.make(*entries, job)
+
+
+@pytest.mark.parametrize("width", [3, 5])
+def test_run_out_at_the_floor_of_a_blind_bore(width):
+    """The groove ends at the floor of the bore: the holder stands off it a little; without room for that the groove is refused."""
+    tool = {**GROOVE, "tip": [1, -1], "kind": "groove_id", "width": 3, "nose_r": 0.2, "max_depth": 4, "min_bore": 20, "shank_dia": 16, "info": {"reach": 60}}
+    outer = line((18, 0), (30, 0), (30, -40), (0, -40))
+    inner = [{**s, "feature": t} for s, t in zip(line((18, 0), (18, width - 20), (19.5, width - 20), (19.5, -20), (0, -20)), ("F1", "F2", "F2", "F1"))]
+    job = make_job(outer, 60, 40, [(1, "bore_mill", (0, -20), {**CNMG, "kind": "end_mill", "dia": 20}), (1, "id_groove", (width - 20, -20), tool)], inner,
+                   [{"id": "F2", "type": "id_groove", "faces": ["f2"], "z": [width - 20, -20], "parent": "F1"}])
+    mill = job["plan"]["operations"][0]
+    del mill["z_range"]
+    mill.update(mode="mill", dia=36, top=0, bottom=-20)
+    job["features"]["features"][0].update(type="bore", z=[0, -20])
+    entries = job["plan"]["operations"][1], job["tools"]["assignments"][1], job["tools"]["tools"][1], job
+    if width == 3:
+        with pytest.raises(ValueError, match="its holder"):                             # it would rub on the floor
+            turning.make(*entries)
+        return
+    lines = [r["p"] for r in turning.make(*entries) if r["rec"] != "rapid"]
+    assert max(p[0] for p in lines) == 19.5 and min(p[2] for p in lines) == -19.97
+
+
+def test_a_middle_range_starts_at_the_rim_and_not_in_a_hollow_beside_the_hub():
+    """The profile passes the height of the range twice: on the hub, and on the rim where the work is."""
+    outer = [("F1", (0, 0)), ("F1", (10, 0)), ("F1", (10, -15)), ("F1", (22, -15)), ("F1", (23, -4)), ("F1", (26, -4)), ("F1", (26, -8)), ("F2", (25, -9)), ("F2", (25, -25)),
+             ("F2", (26, -26)), ("F1", (26, -40)), ("F1", (0, -40))]
+    outer = [{**line(a, b)[0], "feature": t} for (_, a), (t, b) in zip(outer, outer[1:])]
+    neutral = {**CNMG, "catalogue": "V", "insert_angle": 35, "lead_angle": 72.5, "edge_len": 16, "nose_r": 0.4}
+    job = make_job(outer, 56, 40, [(1, "face_turn", (2, 0), CNMG), (1, "od_rough", (0, -42), CNMG), (1, "od_finish", (0, -42), DNMG),
+                                   (1, "od_rough", (-8, -26), neutral), (1, "od_finish", (-8, -26), neutral)], features=[{"id": "F2", "type": "od_step", "faces": ["f2"]}])
+    for op in job["plan"]["operations"][-2:]:
+        op["features"] = ["F2"]
+    records, left, _ = run(job)
+    assert not records[0].get("info", {}).get("skipped")
+    last = [r["p"] for r in records[-25:] if r["rec"] in ("line", "arc")]
+    assert min(p[0] for p in last) == 25
 
 
 def test_unsupported_work_is_refused_clearly():

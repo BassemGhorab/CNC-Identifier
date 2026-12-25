@@ -6,11 +6,13 @@
 # Where the numbers come from ("checked" = read in the document, not remembered):
 #   [W] WERKOE catalogue 2021 (HSS drills, reamers, countersinks)       checked
 #   [G] Guehring milling cutters 2017 (solid carbide end mills)          checked
+#   [GC] Guehring circular milling cutters 2025 (groove cutters)          checked
 #   [G2] Guehring countersinks SpyroTec 2018 (DIN 334 C, 60 degrees)      checked
 #   [Z] ZPS-FN T-slot cutters, DIN 851 page                              checked
 #   [T] Tungaloy internal toolholders 2023-24 (boring bars, min bore)    checked
 #   [K] Kyocera grooving chapter (edge widths, depths, min bore)         checked
 #   [TD] Tungaloy report 377, indexable drills TDX, 3 x D                checked
+#   [ADF] OSG flat drills ADFLS-2D, list 5705 and brochure 5.4 (long shank)  checked
 #   [KB] Kyocera turning inserts 2021 (which inserts exist with nose 0.2)  checked
 #   UNVERIFIED = from memory or our own choice; check against the tool in the drawer before relying on it.
 
@@ -42,6 +44,15 @@ families:
     fields: [shape, size, insert_angle, lead_angle, edge_len, holder, uses, noses]
     rows:
       - [VNMG, "1604", 35, 72.5, 16, "MVVN 72.5 deg", [rough, finish], [0.2, 0.4, 0.8, 1.2]]
+
+  # Left-hand holders, the mirror image, for cuts from the chuck to the free end: only where the plan asks for them
+  - id: "{shape}{size}{nn}_LEFT"
+    name: "OD_{use}_{shape}_LEFT"
+    common: {kind: turn_od, tip: [-1, 1], hand: left, fine: 0.2}
+    fields: [shape, size, insert_angle, lead_angle, edge_len, holder, uses, noses]
+    rows:
+      - [DNMG, "1104", 55, 93, 11, "PDJNL 93 deg", [rough, finish], [0.2, 0.4, 0.8, 1.2]]
+      - [VNMG, "1604", 35, 93, 16, "MVJNL 93 deg", [rough, finish], [0.2, 0.4, 0.8, 1.2]]
 
   # ---- boring bars [T]: shank, min bore, f = tip to the bar's axis. At the min bore 0.5 to 1 mm is left behind the bar to
   # come off the wall. Overhang: 4 x shank for steel (A), 6 x for carbide (E) (handbook rule)
@@ -212,6 +223,22 @@ families:
            [17, 445, 295], [17.5, 465, 310], [18, 465, 310], [18.5, 465, 310], [19, 465, 310], [19.5, 490, 325], [20, 490, 325], [21, 490, 325], [22, 515, 345],
            [23, 515, 345], [24, 555, 365], [25, 555, 365], [26, 555, 365], [27, 580, 385], [28, 580, 385], [29, 460, 305], [30, 580, 385], [31, 480, 320],
            [32, 635, 410], [33, 505, 320], [35, 665, 430], [38, 695, 460], [40, 695, 460], [45, 585, 385], [50, 605, 405]]
+  # Flat drills with a long shank [ADF]. They drill 2 x D from the solid; here they only square the floor of a hole that is
+  # drilled already. The neck behind the flutes is slimmer than the drill by an amount that is not printed: it counts as full size
+  - id: "FLAT_DRILL_D{dia}"
+    name: "D{dia}_FLAT_DRILL"
+    common: &flat {kind: drill, point_angle: 180, flutes: 2, flat: true, for: [aluminium, steel], neck: 10}
+    fields: &flats [dias, shank_dia, l1, flute_len]
+    rows: [[[3, 3.1, 3.2, 3.3], 6, 100, 15], [[3.4, 3.5, 3.6, 3.7], 6, 100, 16], [[3.8, 3.9, 4, 4.1], 6, 100, 19], [[4.2, 4.3, 4.4, 4.5, 4.6, 4.7], 6, 100, 21],
+           [[4.8, 4.9], 6, 100, 24], [[5, 5.1, 5.2, 5.3], 6, 110, 24], [[5.4, 5.5, 5.6, 5.7, 5.8, 5.9, 6], 6, 110, 27], [[8], 8, 130, 34], [[10], 10, 150, 42],
+           [[12], 12, 170, 50], [[16], 16, 210, 68], [[20], 20, 250, 88]]
+  - id: "FLAT_DRILL_D{dia}"             # with a shank that is thinner than the drill
+    name: "D{dia}_FLAT_DRILL"
+    common: {<<: *flat, neck: 1000}
+    fields: *flats
+    rows: [[[6.5, 6.8, 6.9, 7], 6, 120, 30], [[7.4, 7.5, 7.8], 6, 130, 34], [[8.5, 8.6, 8.8, 9], 8, 140, 38], [[9.2, 9.5, 9.8], 8, 150, 42],
+           [[10.3, 10.4, 10.5, 10.8, 11], 10, 160, 46], [[11.1, 11.5, 11.8], 10, 170, 50], [[12.5, 13], 12, 180, 56], [[13.5, 14], 12, 190, 60],
+           [[14.5, 15], 12, 200, 64], [[15.5], 12, 210, 68], [[16.5, 17], 16, 220, 74], [[17.5, 18], 16, 230, 78], [[18.5, 19], 16, 240, 84], [[19.5], 16, 250, 88]]
   # Indexable drills 3 x D [TD]: dc, shank, flange, usable depth, flute length, gauge length. The nearly flat point (175
   # degrees) follows from usable depth - 3 x D. Full millimetres; the list goes on to 54 and has halves up to 26.
   - id: "DRILL_D{dia}_INDEXABLE"
@@ -398,6 +425,24 @@ families:
     rows: [[11, 4, 10, 53.5, 13.5, 4, 6, 5], [12.5, 6, 10, 57, 17, 5, 6, 6], [16, 8, 10, 62, 22, 7, 6, 8], [18, 8, 12, 70, 25, 8, 6, 10],
            [19, 9, 12, 71, 26, 8, 6, 8], [21, 9, 12, 74, 29, 10, 6, 12], [22, 10, 12, 75, 30, 10, 6, 10], [25, 11, 16, 82, 34, 12, 8, 14],
            [32, 14, 16, 90, 42, 15, 8, 18], [40, 18, 25, 108, 52, 19, 10, 22], [50, 22, 32, 124, 64, 25, 10, 28]]
+
+  # ---- slotting cutters for a groove in the wall of a hole: `ring` keeps them for that. Solid carbide with a ground neck
+  # [GC] article 6949 (corners broken by 0.05, left out here)
+  - id: "SLOTTER_D{dia}_W{width}"
+    name: "D{dia}_SLOT_CUTTER_W{width}"
+    common: {kind: t_slot_cutter, ring: true}
+    fields: [dia, widths, shank_dia, neck_dia, l1, reach, flutes]
+    rows: [[3.8, [0.5, 1], 6, 2.28, 54, 9, 3], [5.8, [1, 1.5], 6, 3.48, 54, 12, 3], [7.8, [1, 1.5], 8, 4.68, 58, 16, 4],
+           [9.8, [1, 1.5], 10, 5.88, 66, 20, 4], [11.8, [1.5, 2, 2.5, 3], 12, 7.08, 83, 24, 6]]
+  # Woodruff cutters DIN 850 [G] article 3580. The neck is drawn slimmer than the shank but not printed: it counts as thick as
+  # the shank, and sizes where that leaves no room are left out
+  - id: "WOODRUFF_D{dia}_W{width}"
+    name: "D{dia}_WOODRUFF_SLOT_CUTTER_W{width}"
+    common: {kind: t_slot_cutter, ring: true, hss: true, standard: DIN 850}
+    fields: [dia, widths, shank_dia, neck_dia, l1, flutes]
+    rows: [[10.5, [2, 2.5, 3], 6, 6, 50, 6], [13.5, [3, 4], 10, 10, 56, 6], [16.5, [3, 4, 5], 10, 10, 56, 6], [19.5, [4, 5, 6], 10, 10, 63, 8],
+           [22.5, [5, 6, 8], 10, 10, 63, 8], [25.5, [6], 10, 10, 63, 10], [28.5, [6, 8], 10, 10, 63, 10], [28.5, [10], 12, 12, 71, 10],
+           [32.5, [8, 10], 12, 12, 71, 10], [45.5, [10], 12, 12, 71, 12]]
 
 # Stocked drill sizes: every 0.1 up to 10.5, then 0.5 with the usual tap and clearance sizes
 drill_sizes:

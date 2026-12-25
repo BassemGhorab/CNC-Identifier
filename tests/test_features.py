@@ -15,7 +15,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "samples")]
 import build as samples  # noqa: E402
 import cad  # noqa: E402
 from cncid import contracts as c  # noqa: E402
-from cncid.features import contour, recognise  # noqa: E402
+from cncid import features as stage  # noqa: E402
+from cncid.features import contour, holes, milled, turned  # noqa: E402
 from OCP.Bnd import Bnd_Box  # noqa: E402
 from OCP.BRepBndLib import BRepBndLib  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Curve  # noqa: E402
@@ -33,6 +34,13 @@ DOWN = (0, 0, -1)
 SUPPORTING = {"face", "flat_face", "od_chamfer", "id_chamfer", "od_fillet", "id_fillet"}
 # M02, M03, E01 and E02 have a plain block outside; on M04 it comes on top of the rounded ears.
 BLOCK_OUTSIDE = {"M02_bearing_block", "M03_manifold_block", "M04_clevis_bracket", "E01_tslot_sharp_pocket", "E02_freeform_core"}
+
+
+def recognise(part):
+    """The stage under test. Its safety net hides a fault in a rule from the user, never from these tests."""
+    result = stage.recognise(part)
+    assert not [w for w in result.get("warnings", []) if w.startswith("the rule '") or "named by two rules" in w]
+    return result
 
 
 def moved(shape, matrix):
@@ -489,7 +497,41 @@ def test_chamber_behind_a_hole_is_not_drilled_from_nowhere():
     """A wider space at the end of a hole that nothing opens to the outside: no straight tool gets there."""
     chamber = cad.cut(cad.box(-20, 20, -20, 20, -40, 0), cad.drill(8, (0, 0, 0), DOWN, 20), cad.drill(14, (0, 0, -20), DOWN, 0.5), cad.turned([(0, -20), (7, -20), (7, -27), (0, -27)]))
     r, f = look(chamber)
-    assert [x["dia"] for x in f if x["type"] == "hole"] == [8] and r["unrecognised"] and "undercut" in r["warnings"][-1]
+    assert [(x["type"], x["dia"]) for x in f if x["type"] in ("hole", "id_groove")] == [("id_groove", 14), ("hole", 8)] and not r["unrecognised"]
+
+
+def test_bores_that_open_in_the_hub_of_a_recess():
+    """The hubs end below the rims: the recess is milled, and the bore opens in a face that is not the end of the part."""
+    hub = [(8, -45, "c", 0.5), (8, -28), (4.5, -28), (4.5, -19), (8, -19), (8, -2)]
+    spool = cad.turned([(26, 0), (30, 0), (30, -5), (15, -5), (15, -42), (30, -42), (30, -47), (26, -47), (26, -44), (12, -44), (12, -45), *hub, (12, -2),
+                        (12, -3), (26, -3)])
+    for shape in (cad.clean(spool), halves(cad.clean(spool))):
+        r = recognise(make_part("own", shape, True))
+        assert [(x["dia"], x["z"], x["through"]) for x in r["features"] if x["type"] == "bore"] == \
+            [(16, [-2, -19], False), (9, [-19, -28], True), (16, [-28, -45], False)]
+        assert [x["z"] for x in r["features"] if x["type"] == "id_chamfer"] == [[-44.5, -45]] and not r["unrecognised"]
+        assert (r["turned_profile"]["inner"][0]["from"], r["turned_profile"]["inner"][-1]["to"]) == ([8, -2], [8.5, -45])
+        assert sum(x["type"] == "pocket" for x in r["features"]) == 2 and not any(x["type"] == "id_groove" for x in r["features"])
+
+
+def test_what_counts_as_a_bore_beside_a_recess():
+    """A ball that closes on the axis is turned; a shallow recess with a floor across the axis stays with the mill."""
+    ring = lambda *hub: [(0, -30), (20, -30), (20, 0), (15, 0), (15, -4), (12, -4), (12, -1), *hub]
+    socket = cad.cut(cad.turned(ring((0, -1))), cad.drill(18, (0, 0, 0), DOWN, 3), BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, -3), 9).Shape())
+    r, f = only(socket, True)
+    assert [(x["type"], x["z"]) for x in f if x["type"] in ("bore", "id_fillet")] == [("bore", [-1, -12]), ("id_fillet", [-3, -12])]
+    for wall in ([(9, -1), (9, -3), (0, -3)], [(9, -1), (8, -3), (0, -3)]):              # upright, and as a cone of 63 degrees
+        r, f = only(cad.turned(ring(*wall)), True)
+        assert not any(x["type"].startswith(("bore", "id_")) for x in f) and r["turned_profile"]["inner"] == []
+
+
+def test_hole_on_the_axis_between_two_square_pockets():
+    """No other rule wants its wall: the pockets are milled, and nothing is bored from either end."""
+    disc = cad.turned([(0, 0), (30, 0), (30, -40), (0, -40)])
+    r, f = only(cad.cut(disc, cad.box(-10, 10, -10, 10, -12, 1, r=2), cad.box(-10, 10, -10, 10, -41, -28, r=2), cad.drill(9, (0, 0, -5), DOWN, 30)), True)
+    h = next(x for x in f if x["type"] == "hole")
+    assert (h["dia"], h["through"], h["on_axis"], h["at"], h["depth"], h["dir"]) == (9, True, True, [[0, 0, -12]], 16, [0, 0, -1])
+    assert {x["type"] for x in f} == {"od_step", "pocket", "hole"}
 
 
 def test_drilled_hole_laid_open_by_a_slot():
@@ -783,6 +825,120 @@ def test_domes_dishes_side_grooves_and_lying_levers():
     assert not f and next(x for x in r["features"] if x["type"] == "outer_profile")["corner_r"] == 10
     _, (pin,) = only(cad.fuse(cad.box(-40, 40, -30, 30, -30, 0), cad.drill(12, (39.5, 0, -15), (1, 0, 0), 16)))
     assert (pin["type"], pin["dia"], pin["dir"]) == ("boss", 12, [-1, 0, 0])
+
+
+def test_slot_through_one_wall():
+    """Cut across the wall it breaks through, whether it runs out at an end or not, with a round or a square end."""
+    post = cad.cut(cad.turned([(0, 0), (15, 0), (15, -60), (0, -60)]), cad.drill(20, (0, 0, 1), DOWN, 41))
+    square = cad.box(5, 20, -3, 3, -30, 1)
+    rounded = cad.fuse(square, cad.drill(6, (5, 0, -30), (1, 0, 0), 15))
+    closed = cad.cut(rounded, cad.box(0, 30, -10, 10, -10, 2))
+    deep = 15 - math.sqrt(10 ** 2 - 3 ** 2)
+    for cutter, length, r, is_open in ((square, 30, 0, True), (rounded, 33, 3, True), (closed, 23, 0, False)):
+        r_, _ = only(cad.cut(post, cutter), True)
+        (s,) = [f for f in r_["features"] if f["type"] in ("slot", "pocket", "angled_face", "freeform_surface")]
+        assert (s["through"], s.get("open", False), s["dir"], s["corner_r"]) == (True, is_open, [-1, 0, 0], r)
+        assert close(s["depth"], deep, 1e-3) and max(s.get("size", [0]) + [s.get("length", 0)]) == length
+    tray = cad.cut(cad.box(-50, 50, -30, 30, -40, 0), cad.box(-42, 42, -22, 22, -32, 1, r=6))
+    for cutter, length, r in ((cad.box(30, 60, -3, 3, -20, 1), 20, 0), (cad.fuse(cad.box(30, 60, -3, 3, -20, 1), cad.drill(6, (30, 0, -20), (1, 0, 0), 30)), 23, 3)):
+        r_, _ = only(cad.cut(tray, cutter))
+        (s,) = [f for f in r_["features"] if f["type"] == "slot"]
+        assert (s["through"], s["width"], s["length"], s["depth"], s["dir"], s["corner_r"]) == (True, 6, length, 8, [-1, 0, 0], r)
+    # shallower than the wall is thick: from the end, as any slot
+    r_, _ = only(cad.cut(post, cad.box(5, 20, -3, 3, -4, 1)), True)
+    (s,) = [f for f in r_["features"] if f["type"] == "slot"]
+    assert (s["dir"], s["depth"]) == ([0, 0, -1], 4)
+
+
+def test_recess_at_the_floor_of_a_blind_bore():
+    """The bore goes down to its floor, however wide the recess; the recess is only what lies outside the bore."""
+    for wide in (4, 9):
+        hollow = [(0, 1), (10, 1), (10, -40 + wide), (12, -40 + wide), (12, -40), (0, -40)]
+        r, _ = only(cad.cut(cad.turned([(0, 0), (20, 0), (20, -60), (0, -60)]), cad.turned(hollow)), True)
+        (bore,), (groove,) = ([f for f in r["features"] if f["type"] == t] for t in ("bore", "id_groove"))
+        assert (bore["z"], bore["through"], groove["z"], groove["dia"], groove["parent"]) == ([0, -40], False, [-40 + wide, -40], 24, bore["id"])
+        assert len(bore["faces"]) == 2
+
+
+def test_groove_inside_a_hole():
+    """A circlip groove is wider than the hole that leads to it: no drill makes it, and the hole runs on through it."""
+    ring = lambda z: cad.drill(33, (0, 0, z), DOWN, 2)
+    r, _ = only(block(cad.drill(30, (0, 0, 1), DOWN, 16), cad.drill(20, (0, 0, 0), DOWN, 21), ring(-4)))
+    (hole,), (groove,) = ([f for f in r["features"] if f["type"] == t] for t in ("hole", "id_groove"))
+    assert (hole["dia"], hole["cbore_dia"], hole["cbore_depth"], hole["through"]) == (20, 30, 15, True)
+    assert (groove["dia"], groove["width"], groove["depth"], groove["z"], groove["dir"], groove["parent"]) == (33, 2.5, 1.5, [-3.5, -6], [0, 0, -1], hole["id"])
+    # across the main axis and near both mouths; then right before the floor of a blind hole
+    across = lambda x: cad.drill(13, (x, 0, -10), (1, 0, 0), 1.5)
+    r, _ = only(block(cad.drill(12, (-51, 0, -10), (1, 0, 0), 102), across(-46), across(40)))
+    assert [f["depth"] for f in r["features"] if f["type"] == "hole"] == [100]
+    assert sorted(f["width"] for f in r["features"] if f["type"] == "id_groove") == [2, 2]
+    r, _ = only(block(cad.drill(10, (0, 0, 1), DOWN, 10), cad.drill(14, (0, 0, -9), DOWN, 5)))
+    assert [(f["depth"], f["through"]) for f in r["features"] if f["type"] == "hole"] == [(14, False)]
+
+
+def test_holes_in_line_with_a_narrower_one_between():
+    """Two clamp ears on one axis: the wide drill cannot pass through the tapped hole behind the slit."""
+    fork = block(cad.box(-30, -26, -31, 31, -21, 1), cad.box(26, 30, -31, 31, -21, 1), cad.box(-10, 10, -31, 31, -21, 1))
+    x = (1, 0, 0)
+    r, _ = look(cad.cut(fork, cad.drill(10, (-51, 0, -10), x, 22), cad.drill(6, (-29, 0, -10), x, 58), cad.drill(10, (29, 0, -10), x, 22)))
+    assert sorted((f["dia"], f.get("count", 1) * len(f["at"])) for f in r["features"] if f["type"] == "hole" and f["dia"] == 10) in ([(10, 1), (10, 1)], [(10, 4)])
+    assert all(f["depth"] < 25 for f in r["features"] if f["type"] == "hole" and f["dia"] == 10)
+
+
+def test_drill_tip_touched_by_a_cross_hole():
+    bolt = cad.cut(cad.turned([(0, 0), (8, 0), (8, -40), (0, -40)]), cad.drill(7, (0, 0, 0), DOWN, 21, tip=118), cad.drill(5, (0, -10, -18.5), (0, 1, 0), 20))
+    r, _ = only(bolt, True)
+    hole = next(f for f in r["features"] if f.get("on_axis"))
+    assert (hole["dia"], hole["depth"], hole["tip"], hole["through"]) == (7, 21, 118, False)
+
+
+def test_ring_with_a_flaring_wall_and_a_window_cut_by_a_bore():
+    pulley = cad.cut(cad.turned([(0, 0), (60, 0), (60, -40), (0, -40)]), cad.turned([(25, 1), (52, 1), (50, -25), (25, -25)]))
+    r, _ = only(pulley, True)
+    assert not any(f["type"] == "od_taper" for f in r["features"]) and all(k["to"][1] > -1e-6 or k["to"][1] == -40 for k in r["turned_profile"]["outer"])
+    yoke = cad.cut(cad.turned([(0, 0), (30, 0), (30, -90), (0, -90)]), cad.drill(20, (0, 0, 1), DOWN, 80), cad.box(-15, 15, -40, 40, -60, -20, r=0))
+    r, _ = only(yoke, True)
+    (window,) = [f for f in r["features"] if f["type"] in ("pocket", "slot")]
+    assert (window["through"], window["depth"], sorted(window["size"]), abs(window["dir"][1])) == (True, 60, [30, 40], 1)
+
+
+# ---- a fault in one rule ----
+
+def test_a_failing_rule_does_not_cost_the_part(monkeypatch):
+    """Whatever rule throws, the stage gives a valid result, says which rule it was, and the other rules still work."""
+    def broken(*_, **__):
+        raise StopIteration
+    broken.__name__ = "broken"
+    rules = [(milled.Milled, n) for n in ("broken_edges", "end_faces", "closed_pockets", "windows", "notches", "flats", "outside", "bosses", "floors", "other_outlines",
+                                          "roundings", "slits", "tilted", "lone_floors", "rest", "group", "check_contours", "pocket", "slot", "surface")]
+    rules += [(holes, n) for n in ("find", "_follow", "_measure", "_group", "_recesses")] + [(turned, n) for n in ("find", "_exact", "_classify", "_section")]
+    for ident in ("M01_mounting_plate", "X01_flanged_shaft"):
+        part = make_part(ident, truth_shape(ident), is_round(ident))
+        whole = recognise(part)
+        for owner, name in rules:
+            with monkeypatch.context() as patch:
+                patch.setattr(owner, name, broken)
+                r = stage.recognise(part)
+            assert r["features"], name
+            if r != whole:
+                assert any(w.startswith("the rule '") and "StopIteration" in w for w in r["warnings"]), name
+        monkeypatch.undo()
+
+
+def test_only_the_face_that_fails_is_lost(monkeypatch):
+    shape = block(*[cad.box(x, x + 12, -10, 10, -8, 1, r=3) for x in (-40, -10, 20)], cad.drill(8, (10, 20, 0), DOWN, 21), cad.drill(6, (-10, 20, 0), DOWN, 21))
+    pocket, measure = milled.Milled.pocket, holes._measure
+
+    def sometimes(self, own, loop, islands, m, at, *args, **more):
+        if abs(at[0] + 4) < 1e-6:                        # the one in the middle
+            raise IndexError("list index out of range")
+        return pocket(self, own, loop, islands, m, at, *args, **more)
+    monkeypatch.setattr(milled.Milled, "pocket", sometimes)
+    monkeypatch.setattr(holes, "_measure", lambda chain, *args: 1 / 0 if chain[0].r == 3 else measure(chain, *args))
+    r = stage.recognise(make_part("own", cad.clean(shape), False))
+    assert sum(f.get("count", 1) for f in r["features"] if f["type"] == "pocket") == 2
+    assert [f["dia"] for f in r["features"] if f["type"] == "hole"] == [8]
+    assert any("closed_pockets" in w and "IndexError" in w for w in r["warnings"]) and any("ZeroDivisionError" in w for w in r["warnings"])
 
 
 # ---- the same solid as other CAD systems write it ----

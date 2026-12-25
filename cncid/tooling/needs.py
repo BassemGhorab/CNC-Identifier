@@ -249,20 +249,23 @@ def _inside(points, ways, lo, hi):
 
 
 class Profile:
-    """slope = steepest fall behind the nose, rise = steepest climb ahead of it, both in degrees from the axis; fillet = smallest inner radius; sharp = z of inner corners without one."""
+    """slope = steepest fall behind the nose, rise = steepest climb ahead of it, both in degrees from the axis; fillet = smallest inner radius; sharp = z of inner corners without one.
+    A left-hand tool feeds from the chuck to the free end: it sees everything the other way round."""
 
     def __init__(self, features, op, plan):
         inner = op["type"].startswith("id_")
-        m = setup_of(op, plan)["setup_from_part"]
-        sign, turned = (-1 if inner else 1), m[2][2] < 0
+        way_z, from_z = setup_of(op, plan)["setup_from_part"][2][2:]         # z along the feed, which goes down in it
+        if op.get("info", {}).get("hand") == "left":
+            way_z, from_z = -way_z, -from_z
+        sign, turned = (-1 if inner else 1), way_z < 0
         lo, hi = sorted(op.get("z_range", (-1e9, 1e9)))
-        to_setup = lambda p: np.array([sign * p[0], m[2][2] * p[1] + m[2][3]])       # noqa: E731  height towards the tool, z
+        to_setup = lambda p: np.array([sign * p[0], way_z * p[1] + from_z])       # noqa: E731  height towards the tool, z
         self.slope, self.slope_z, self.rise, self.rise_z = 0.0, None, 0.0, None
         self.fillet, self.sharp, self.radii = None, [], []
         self.falls, self.widest = [], -math.inf                             # (degrees, z) in order of the feed, up to the last widest place
-        end = min(m[2][2] * z + m[2][3] for z in op.get("z_range", (0,)))
+        end = min(way_z * z + from_z for z in op.get("z_range", (0,)))
         way = [(p[0], s.get("feature")) for s in features.get("turned_profile", {}).get("inner", []) for p in (s["from"], s["to"])
-               if m[2][2] * p[1] + m[2][3] >= end - 1e-6]
+               if way_z * p[1] + from_z >= end - 1e-6]
         self.way_in = min((r for r, _ in way), default=None)                # tightest place on the way into a bore, and whose it is
         self.way_owner = {f for r, f in way if r < self.way_in + 1e-6}
         up_to, profile = (0, 0), features.get("turned_profile", {}).get("inner" if inner else "outer", [])
@@ -283,14 +286,14 @@ class Profile:
                 continue
             centre = to_setup(s["centre"]) if s["kind"] == "arc" else None
             p, q = to_setup(a), to_setup(b)
-            points, ways = _inside(*walks[i], *sorted(m[2][2] * v + m[2][3] for v in (lo, hi)))
+            points, ways = _inside(*walks[i], *sorted(way_z * v + from_z for v in (lo, hi)))
             if not len(points):
                 continue
             if corner[i] and lo - 1e-6 <= a[1] <= hi + 1e-6 and self.sharp[-1:] != [a[1]]:
                 self.sharp.append(a[1])
             self.radii += [float(sign * points[k, 0]) for k in (0, -1)]
             for (height, z), d in zip(points, ways):
-                place = (z - m[2][3]) / m[2][2] if centre is not None else a[1]
+                place = (z - from_z) / way_z if centre is not None else a[1]
                 if height > self.widest - 1e-6:
                     self.widest, up_to = max(height, self.widest), (len(self.falls), len(self.sharp))
                 fall = math.degrees(math.atan2(-d[0], -d[1])) if d[0] < -1e-6 else 0.0
@@ -307,8 +310,8 @@ class Profile:
                 self.fillet = r if self.fillet is None else min(r, self.fillet)
             if corner[i + 1] and lo - 1e-6 <= b[1] <= hi + 1e-6:
                 self.sharp.append(b[1])
-        lines = [(_along(s) * (sign, m[2][2]) + (0, m[2][3]), s.get("feature")) for s in profile]
-        self.ahead = self._ahead([p for p, _ in lines], [p for p, f in lines if f in op["features"]], *sorted(m[2][2] * v + m[2][3] for v in (lo, hi)))
+        lines = [(_along(s) * (sign, way_z) + (0, from_z), s.get("feature")) for s in profile]
+        self.ahead = self._ahead([p for p, _ in lines], [p for p, f in lines if f in op["features"]], *sorted(way_z * v + from_z for v in (lo, hi)))
         self.behind = {owner for _, _, owner in self.falls[up_to[0]:]}      # whose falls come after the last widest place
         self.falls, self.sharp_before = [f[:2] for f in self.falls[:up_to[0]]], self.sharp[:up_to[1]]
 
@@ -327,8 +330,9 @@ class Profile:
 class Groove:
     """width at the deepest level, depth, radius of a round floor or None; from the half-section if the groove is in it."""
 
-    def __init__(self, f, features, op=None):
-        """f = the feature, or None for the hollow that the operation itself describes: its features within its z_range."""
+    def __init__(self, f, features, op=None, turned=False):
+        """f = the feature, or None for the hollow that the operation itself describes: its features within its z_range.
+        turned: the tool comes from the back of the part."""
         info = op.get("info", {}) if op else {}
         f = f or {"type": op["type"], "width": info.get("width"), "depth": info.get("depth")}
         ids, (lo, hi) = (op["features"], sorted(op["z_range"])) if op else ([f["id"]], (-math.inf, math.inf))
@@ -358,6 +362,11 @@ class Groove:
             zs.append(p[:, 1]), hs.append(p[:, 0])
         z, h = np.concatenate(zs), np.concatenate(hs)
         floor = h.min()
+        if inner:                                                           # deep from the bore that the bar comes through, whatever stands behind: a
+            i, edge = (mine[-1] + 1, h[-1]) if turned else (mine[0] - 1, h[0])                    # floor may run on to the axis
+            if edge < floor + 1e-3 and 0 <= i < len(profile):               # the wall belongs to the bore
+                edge = (_along(profile[i])[:, 0] * sign).max()
+            h = np.minimum(h, edge) if edge > floor + 1e-3 else h
         self.depth, self.z, self.h = round(float(h.max() - floor), 4), np.abs(z - z[0]), h - floor             # from one edge to the other
         low = self.h < 1e-3
         flat = float(max((self.z[j] - self.z[i] for i, j in _runs(low)), default=0.0))

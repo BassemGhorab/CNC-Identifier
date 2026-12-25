@@ -6,6 +6,7 @@ import math
 from typing import NamedTuple
 
 import shapely
+import shapely.ops
 
 
 class Seg(NamedTuple):
@@ -114,11 +115,14 @@ def points(chain):
 def material(chain):
     pts = points(chain)
     low = min(p.real for p in pts) - 1
-    return shapely.Polygon([(p.real, p.imag) for p in pts] + [(low, pts[-1].imag), (low, pts[0].imag)])
+    end = pts[-1].imag - (50 if heading(chain[-1], 1).real > 0.99 else 0)              # it ends on a floor: all below is material
+    return shapely.Polygon([(p.real, p.imag) for p in pts] + [(pts[-1].real, end), (low, end), (low, pts[0].imag)])
 
 
-def offset(chain, d):
-    """The path of the centre of a circle of radius d that rolls along the air side; it never cuts into the chain."""
+def offset(chain, d, lost=None):
+    """The path of the centre of a circle of radius d that rolls along the air side; it never cuts into the chain.
+
+    Where not even _bridge() finds the way, the path passes outside, and both ends of the spot go into the list `lost`."""
     if d < 1e-9:
         return chain
     raw, last = [], None
@@ -149,26 +153,96 @@ def offset(chain, d):
                 start = None
         if start is not None:
             out.append(cut(s, start, 1))
-    if not out or any(abs(s.b - t.a) > 1e-4 for s, t in zip(out, out[1:])):
+    if not out:
         raise ValueError("the profile cannot be offset by the nose radius")
-    return out
+
+    def clear(p):
+        return min(distance(c, p) for c in chain) > d - 1e-4
+
+    for i, s in enumerate(out):                                             # an end that a missed crossing left too near
+        u, v = (0 if clear(s.a) else _limit(s, 0, clear)), (1 if clear(s.b) else _limit(s, 1, clear))
+        if (u, v) != (0, 1):
+            out[i] = cut(s, u, v)
+    path = out[:1]
+    for s in out[1:]:
+        last, gap = path[-1], abs(path[-1].b - s.a)
+        if gap <= 1e-4:
+            path.append(s)
+        elif gap < 2e-3 and length(last) > 2 * gap:                         # two segments that are tangent but for a hair
+            path[-1:] = [last._replace(b=s.a), s]
+        elif gap < 2e-3 and length(s) > 2 * gap:
+            path.append(s._replace(a=last.b))
+        else:
+            way = _bridge(solid, d, last.b, s.a)
+            if way is None:
+                way = _detour(solid, d, last.b, s.a)
+                if lost is not None:
+                    lost.append((last.b, s.a))
+            path += [Seg(p, q, tag=last.tag) for p, q in zip(way, way[1:]) if abs(q - p) > 1e-5]
+            path.append(s)
+    return path
+
+
+def _limit(s, end, clear):
+    """The parameter next to a bad end of s from which on it is clear, looking from its middle, which is."""
+    good, bad = 0.5, end
+    for _ in range(30):
+        mid = (good + bad) / 2
+        good, bad = (mid, bad) if clear(at(s, mid)) else (good, mid)
+    return good
+
+
+def _detour(solid, d, p, q):
+    """From p out to the smallest x at which the way over to q is clear, and in again."""
+    near, x = solid.buffer(d - 1e-3), max(p.real, q.real)
+    while True:
+        way = [p, complex(x, p.imag), complex(x, q.imag), q]
+        if x > solid.bounds[2] + d or not shapely.LineString([(z.real, z.imag) for z in way]).intersects(near):
+            return way
+        x += 0.1
+
+
+def _bridge(solid, d, p, q):
+    """Points from p to q along the edge of everything nearer than d to the material, or None if they are not on it."""
+    grown = solid.buffer(d, quad_segs=64)
+    if grown.geom_type != "Polygon":
+        return None
+    ring = shapely.LineString(grown.exterior.coords)
+    a, b = (shapely.Point(z.real, z.imag) for z in (p, q))
+    if max(ring.distance(a), ring.distance(b)) > 2e-3:
+        return None
+    u, v = ring.project(a), ring.project(b)
+    way = shapely.ops.substring(ring, u, v)
+    if way.length > ring.length / 2:                                        # the other way round, past the end of the ring
+        lo, hi = shapely.ops.substring(ring, max(u, v), ring.length), shapely.ops.substring(ring, 0, min(u, v))
+        rest = [*lo.coords, *hi.coords[1:]]
+        way = shapely.LineString(rest if u > v else rest[::-1])
+    return [p, *(complex(*z) for z in way.simplify(2e-4).coords[1:-1]), q]
 
 
 def shadow(chain, d, limit=None):
     """Fill what an edge leaning along d cannot reach: wherever the chain falls more steeply than d, follow d until the
-    chain comes back. If that is only beyond z = limit, stay level instead: the part behind is for the other side."""
-    def steep(t):
-        return cross(d, t) < -1e-7 and dot(d, t) > -0.5
+    chain comes back. If that is only beyond z = limit, stay level instead: the part behind is for the other side.
 
-    out, todo = [], list(chain)
+    Directions are counted on along the chain (0 = outwards, -90 degrees = along -Z), since the wall of a hollow that
+    leads back to the front is an overhang on the way up and an undercut on the way down, with one and the same heading."""
+    def winding(z):
+        angle = cmath.phase(z)
+        return angle - 2 * math.pi if angle > 0.75 * math.pi else angle
+
+    out, todo, steepest = [], list(chain), winding(d)
+    now, last = winding(heading(chain[0], 0)), heading(chain[0], 0)
     while todo:
         s = todo.pop(0)
-        if steep(heading(s, 0)):
+        begin = now + cmath.phase(heading(s, 0) / last)
+        finish = begin + s.turn * sweep(s) if s.turn else begin
+        if begin < steepest - 1e-7:
             u = 0
-        elif s.turn < 0 and steep(heading(s, 1)):
+        elif s.turn < 0 and finish < steepest - 1e-7:
             u = where(s, s.c + abs(s.a - s.c) * 1j * d)
         else:
             out.append(s)
+            now, last = finish, heading(s, 1)
             continue
         p, rest = at(s, u), [cut(s, u, 1), *todo]
         if u * length(s) > 1e-6:
@@ -183,14 +257,17 @@ def shadow(chain, d, limit=None):
             return [*out, ray]
         _, k, q = hit
         out.append(ray._replace(b=q))
+        now, last = winding(way), way / abs(way)
         tail = rest[k]._replace(a=q)
         todo = [tail] * (abs(tail.b - q) > 1e-5) + rest[k + 1:]
     return out
 
 
 def reachable(chain, lead, insert, limit):
-    """The chain as far as an insert gets without its flanks touching: both edges, 1 degree of air behind the nose."""
-    free, lead = math.radians(max(0, 179 - lead - insert)), math.radians(lead)
+    """The chain as far as an insert gets without its flanks touching: 1 degree of air at both edges, but square walls count
+    as reached by any insert with a lead angle of 90 degrees or more."""
+    free = math.radians(max(0, 179 - lead - insert))
+    lead = math.radians(max(90, lead - 1) if lead >= 90 else lead - 1)
     chain = shadow(chain, complex(-math.sin(free), -math.cos(free)), limit)
     return mirror(shadow(mirror(chain), complex(-math.sin(lead), -math.cos(lead))))
 
@@ -203,14 +280,30 @@ def upright(chain):
     return [s._replace(tag=chain[0].tag) if s.tag == "ray" else s for s in out] if same else chain
 
 
+def stand_off(own, after, gap):
+    """A groove that ends at a floor, with that end moved up by gap: (own, after); as it was if the floor is not level."""
+    i = next((i for i in reversed(range(len(own))) if not own[i].turn and abs(own[i].a.real - own[i].b.real) < 1e-6
+              and own[i].a.imag - own[i].b.imag > gap), None)
+    if i is None or not after or after[0].turn or abs(after[0].a.imag - after[0].b.imag) > 1e-6:
+        return own, after
+    return [*own[:i], own[i]._replace(b=own[i].b + 1j * gap), *shift(own[i + 1:], 1j * gap)], shift(after[:1], 1j * gap)
+
+
 def below(chain, z):
-    """The part of a chain after it first goes under z."""
+    """The part of a chain after it goes under z; at the largest x, if it does so more than once."""
+    if chain and chain[0].a.imag <= z and not any(s.b.imag > z for s in chain):
+        return chain
+    ways = [(chain[0].a.real, 0, 0)] if chain and chain[0].a.imag <= z else []
     for i, s in enumerate(chain):
-        if s.a.imag <= z:
-            return chain[i:]
-        if s.b.imag < z:
-            return [cut(s, _crossing(s, z), 1), *chain[i + 1:]]
-    return []
+        if s.a.imag > z > s.b.imag:
+            u = _crossing(s, z)
+            ways.append((at(s, u).real, i, u))
+        elif s.a.imag > z == s.b.imag and i + 1 < len(chain):
+            ways.append((s.b.real, i + 1, 0))
+    if not ways:
+        return []
+    _, i, u = max(ways, key=lambda w: w[0])
+    return [cut(chain[i], u, 1), *chain[i + 1:]]
 
 
 def above(chain, z):

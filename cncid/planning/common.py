@@ -9,6 +9,20 @@ from ..contracts import frames
 
 SIZES = yaml.safe_load((Path(__file__).parent / "stock.yaml").read_text(encoding="utf-8"))
 EPS = 1e-3
+FAULTS = (Exception,)          # whatever a description that does not hang together may lead to: it is caught, named and planned around
+
+
+def best_of(ways, key):
+    """The best of several ways to plan a part, each a function; one that breaks down on an odd description is left out."""
+    done, trouble = [], None
+    for way in ways:
+        try:
+            done.append(way())
+        except FAULTS as why:
+            trouble = why
+    if not done:
+        raise trouble
+    return max(done, key=key)
 
 
 def num(x):
@@ -80,6 +94,14 @@ class Failures:
         left = "of material is left"
         smooth = {e["reason"] for e in entries if left in e.get("reason", "") and e["type"] in ("surface_finish", "waterline_finish")}
         entries = [e for e in entries if e.get("reason") not in smooth or e["type"] in ("surface_finish", "waterline_finish")]     # clearing is not to blame
+        self.left = {}                                          # (feature, end): width for one more pass where clearing left material
+        for e in [e for e in entries if left in e.get("reason", "") and e["type"].startswith("area_") and e.get("dir") and abs(e["dir"][2]) > 0.999]:
+            fid = e["reason"].split(":")[0]
+            self.left[fid, e.get("front")] = min(self.left.get((fid, e.get("front")), 99), num(0.6 * (e.get("info") or {}).get("gap", 13.6)))
+        entries = [e for e in entries if left not in e.get("reason", "") or not e["type"].startswith("area_") or abs((e.get("dir") or [0, 0, 0])[2]) <= 0.999]
+        floor = "a flat floor needs an end mill"                # it was taken for a through hole; so the drill is not to blame
+        self.floored = {i for e in entries if floor in e.get("reason", "") for i in e["features"]}
+        entries = [e for e in entries if floor not in e.get("reason", "")]
         self.entries, self.other = [], []                       # other: the same operation once more with another tool comes first
         for e in entries:
             info, reason = {**(e.get("info") or {}), "dir": e.get("dir")}, e.get("reason", "")

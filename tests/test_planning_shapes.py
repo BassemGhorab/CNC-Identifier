@@ -14,7 +14,8 @@ from OCP.TopoDS import TopoDS
 import cad
 from cncid import features as recogniser
 from cncid import geometry, tooling
-from cncid.planning import failures, leftovers, make_plan
+from cncid.planning import failures, leftovers, make_plan, worth_trying
+from cncid.planning.live import Live
 from test_planning import verify
 
 DOWN, UP = (0, 0, -1), (0, 0, 1)
@@ -568,3 +569,171 @@ def test_a_countersink_in_the_floor_of_a_recess_waits_for_the_recess(tmp_path):
     sink = next(i for i, o in enumerate(ops) if o["name"] == "COUNTERSINK")
     room = [i for i, o in enumerate(ops) if o["setup"] == ops[sink]["setup"] and (o.get("dia", 0) > 70 or o["type"] in ("id_rough", "area_rough"))]
     assert room and min(room) < sink
+
+
+def test_a_bore_that_opens_below_the_rim_is_bored_through(tmp_path):
+    """The hub ends 2 mm below the end of the part; the half-section closes there with a line to the axis."""
+    ops = planned(cad.turned([(8, 0), (17, 0), (17, -20), (50, -20), (50, -42), (44, -42), (44, -30), (14, -30), (14, -40), (8, -40)]), tmp_path)
+    assert any(o["type"] == "drill" for o in ops)
+
+
+def test_an_odd_half_section_is_no_crash(tmp_path, monkeypatch):
+    """What cannot be turned is milled, and the plan says why."""
+    from cncid.planning import turning
+    data, features = _loaded(bar(profile=STEPPED), tmp_path)
+    monkeypatch.setattr(turning.Turning, "_outside", lambda self: max([]))
+    plan = make_plan(data, features)
+    assert plan["process"] == "milling" and "half-section cannot be used" in plan["reason"]
+
+
+def test_a_blind_bore_with_the_cone_of_a_drill_is_drilled(tmp_path):
+    tip = 3 / math.tan(math.radians(59))
+    ops = planned(cad.turned([(4.4, 0), (15, 0), (15, -90), (0, -90), (0, -46 - tip), (3, -46), (3, -12), (4.4, -12)]), tmp_path)
+    drills = [o for o in ops if o["type"] == "drill"]
+    assert [o["dia"] for o in drills] == [6] and drills[0]["bottom"] == -46 and not any(o["type"] == "chamfer_mill" for o in ops)
+
+
+def test_deep_round_holes_are_drilled_and_only_their_floor_is_milled(tmp_path):
+    data, features = _loaded(block(cad.drill(11, (0, 0, 0), DOWN, 45), cad.drill(20, (30, 0, 0), DOWN, 12), h=55), tmp_path)
+    plan = make_plan(data, features)
+    deep = next(f["id"] for f in features["features"] if f["type"] == "hole" and f["dia"] == 11)
+    drill, floor = (next(o for o in plan["operations"] if o["type"] == t and deep in o["features"]) for t in ("drill", "bore_mill"))
+    assert floor["info"]["drilled"] == drill["dia"] == 11 and floor["bottom"] == -45 and floor["top"] == drill["bottom"] > -45
+    shallow = [o for o in plan["operations"] if deep not in o["features"] and o["type"] in ("drill", "bore_mill")]
+    assert [(o["type"], "drilled" in o.get("info", {})) for o in shallow] == [("drill", False), ("bore_mill", False)]
+    again = make_plan(data, features, avoid=failures(plan, {"refused": [{"op": floor["id"], "reason": "no cutter reaches"}]}))
+    assert not any("drilled" in o.get("info", {}) for o in again["operations"])
+
+
+def test_a_long_bore_too_wide_for_a_drill_is_bored_from_both_ends(tmp_path):
+    ops = planned(cad.turned([(20.5, 0), (45, 0), (45, -186), (20.5, -186)]), tmp_path)
+    finish = [o for o in ops if o["type"] == "id_finish"]
+    assert {o["setup"] for o in finish} == {1, 2} and all(abs(o["z_range"][0] - o["z_range"][1]) < 97 for o in finish)
+
+
+def test_a_step_that_ends_in_the_cone_of_a_drill_is_drilled(tmp_path):
+    cone_ = 0.75 / math.tan(math.radians(59))
+    ops = planned(cad.turned([(2.25, 0), (8, 0), (8, -66), (3, -66), (3, -28), (2.25, -28 + cone_)]), tmp_path)
+    assert 6 in {o["dia"] for o in ops if o["type"] == "drill"} and not any(o["type"] == "bore_mill" for o in ops)
+
+
+def test_the_way_between_a_boss_and_a_fence_gets_a_cutter_that_fits(tmp_path):
+    shape = cad.fuse(cad.box(-60, 60, -45, 45, -40, -30), cad.box(-60, 60, 22, 45, -31, 0), cad.turned([(0, -22), (12, -22), (12, -31), (0, -31)]))
+    gaps = [o["info"]["gap"] for o in planned(shape, tmp_path) if o["name"].startswith("AREA_REST") and "gap" in o.get("info", {})]
+    assert gaps and all(abs(g - 10) < 0.1 for g in gaps)
+
+
+def test_windows_through_both_walls_are_cut_one_by_one(tmp_path):
+    cage = cad.cut(cad.turned([(22, 0), (28, 0), (28, -60), (22, -60)]), cad.box(-40, 40, -10, 10, -45, -15))
+    solid, features = load("cage", tmp_path, cage)
+    plan = make_plan(solid.data, features)
+    cuts = [o for o in plan["operations"] if o["type"] == "pocket_finish"]
+    if any(f["type"] == "pocket" and f.get("through") for f in features["features"]):
+        assert len(cuts) == 2 and len({o["plane"]["C"] for o in cuts}) == 2 and all(o["top"] - o["bottom"] < 15 for o in cuts)
+
+
+def test_clearing_that_left_material_is_followed_by_a_smaller_cutter(tmp_path):
+    data, features = _loaded(block(cad.box(20, 51, -31, 31, -8, 1)), tmp_path)
+    plan = make_plan(data, features)
+    area = next(o for o in plan["operations"] if o["type"] == "area_finish")
+    fid = next(f["id"] for f in features["features"] if f["type"] == "step")
+    result = {"features": [{"id": fid, "passed": False, "note": "up to 1.0 mm of material is left"}], "collisions": []}
+    again = make_plan(data, features, avoid=leftovers(plan, result))
+    rest = [o for o in again["operations"] if o["name"].startswith("AREA_REST") and fid in o["features"]]
+    assert area and {o["type"] for o in rest} == {"area_rough", "area_finish"} and all(o["info"]["gap"] < 10 for o in rest)
+
+
+def test_a_long_hole_across_two_arms_is_drilled_through_each_from_its_own_side(tmp_path):
+    fork = cad.cut(cad.box(-100, 100, -30, 30, -30, 0), cad.box(-80, 80, -10, 31, -31, 1), cad.drill(8, (100, 20, -15), (-1, 0, 0), 200))
+    drills = [o for o in planned(fork, tmp_path) if o["type"] == "drill"]
+    assert len(drills) == 2 and len({o["plane"]["C"] for o in drills}) == 2 and all(20 < o["top"] - o["bottom"] < 21 for o in drills)
+
+
+def test_barbs_are_turned_with_a_left_hand_tool_in_one_go(tmp_path):
+    barbs = [(6, 0), (9, 0), (11, -10), (9, -10), (11, -20), (9, -20), (11, -30), (9, -30), (9, -40), (18, -40), (18, -55), (6, -55)]
+    ops = planned(cad.turned(barbs), tmp_path)
+    left = [o for o in ops if o.get("info", {}).get("hand") == "left"]
+    assert [o["type"] for o in left] == ["od_rough", "od_finish"] and all(o["z_range"] == [-30, -10] for o in left)
+    assert ops.index(left[0]) > max(ops.index(o) for o in ops if o["type"] == "od_groove")
+    assert "hand" not in str([o for o in planned(cad.turned([(0, 0), (20, 0), (20, -20), (15, -20), (15, -30), (20, -30), (20, -50), (0, -50)]), tmp_path)])
+
+
+def test_a_drawn_drill_cone_names_its_angle(tmp_path):
+    deep = cad.fuse(cad.drill(9, (0, 0, 0), DOWN, 15), cone((0, 0, -15), 4.5, 0, 4.5 / math.tan(math.radians(59))))
+    drill = next(o for o in planned(block(deep, h=30), tmp_path) if o["type"] == "drill")
+    assert abs(drill["info"]["point"] - 118) < 0.1
+
+
+def test_a_feature_that_makes_the_planner_throw_is_left_out_alone(tmp_path, monkeypatch):
+    data, features = _loaded(block(cad.drill(6, (0, 0, 0), DOWN, 20), cad.drill(9, (30, 0, 0), DOWN, 20)), tmp_path)
+    whole, bad = Live.hole, next(f["id"] for f in features["features"] if f.get("dia") == 9)
+
+    def hole(self, f, n):
+        if f["id"] == bad:
+            raise IndexError("odd")
+        return whole(self, f, n)
+    monkeypatch.setattr(Live, "hole", hole)
+    plan = make_plan(data, features)
+    assert [n["feature"] for n in plan["not_planned"]] == [bad] and any(o.get("dia") == 6 for o in plan["operations"])
+
+
+def test_another_main_axis_is_only_worth_it_if_the_lost_feature_is_cut_another_way_there(tmp_path):
+    shape = block(cad.drill(6, (0, 0, 0), DOWN, 20), cad.box(20, 30, -31, 31, -8, 1))
+    first, features = load("made", tmp_path, shape)
+    other = geometry.load(tmp_path / "made.stp", axis="X")
+    seen, plan = recogniser.recognise(other), make_plan(first.data, features)
+
+    def result(kind, safe=True):
+        return {"part": first.data, "features": features, "plan": plan, "verify": {"safe": safe, "features": [
+            {"id": f["id"], "passed": f["type"] != kind} for f in features["features"]]}}
+    assert not worth_trying(result("hole"), other.data, seen) and worth_trying(result("hole", safe=False), other.data, seen)
+
+
+def test_a_square_flange_gets_its_shape_before_a_hole_goes_into_its_side(tmp_path):
+    """Both in setup 1 where the hub is too short to hold the part beside a tool that lies flat."""
+    disc = cad.cut(cad.turned([(12, 0), (20, 0), (20, -14), (45, -14), (45, -26), (12, -26)]), outside(32, -30, -10))
+    ops = planned(cad.cut(disc, cad.drill(5, (32, 0, -20), (-1, 0, 0), 20)), tmp_path)
+    side = next(k for k, o in enumerate(ops) if o["type"] == "drill" and o["plane"]["B"] == 90)
+    rim = [k for k, o in enumerate(ops) if o["type"] == "area_finish"]
+    assert rim and max(rim) < side
+
+
+def test_a_long_square_shank_is_milled_from_the_side(tmp_path):
+    shank = cad.cut(cad.turned([(0, 0), (10, 0), (10, -40), (14, -40), (14, -90), (30, -90), (30, -170), (0, -170)]), outside(22, -171, -90))
+    areas = [o for o in planned(shank, tmp_path) if o["type"] == "area_finish"]
+    assert areas and all(o["plane"]["B"] == 90 for o in areas)
+
+
+def test_a_ring_recess_with_a_steep_wall_is_cut_round_and_round(tmp_path):
+    """The high cone first, then the rounding at its foot; no ball that crosses the ring in rows."""
+    rim = [(0, 0), (12, 0), (12, -30), (40, -30), (42, -4), (50, -4), (50, -45), (0, -45)]
+    wheel = edges(cad.turned(rim), 4, lambda x, y, z: abs(z + 30) < 0.01 and abs(math.hypot(x, y) - 40) < 0.01, BRepFilletAPI_MakeFillet)
+    data, features = _loaded(wheel, tmp_path)
+    ops = make_plan(data, features)["operations"]
+    if any(f["type"] == "freeform_surface" for f in features["features"]):
+        names = [o["name"] for o in ops]
+        assert "SURFACE_FINISH" not in names and names.index("WALL_FINISH") < names.index("FOOT_FINISH")
+        assert next(o for o in ops if o["name"] == "FOOT_FINISH")["top"] > -27
+
+
+def test_a_wide_hollow_edge_of_a_bore_is_roughed_first(tmp_path):
+    ops = planned(cad.turned([(6, 0), (45, 0), (45, -50), (30, -50), (6, -35)]), tmp_path)
+    assert [o["type"] for o in ops if o["type"] in ("id_rough", "id_finish")] == ["id_rough", "id_finish"]
+
+
+def test_a_hole_that_leaves_a_floor_on_one_side_gets_an_end_mill(tmp_path):
+    """Taken for a through hole, until Milling finds that the point of the drill would cut into the part."""
+    data, features = _loaded(block(cad.drill(9, (0, 0, 0), DOWN, 20)), tmp_path)
+    plan = make_plan(data, features)
+    drill = next(o for o in plan["operations"] if o["type"] == "drill")
+    why = "the point of the drill would cut into the part, at height 4 of a hole that is 9 mm wide; a flat floor needs an end mill"
+    again = make_plan(data, features, avoid=failures(plan, {"refused": [{"op": drill["id"], "reason": why}]}))
+    mine = [o for o in again["operations"] if set(o["features"]) & set(drill["features"])]
+    assert [o["type"] for o in mine] == ["drill", "bore_mill"] and mine[1]["bottom"] == -20 < mine[0]["bottom"]
+
+
+def test_the_rounded_mouth_of_a_drilled_hole_on_the_axis_is_turned(tmp_path):
+    hole = cad.fuse(cad.drill(18, (0, 0, 0), DOWN, 20), cone((0, 0, -20), 9, 0, 9 / math.tan(math.radians(59))))
+    shape = edges(bar(hole), 1, lambda x, y, z: abs(z) < 0.01 and abs(math.hypot(x, y) - 9) < 0.01, BRepFilletAPI_MakeFillet)
+    ops = planned(shape, tmp_path)
+    assert any(o["type"] == "id_finish" for o in ops) and not any(o["type"] == "surface_finish" for o in ops)

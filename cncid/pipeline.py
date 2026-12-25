@@ -79,17 +79,20 @@ def toolpath(part, features, plan, tools, solid=None):
 ROUNDS = 3                                                  # how often the Planner may look for another way
 
 
-def attempt(stp, axis, material, tap, say=lambda text: None):
+def attempt(stp, axis, material, tap, say=lambda text: None, first=None):
     """Every stage in memory, for one orientation.
 
     When an operation gets no tool or no toolpath, the Planner is told and plans again another way; the round that loses
-    the least is kept and verified.
+    the least is kept and verified. With the result of the `first` orientation: None when this one cannot do better.
     """
     from . import features as features_stage
     from . import geometry, planning, tooling, verify
     solid = geometry.load(stp, axis=axis)
     part = c.check("part", solid.data)
     feats = c.check("features", features_stage.recognise(solid))
+    if first and not planning.worth_trying(first, part, feats):
+        say("what is left cannot be reached that way either")
+        return None
 
     def round_of(avoid):
         plan = c.check("plan", planning.make_plan(part, feats, material=material, tap=tap, avoid=avoid))
@@ -163,7 +166,7 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False, say=l
         if second:
             say("not complete this way up: trying the second choice of the main axis")
             try:
-                other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap, say)
+                other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap, say, first=result)
             except Exception:
                 pass                                        # the first orientation stands
         if other and (result is None or _rank(other) > _rank(result)):

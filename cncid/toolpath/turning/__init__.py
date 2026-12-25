@@ -37,7 +37,7 @@ def _run(op, assignment, tool, job, stock):
     if job["features"].get("turned_profile", {}).get("inner" if work.inside else "outer"):
         at = gouge(before, work.stock, work.profile())
         if at:
-            raise ValueError(f"operation {op['id']}: the path would cut into the finished part at x {abs(at.x):.2f} z {at.y:.2f}")
+            raise ValueError(f"operation {op['id']}: the path would cut into the finished part at {work.place(complex(at.x, at.y))}")
     if work.left:
         raise Incomplete(f"operation {op['id']}: {'; '.join(work.left)}", work)
     return work

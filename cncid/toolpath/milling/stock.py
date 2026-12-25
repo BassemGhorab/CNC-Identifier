@@ -95,7 +95,8 @@ class Material:
     def __init__(self, m, stock, outline, removed):
         """`removed`: [(plane_from_part, [(height, polygon)])] of the earlier operations; `outline` of a turned bar."""
         self.m, self.own, self.cache = np.asarray(m, float), Levels(), {}
-        self.state, self.now, self.stacks = 0, {}, {}                   # what is known until the operation cuts again
+        self.state, self.now = 0, {}                                    # sections as they are until the operation cuts again
+        self.known, self.seen = {}, 0                                   # height -> outline of all above it, and the cuts it knows of
         if "min" in stock:
             lo, hi = stock["min"], stock["max"]
             pts = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])], float)
@@ -145,7 +146,7 @@ class Material:
         if not self.own:
             return g
         if self.state != len(self.own.log):
-            self.state, self.now, self.stacks = len(self.own.log), {}, {}
+            self.state, self.now = len(self.own.log), {}
         gone = self.own.below(z)
         key = id(g), id(gone)                                           # both live as long as this state
         if key not in self.now:
@@ -170,29 +171,34 @@ class Material:
                 if g.is_empty:
                     break
                 g = g.difference(_across(a, levels, z, g))
+            shapely.prepare(g)
             self.cache[key] = g
         return self.cache[key]
 
     def above(self, z):
-        """Outline of all material above z. Of heights with the same section before the operation the lowest is enough: higher
-        up the operation has taken at least as much."""
-        lowest = {id(self._before(h)): h for h in self.heights(z, self.top)}
-        g = Polygon()
-        for h in lowest.values():                                       # falling: the upper part is mostly known already
-            part = self.section(h)
-            key = id(g) if not g.is_empty else None, id(part)
-            if key not in self.stacks:
-                self.stacks[key] = g.union(part) if not g.is_empty else part
-            g = self.stacks[key]
+        """Outline of all material above z. What an operation takes away at one height is gone at all heights above, too: so an
+        outline that is known already is only cut down by it, and only the heights below it are looked at."""
+        for h, gone in self.own.log[self.seen:]:
+            self.known = {k: g.difference(gone) for k, g in self.known.items() if k >= h}
+        self.seen = len(self.own.log)
+        start = min((k for k in self.known if k >= z), default=None)
+        # of heights with the same section before the operation the lowest is enough: higher up it has taken at least as much
+        lowest = {id(self._before(h)): h for h in self.heights(z, self.top if start is None else start)}
+        parts = [self.section(h) for h in lowest.values()] + ([] if start is None else [self.known[start]])
+        g = shapely.union_all(parts) if parts else Polygon()
+        self.known[z] = g
+        if len(self.known) > 20:                                        # a level asks for up to ten heights: two levels are enough
+            del self.known[next(iter(self.known))]
         return thick(g)
 
     def height(self, shape, floor=-math.inf):
         """Top of the material under a shape seen from the tool, or `floor` if there is none above it."""
-        last = None
-        for z in self.heights(max(floor, self.low), self.top):
-            if self.section(z).intersection(shape).area > 1e-3:
-                return float(last if last is not None and self.graded else z) + EPS
-            last = z
+        heights = self.heights(max(floor, self.low), self.top)
+        before = [self._before(z) for z in heights]
+        for i in np.flatnonzero(shapely.intersects(before, shape)) if heights else []:      # most slices are nowhere near
+            z, part = heights[i], before[i].intersection(shape)
+            if (part.difference(self.own.below(z)) if self.own else part).area > 1e-3:
+                return float(heights[i - 1] if i and self.graded else z) + EPS
         return float(floor if floor > -math.inf else self.low)
 
 

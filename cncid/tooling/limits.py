@@ -15,6 +15,8 @@ MISSES = 0.05               # mm: what a grooving insert may leave in a hollow o
 FLANK = 2.0                 # degrees between a falling profile and the flank behind the nose; with less, the path keeps off the wall
 SHARP_NOSE = 0.4            # largest fillet that may stay in a turned corner drawn sharp, CONTRACTS.md section 8
 RINGS = 0.9                 # largest tool for a milled bore, as a share of the bore: it has to go down on a helix
+FREE = 0.5                  # mm between a cutter and the drilled hole it goes down in
+NECK = 0.2                  # mm between the neck of a slotting cutter and the edge of its groove
 SHAPES = {"rough": {"CNMG": 1.0, "CCMT": 1.0, "DNMG": 0.45, "DCMT": 0.6, "VNMG": 0.2},
           "finish": {"DNMG": 1.0, "DCMT": 1.0, "CCMT": 0.8, "VNMG": 0.45, "SOLID": 0.8}}
 KINDS = {
@@ -54,6 +56,8 @@ class Job:
         self.fs = [f for f in features["features"] if f["id"] in op["features"]]
         self.kinds, self.refuse, self.advice, self.pitch = list(KINDS[self.type]), None, "", None
         self.rest = op["name"].upper().startswith("AREA_REST")              # only what the first area operation could not reach
+        self.drilled = None                                                 # size of the drilled hole whose floor this operation squares
+        self.bore_groove = None                                             # (narrowest way in, height and depth) of a groove inside a hole
         self.fine = False                                                   # may it be one of the smallest noses, that are weak?
         self.loose = self.tight_places = False                              # material may stay where the cutter is too wide
         self.extra = []                                                     # notes that hold for any tool
@@ -75,9 +79,9 @@ class Job:
         if self.type.startswith("id_"):
             self._pilot(plan, features)
         if self.type.endswith("groove"):
-            self.grooves = sizes = [needs.Groove(f, features) for f in self.fs if f["type"].endswith("groove")]
+            self.grooves = sizes = [needs.Groove(f, features, turned=m[2][2] < 0) for f in self.fs if f["type"].endswith("groove")]
             if op.get("info", {}).get("recess") and len(sizes) < len(self.fs):              # a hollow made of steps, tapers and faces
-                sizes.append(needs.Groove(None, features, op))
+                sizes.append(needs.Groove(None, features, op, m[2][2] < 0))
             self.width = min((g.width for g in sizes if g.width), default=None)
             self.depth = max((g.depth for g in sizes if g.depth), default=None)
             self.round = min((g.round for g in sizes if g.round), default=None)   # a round floor needs a full-radius insert
@@ -129,6 +133,10 @@ class Job:
         if "top" not in op or "bottom" not in op:
             self.refuse = "The operation has no top and bottom, so its depth is not known."
             return
+        self.drilled = op.get("info", {}).get("drilled") if self.type == "bore_mill" else None
+        if self.drilled:                                                    # it cuts at the foot of a drilled hole, but the whole tool goes in from the mouth
+            mouths = [op["info"]["mouth"]] if "mouth" in op["info"] else [float(frames.point(view, p)[2]) for f in self.fs for p in f.get("at", [])]
+            op = self.op = {**op, "top": max([op["top"], *mouths])}
         self.depth = round(float(op["top"] - op["bottom"]), 4)
         self.dia = op.get("dia") or self.first("dia")
         holes = self.type in ("drill", "ream", "tap", "spot_drill", "bore_mill")
@@ -154,7 +162,7 @@ class Job:
             foot = next((f["floor_r"] for f in self.fs if f["type"] == "hole" and f.get("floor_r") and not f.get("through")
                          and abs(f["dia"] - (self.dia or 0)) < 1e-3), 0)
             self.floor = op.get("info", {}).get("floor_r", foot)
-            self.kinds = ["bull_mill"] if self.floor > 0 else ["end_mill"]
+            self.kinds = ["bull_mill"] if self.floor > 0 else ["end_mill", "drill"] if self.drilled else ["end_mill"]
         # the faces a ball is to follow, and the tightest hollow among them
         self.follows = op.get("info", {}).get("faces") if self.type == "surface_finish" else None
         hollows = [g.get("minor_radius", 0) if g["surface"] == "torus" else g["radius"] for g in part["faces"]
@@ -171,6 +179,8 @@ class Job:
             self.refuse = "The diameter of the hole is not known."
         if self.type.startswith("pocket") and self.corner is None and not self.walls:
             self.refuse = "The corner radius of the pocket is not known."
+        elif self.type == "t_slot_mill" and op.get("info", {}).get("groove"):
+            self._bore_groove(features)
         elif self.type in ("slot_mill", "t_slot_mill"):
             self._t_slot(plan)
         elif self.type == "chamfer_mill":
@@ -222,6 +232,17 @@ class Job:
         self.tight_places = self.sharp = True
         self._compromise()
         return True
+
+    def _bore_groove(self, features):
+        """A groove in the wall of a hole: the cutter goes down the middle, out into the wall and once round."""
+        info, f = self.op["info"], self.fs[0]
+        way = info.get("hole_dia") or next((p["dia"] for p in features["features"] if p["id"] == f.get("parent") and "dia" in p), None)
+        if not self.dia or not way or not len(self.spots):
+            self.refuse = "The size or the place of the groove in the hole is not known."
+            return
+        mouths = [float(frames.point(self.view, p)[2]) for g in features["features"] if g["id"] == f.get("parent") for p in g.get("at", [])]
+        self.bore_groove = way, round(self.depth, 4), round(max(f.get("depth", 0), (self.dia - way) / 2), 4)
+        self.depth = round(float(max([self.op["top"], info.get("mouth", self.op["top"]), *mouths]) - self.op["bottom"]), 4)
 
     def _t_slot(self, plan):
         f = next((f for f in self.fs if f["type"] == "t_slot"), None)
@@ -277,7 +298,13 @@ class Job:
         if self.type == "face_turn":
             return "face" in info["uses"]
         if self.type in ("od_rough", "od_finish", "id_rough", "id_finish"):
+            if info.get("hand") != self.op.get("info", {}).get("hand"):
+                return False
             return self.type[3:] in info["uses"] and info["shape"] in SHAPES[self.type[3:]] and (self.fine or t["nose_r"] > info.get("fine", 0))
+        if t["kind"] == "t_slot_cutter" and info.get("ring") and not self.bore_groove:
+            return False
+        if t["kind"] == "drill" and bool(info.get("flat")) != (self.type == "bore_mill"):
+            return False
         if self.type == "chamfer_mill" and info.get("plunge_only"):
             return bool(self.csink)
         if self.type.endswith("groove") and bool(info.get("round")) != bool(self.round):
@@ -368,9 +395,15 @@ class Job:
                     *self._holder(t, self._path(r), deep, tip=deep - low)]
         out = [over(self.depth, reach, f"reaches {reach:g} mm and the cut is {self.depth:g} mm deep") if self.type != "chamfer_mill" else None]
         if self.type == "bore_mill":
+            size = over(dia, RINGS * (self.dia - 2 * self.wall), f"is too big to go down on a helix in a {self.dia:g} mm bore")
+            if self.drilled:
+                size = over(dia, min(self.drilled, self.dia - 2 * self.wall) - FREE, f"is too big to go down freely in the drilled {self.drilled:g} mm hole")
+                if self._plunges(t):
+                    size = None
+                elif t["kind"] == "drill":
+                    size = 10 + abs(dia - self.drilled), f"is {dia:g} mm and the drilled hole is {self.drilled:g} mm"
             return [*out, (1 + abs(corner - self.floor), f"has a corner radius of {corner:g} mm and the floor has {self.floor:g} mm")
-                    if not self._foot(corner) else None, over(dia, RINGS * (self.dia - 2 * self.wall), f"is too big to go down on a helix in a {self.dia:g} mm bore"),
-                    *self._holder(t, self.spots, self.depth)]
+                    if not self._foot(corner) else None, size, *self._holder(t, self.spots, self.depth)]
         if self.type == "chamfer_mill":
             room = ((0.9 if self.csink else 1) * dia - t["tip_dia"]) / 2    # a countersink wider than the cutter is circled
             bad = abs(t["point_angle"] - self.angle) > 0.5
@@ -385,6 +418,14 @@ class Job:
                 return [*out, over(t["tip_dia"], self.mouth, f"has a {t['tip_dia']:g} mm tip, which does not go into the {self.mouth:g} mm hole"),
                         over(deep, self.bottom, f"has its tip {deep:g} mm deep for this rim and the hole ends at {self.bottom or 0:g} mm"),
                         *self._holder(t, self.spots, deep, tip=deep - self.depth)]
+        elif self.bore_groove:
+            way, high, deep = self.bore_groove
+            w = np.linspace(0, math.tau, 36, endpoint=False)
+            ring = np.concatenate([c + (self.dia - dia) / 2 * np.stack([np.cos(w), np.sin(w)], 1) for c in self.spots])
+            return [*out, over(t["width"], high, f"is {t['width']:g} mm wide and the groove is {high:g} mm"),
+                    over(dia, way - FREE, f"is {dia:g} mm wide, too wide to go down the {way:g} mm hole"),
+                    over(deep + NECK, (dia - t["neck_dia"]) / 2, f"cuts {(dia - t['neck_dia']) / 2 - NECK:g} mm deep beside its neck and the groove is {deep:g} mm deep"),
+                    *self._holder(t, ring, self.depth)]
         elif self.head:
             head, neck = self.head
             side, play = (head - dia) / 2, (neck - t["neck_dia"]) / 2
@@ -400,6 +441,10 @@ class Job:
             elif not self._foot(corner) and not (self.type.endswith("rough") and corner > fl > 0):
                 out.append((1 + abs(corner - fl), f"has a corner radius of {corner:g} mm and the floor has {fl:g} mm"))
         return [*out, self._corner(r, dia), *self._holder(t, self._path(r), self.depth)]
+
+    def _plunges(self, t):
+        """Just as wide as the drilled hole and cutting to its centre: straight down it takes out the cone. HSS ones may have a centre hole."""
+        return self.drilled and abs(t["dia"] - self.drilled) < 1e-3 and abs(self.dia - self.drilled) < 1e-3 and not self.wall and not t["info"].get("hss")
 
     def _foot(self, corner):
         """Does the corner of the cutter fit the radius at the foot of the wall? A smaller one would cut into it."""
@@ -461,10 +506,18 @@ class Job:
             return t["width"] ** 1.5 * (0.6 if "DEEP" in t["catalogue"] else 1) * self._room(t) * (0.05 if misses else 1)
         if t["kind"].startswith("thread"):
             return self._room(t)
+        if self.drilled and self._plunges(t):                               # second choice: it rubs along the wall. A flat drill is the third
+            return (1e-6 if t["kind"] == "end_mill" else 1e-9) / t["stickout"] ** 3
         if t["kind"] in ("drill", "spot_drill"):
-            return 1 + 1e-3 / t["flute_len"] if t["kind"] == "drill" else 1 / abs(t["dia"] - (self.dia or 10) - 0.5)
+            if t["kind"] == "spot_drill":
+                return 1 / abs(t["dia"] - (self.dia or 10) - 0.5)
+            point = self.op.get("info", {}).get("point")                    # the cone drawn at the end of the hole: the nearest point leaves least of it
+            return (1 + 1e-3 / t["flute_len"]) * math.exp(-abs(t["point_angle"] - point) / 5 if point else 0)
         if t["kind"] == "face_mill":
             return 1 / self.passes(t) - t["dia"] * 1e-4                      # fewest passes, then the smallest
+        if self.bore_groove:                                                # few times round, about 0.7 of the hole across, carbide before HSS, then the thickest
+            way, high, _ = self.bore_groove
+            return math.exp(-abs(math.log(t["dia"] / (0.7 * way)))) / math.ceil(high / t["width"] - 1e-6) * (0.7 if info.get("hss") else 1) * (1 + 0.01 * t["width"])
         if t["kind"] == "t_slot_cutter":
             return t["dia"]
         if t["kind"] in ("reamer", "tap", "chamfer_mill"):
@@ -503,7 +556,8 @@ class Job:
             return "Stiff 80 degree insert, usual for facing"
         if kind in ("turn_od", "turn_id"):
             p = self.profile
-            text = f"{t['insert_angle']:g} degree insert, nose {t['nose_r']:g} mm"
+            text = f"{'Left-hand ' if info.get('hand') else ''}{t['insert_angle']:g} degree insert, nose {t['nose_r']:g} mm"
+            text += ", feeds from the chuck to the free end" if info.get("hand") else ""
             text += f" inside the {p.fillet:g} mm fillet" if p.fillet else ""
             text += f", clears the {p.slope:g} degree fall of the profile" if p.slope else ""
             text += f", passes under the higher place in front of the cut, {self.ahead:g} degrees behind its nose" if self.ahead > p.slope else ""
@@ -518,7 +572,7 @@ class Job:
             return f"Narrowest blade that reaches {self.depth:g} mm to the centre"
         if kind.startswith("thread") or kind == "tap":
             return f"Fits the {self.pitch:g} mm pitch" + (f" of M{self.dia:g}" if self.dia else "")
-        if kind in ("drill", "reamer"):
+        if kind in ("drill", "reamer") and not info.get("flat"):
             return f"Size of the hole, long enough for {self.depth:g} mm" + (f" ({info['standard']})" if "standard" in info else "")
         if kind == "spot_drill":
             return "90 degree point, wide enough for the spot"
@@ -529,11 +583,18 @@ class Job:
             if self.csink:
                 return f"{t['point_angle']:g} degree point for the {self.csink:g} mm countersink of a {self.mouth:g} mm hole"
             return f"{t['point_angle']:g} degree point, edge long enough for {self.chamfer:g} mm"
+        if self.bore_groove:
+            way, high, deep = self.bore_groove
+            n = math.ceil(high / t["width"] - 1e-6)
+            return (f"Goes down the {way:g} mm hole and cuts the {high:g} mm wide groove in {n} round{'s' if n > 1 else ''}; its {t['neck_dia']:g} mm neck "
+                    f"leaves room for {deep:g} mm of depth")
         if kind == "t_slot_cutter":
             return f"Fills the {self.head[0]:g} mm head and its {t['neck_dia']:g} mm neck passes the {self.head[1]:g} mm slot"
         text = f"D{t['dia']:g}"
         if self.type == "bore_mill":
-            text += f" can go down on a helix in the {self.dia:g} mm bore" + (f", has its R{self.floor:g} floor radius" if self.floor else "")
+            text += (f" goes straight down the drilled {self.drilled:g} mm hole and squares its floor" if self._plunges(t) else
+                     f" goes down freely in the drilled {self.drilled:g} mm hole and mills its floor" if self.drilled else
+                     f" can go down on a helix in the {self.dia:g} mm bore") + (f", has its R{self.floor:g} floor radius" if self.floor else "")
         elif self.edge:
             text += f" ball rolls over the {self.edge:g} mm rounding" + (f" and fits its {self.corner:g} mm inner corners" if self.corner else "")
         elif self.follows:

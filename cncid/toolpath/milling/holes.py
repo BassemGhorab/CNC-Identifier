@@ -75,9 +75,32 @@ def helix(path, centre, start, z, pitch):
     return a
 
 
+def _drilled(s, c, wide, bottom):
+    """Down to which height a bore that the plan calls drilled is really free at its full width; None if it is not."""
+    if s.op.get("info", {}).get("drilled", 0) / 2 < wide - 0.02:
+        return None
+    free = s.stock.height(Point(c.real, c.imag).buffer(wide - 0.05), bottom)
+    return max(free, s.op["top"]) if free < s.op["top"] + 0.1 else None
+
+
+def _square_the_floor(s, path):
+    """An end mill of just the size of the drilled hole: straight down, through the cone, and up again. It slides along the wall
+    from the mouth on, so all of that goes at feed; its flutes or a slimmer neck have to reach up to the mouth."""
+    for c in s.holes():
+        if s.view is not None and bites(s, Point(c.real, c.imag).buffer(1e-3), s.bottom):
+            raise ValueError(f"operation {s.op['id']}: the cutter would cut into the part at the foot of the bore near X{c.real:.1f} Y{c.imag:.1f} "
+                             "of its plane")
+        mouth = s.stock.height(Point(c.real, c.imag).buffer(s.r + 0.05), s.bottom) + 0.5
+        path.down(c, s.bottom, mouth)
+        path.line(z=mouth)
+        s.removed(s.bottom, Point(c.real, c.imag).buffer(s.r - 0.01))
+
+
 def bore_mill(s, path):
     leave, flat = s.op.get("leave", {}), s.r - s.tool.get("corner_r", 0)
     r = s.op["dia"] / 2 - s.r - leave.get("wall", 0)
+    if abs(r) < 0.01 and all(_drilled(s, c, s.r, s.bottom) is not None for c in s.holes()):
+        return _square_the_floor(s, path)
     if r < 0.01:
         raise ValueError(f"operation {s.op['id']}: a {s.tool['dia']} mm cutter cannot mill a {s.op['dia']} mm bore")
     bottom = s.bottom + leave.get("floor", 0)
@@ -89,8 +112,11 @@ def bore_mill(s, path):
                              "of its plane")
         for k in range(turns):                              # from the inside out, so that no core is left
             rk = r - (turns - 1 - k) * step
-            top = s.stock.height(Point(c.real, c.imag).buffer(r + s.r), bottom) + 0.5
-            path.down(c, top, top)
+            top = clear = s.stock.height(Point(c.real, c.imag).buffer(r + s.r), bottom) + 0.5
+            hole = _drilled(s, c, r + s.r, bottom)
+            if hole is not None and r > 0.1 and hole + 1.0 < top:       # only the cone of the drill is left: down the middle, the last bit at feed
+                top, clear = hole + 0.3, hole + 1.0
+            path.down(c, top, clear)
             path.line(c + rk)
             pitch = min(s.a.get("depth_of_cut", s.r), max(0.2, 2 * math.pi * rk * math.tan(math.radians(5))))
             end = helix(path, c, c + rk, bottom, pitch)

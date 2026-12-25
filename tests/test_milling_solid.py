@@ -14,7 +14,7 @@ from test_milling import EM10, Sim, circle, cloud, job_for, milled, records_of, 
 from cncid import contracts as c
 from cncid import features, geometry, pipeline, planning, tooling, verify
 from cncid.toolpath import milling
-from cncid.toolpath.milling import curves, solid, surface
+from cncid.toolpath.milling import curves, solid, stock, surface
 
 SAMPLES = Path(__file__).parent.parent / "samples/parts"
 DRILL = {"t": 2, "catalogue": "d", "kind": "drill", "name": "D8", "dia": 8, "point_angle": 118}
@@ -851,3 +851,178 @@ def test_last_bit_beside_sloping_stock_goes_at_feed(plane, feed):
     m = list(moves(records_of(job)))
     downs = [(q["p"][2], n["p"][2], n["rec"]) for p, q, n in zip(m, m[1:], m[2:]) if q["rec"] == "rapid" and q["p"][2] < p["p"][2] - 1e-6]
     assert downs and all((rec == "line" and z == pytest.approx(to + 0.5, abs=1e-3)) if feed else z == pytest.approx(to, abs=2e-3) for z, to, rec in downs)
+
+
+@pytest.mark.parametrize("drilled", [True, False])
+def test_flat_floor_of_a_drilled_bore_begins_just_above_the_cone(drilled):
+    """Hole of 11, 49 deep: only the cone of the drill is left. If the drill was refused, the whole bore has to be milled."""
+    part = cad.cut(cad.box(-20, 20, -20, 20, -60, 0), cad.drill(11, (0, 0, 0), (0, 0, -1), 49))
+    drill = {**DRILL, "t": 1, "dia": 11, "flute_len": 70, "stickout": 80, "shank_dia": 11}
+    mill = {**EM10, "t": 2, "flute_len": 50, "shank_dia": 10, "stickout": 60, "holder_dia": 28}
+    job = with_solid(part, job_for(["drill", "bore_mill"], {"type": "hole", "at": [[0, 0, 0]], "dir": [0, 0, -1]}, ([-20, -20, -60], [20, 20, 0]), tools=[drill, mill], bottom=-49))
+    a, b = job["plan"]["operations"]
+    a.update(bottom=-45.7)
+    b.update(top=-45.7, dia=11, info={"drilled": 11, "mouth": 0})
+    if not drilled:
+        job["plan"]["operations"].pop(0)
+        job["tools"]["assignments"].pop(0)
+    m = list(moves(records_of(job), 2))
+    low = min(r["p"][2] for r in m if r["rec"] == "rapid")
+    assert low == pytest.approx(-44.7 if drilled else 0.5, abs=1e-3) and min(r["p"][2] for r in m) == -49
+    assert all(math.hypot(*r["p"][:2]) < 1e-6 for r in m if r["rec"] == "rapid")            # down and up along the middle
+    assert (len(m) < 60) == drilled
+
+
+@pytest.mark.parametrize("steep", [(-0.0, -3.6), None])
+def test_waterline_around_the_steep_rim_of_a_socket_leaves_the_rest_to_the_ball(steep):
+    """Half a ball of radius 9, open upwards. The end mill goes round inside it, with no floor below; the ball cuts what is lower."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
+    from OCP.gp import gp_Pnt
+    part = cad.cut(cad.box(-20, 20, -20, 20, -30, 0), BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 0), 9).Shape())
+    face = _face(part, "Sphere")
+    ball, mill = {**BALL, "dia": 12, "corner_r": 6}, {**EM10, "t": 2, "dia": 12}
+    job = with_solid(part, job_for(["surface_finish"] + ["waterline_finish"] * bool(steep), {"type": "freeform_surface", "faces": [face]},
+                                   ([-20, -20, -30], [20, 20, 0]), tools=[ball, mill][:2 if steep else 1], bottom=-9))
+    if steep:
+        job["plan"]["operations"][1].update(top=steep[0], bottom=steep[1], info={"faces": [face]})
+    records = records_of(job)
+    assert min(r["p"][2] for r in moves(records, 1)) == pytest.approx(-9, abs=0.02)
+    if steep:
+        z = [r["p"][2] for r in moves(records, 2) if r["rec"] in ("line", "arc")]
+        assert min(z) == -3.6 and max(z) > -0.5
+        for a, r in zip(moves(records, 2), list(moves(records, 2))[1:]):        # inside the socket: the rim of the tip on the sphere
+            assert math.hypot(*r["p"][:2]) < 3.01
+            if r["rec"] == "arc" and math.hypot(*r["centre"]) < 0.01:
+                assert math.hypot(*r["p"][:2]) + 6 == pytest.approx(math.sqrt(81 - r["p"][2] ** 2), abs=0.06)
+
+
+def test_waterline_on_other_faces_takes_nothing_from_the_ball():
+    job, _ = dome_job(["surface_finish", "waterline_finish"], [{**BALL, "dia": 8, "corner_r": 4}, {**EM10, "t": 2, "dia": 8}])
+    last = job["plan"]["operations"][1]
+    last.update(top=0.5)
+    first = pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"], job["solid"])[0]["info"]["skipped"]
+    assert first and "between the bottom and the top of a waterline operation" in first[0]["reason"]
+    last["info"] = {"faces": ["f99"]}                                           # and the path kept for the first plan does not count
+    ball = [r for r in moves(pipeline.toolpath(job["part"], job["features"], job["plan"], job["tools"], job["solid"]), 1)]
+    assert len(ball) > 100
+
+
+@pytest.mark.parametrize("flutes, neck, drilled, refused", [(13, {}, True, None), (8, {"neck_dia": 2.8, "info": {"reach": 14}}, True, None), (8, {}, True, "shank"),
+                                                            (13, {}, False, "cannot mill")])
+def test_end_mill_of_the_size_of_the_hole_squares_its_floor(flutes, neck, drilled, refused):
+    """Hole of 3, 12 deep: down the middle and up again at feed. A shank as wide would rub in it, and without the hole there is no way."""
+    part = cad.cut(cad.box(-10, 10, -10, 10, -20, 0), cad.drill(3, (0, 0, 0), (0, 0, -1), 12))
+    drill = {**DRILL, "t": 1, "dia": 3, "flute_len": 20, "stickout": 30, "shank_dia": 3}
+    mill = {**EM10, "t": 2, "dia": 3, "flute_len": flutes, "shank_dia": 3, "stickout": 30, "holder_dia": 20, **neck}
+    job = with_solid(part, job_for(["drill", "bore_mill"], {"type": "hole", "at": [[0, 0, 0]], "dir": [0, 0, -1]}, ([-10, -10, -20], [10, 10, 0]), tools=[drill, mill], bottom=-12))
+    a, b = job["plan"]["operations"]
+    a.update(bottom=-11.0986)
+    b.update(top=-11.0986, dia=3, info={"drilled": 3, "mouth": 0})
+    if not drilled:
+        job["plan"]["operations"].pop(0)
+        job["tools"]["assignments"].pop(0)
+    if refused:
+        with pytest.raises(ValueError, match=refused):
+            records_of(job)
+        return
+    m = list(moves(records_of(job), 2))
+    assert all(math.hypot(*r["p"][:2]) < 1e-6 for r in m) and min(r["p"][2] for r in m) == -12
+    assert min(r["p"][2] for r in m if r["rec"] == "rapid") == pytest.approx(0.5, abs=1e-3)
+
+
+def test_known_outlines_of_the_stock_stay_true_while_an_operation_cuts():
+    """`above` carries its answers on from cut to cut; it has to say the same as a model that starts afresh every time."""
+    raw = {"min": [-40, -30, -30], "max": [40, 30, 0]}
+    side = np.array(c.frames.plane_from_setup({"B": 90, "C": 0}))[:3]
+    rng = np.random.default_rng(3)
+    earlier = [(side, [(z, box(*rng.uniform(-30, -5, 2), *rng.uniform(5, 30, 2))) for z in (30.0, 22.0, 13.0)])]
+    top = np.array(c.frames.IDENTITY)[:3]
+    kept, cuts = stock.Material(top, raw, None, earlier), []
+    for z in (-2.0, -5.0, -4.0, -9.0, -9.0, -15.0, -12.0, -20.0):
+        cuts.append((z, shapely.Point(*rng.uniform(-25, 25, 2)).buffer(rng.uniform(6, 18))))
+        kept.own.add(*cuts[-1])
+        for h in (z + 6, z + 0.5, z, z - 3, z + 1.5):
+            fresh = stock.Material(top, raw, None, earlier)
+            fresh.own = stock.Levels(cuts)
+            assert kept.above(h).symmetric_difference(fresh.above(h)).area < 0.05, (z, h)
+
+
+@pytest.mark.parametrize("floor", [-9.0, -8.6, -8.3, -7.45])
+def test_rounded_cutter_sees_the_edge_of_a_floor_beside_its_corner(floor):
+    """A pocket with a shelf round it, anywhere beside the rounded corner of 3 when the tip is at -10."""
+    part = cad.cut(cad.box(-40, 40, -40, 40, -20, 0), cad.box(-32, 32, -32, 32, floor, 1, r=10.5), cad.box(-25, 25, -25, 25, -10, 1, r=10.5))
+    job = with_solid(part, job_for(["area_finish"], {"type": "slot"}, ([-40, -40, -20], [40, 40, 0]),
+                                   tools=[{**EM10, "kind": "bull_mill", "dia": 20, "corner_r": 3, "flute_len": 40}], bottom=-10))
+    job["tools"]["assignments"][0]["depth_of_cut"] = 20
+    worst = -1
+    for r in moves(records_of(job)):
+        h = floor - r["p"][2]
+        if r["rec"] != "rapid" and h > 0:
+            wide = 10 - (3 - math.sqrt(9 - (3 - h) ** 2) if h < 3 else 0)                # half the cutter at the height of the shelf
+            worst = max(worst, max(abs(r["p"][0]), abs(r["p"][1])) + wide - 25)
+    assert -0.1 < worst < 0.03
+
+
+def test_rounded_cutter_leaves_a_bore_to_its_own_operation():
+    part = cad.cut(cad.box(-40, 40, -40, 40, -40, 0), cad.drill(50, (0, 0, 0), (0, 0, -1), 41), cad.drill(62, (0, 0, 0), (0, 0, -1), 22))
+    job = with_solid(part, job_for(["area_finish", "bore_mill"], {"type": "boss"}, ([-50, -50, -40], [50, 50, 0]),
+                                   tools=[{**EM10, "kind": "bull_mill", "dia": 20, "corner_r": 3, "flute_len": 40}, {**EM10, "t": 2}], bottom=-23))
+    job["features"]["features"].append({"id": "F2", "type": "hole", "dia": 50, "through": True, "cbore_dia": 62, "cbore_depth": 22,
+                                        "at": [[0, 0, 0]], "dir": [0, 0, -1], "faces": ["f1"]})
+    job["plan"]["operations"][1].update(features=["F2"], dia=50)
+    job["tools"]["assignments"][0]["depth_of_cut"] = 26
+    assert all(math.hypot(*r["p"][:2]) > 40 for r in moves(records_of(job), 1))
+
+
+def test_stock_far_above_the_planned_top_is_not_cut_in_the_small_steps_of_a_shallow_operation():
+    part = cad.box(-30, 30, -20, 20, -90, -60)
+    tool = {**EM10, "dia": 20, "flute_len": 25, "stickout": 80}
+    job = with_solid(part, job_for(["face_mill", "area_rough"], {"type": "step"}, ([-30, -20, -90], [30, 20, 0]),
+                                   tools=[tool, {**tool, "t": 2}], bottom=-60, top=-59.5))
+    job["plan"]["operations"][0].update(top=0, bottom=-0.5, info={"limit": [25, -20, 30, 20]})
+    job["tools"]["assignments"][1]["depth_of_cut"] = 0.5
+    z = sorted({r["p"][2] for r in moves(records_of(job), 2) if r["rec"] != "rapid"}, reverse=True)
+    assert z[-1] == pytest.approx(-59.9) and 12 < len(z) < 22 and max(a - b for a, b in zip(z, z[1:])) <= 4.001
+
+
+@pytest.mark.parametrize("width, dia, neck, refused", [(2, 20, 10, None), (1.2, 20, 10, None), (3, 20, 10, "too wide"), (2, 29.9, 10, "freely"),
+                                                       (2, 12, 11.9, "shank"), (2, 20, None, "shank")])
+def test_ring_groove_in_a_hole(width, dia, neck, refused):
+    """Groove of 34, 2 wide, in a hole of 30: round it at the wall, between its two walls, down and up along the middle. Without
+    a neck in the catalogue the shank counts."""
+    ring = cad.cut(cad.drill(34, (0, 0, -6.5), (0, 0, -1), 1.5), cad.drill(29, (0, 0, -6.5), (0, 0, -1), 1.5))
+    part = cad.cut(cad.box(-30, 30, -30, 30, -30, 0), cad.drill(30, (0, 0, 0), (0, 0, -1), 31), ring)
+    cutter = {**EM10, "t": 2, "kind": "t_slot_cutter", "dia": dia, "width": width, "shank_dia": 18, "stickout": 40, "holder_dia": 28, "info": {"reach": 20}}
+    cutter.update({"neck_dia": neck} if neck else {})
+    job = with_solid(part, job_for(["bore_mill", "t_slot_mill"], {"type": "id_groove", "at": [[0, 0, 0]], "dir": [0, 0, -1]},
+                                   ([-30, -30, -30], [30, 30, 0]), tools=[EM10, cutter], bottom=-30))
+    hole, groove = job["plan"]["operations"]
+    hole.update(dia=30)
+    groove.update(dia=34, top=-6, bottom=-8, info={"groove": True, "hole_dia": 30})
+    if refused:
+        with pytest.raises(ValueError, match=refused):
+            records_of(job)
+        return
+    m = list(moves(records_of(job), 2))
+    cuts = [r["p"] for r in m if r["rec"] == "arc"]
+    assert max(math.hypot(*p[:2]) for p in cuts) + dia / 2 == pytest.approx(17, abs=1e-3)
+    assert min(p[2] for p in cuts) == -8 and max(p[2] for p in cuts) + width == pytest.approx(-6)
+    assert all(math.hypot(*r["p"][:2]) < 1e-6 for r in m if r["rec"] == "rapid")
+
+
+def test_quick_height_of_the_stock_is_that_of_the_slices():
+    rng = np.random.default_rng(5)
+    tilted = np.array(c.frames.plane_from_setup({"B": 60, "C": 20}))[:3]
+    top = np.array(c.frames.IDENTITY)[:3]
+    for m in (top, tilted):
+        s = stock.Material(m, {"min": [-40, -30, -30], "max": [40, 30, 0]}, None, [(top, [(-4.0, box(-20, -20, 5, 30)), (-11.0, box(0, -9, 40, 9))])])
+        for z in (s.top - 3, s.top - 8, s.top - 20):
+            s.own.add(z, shapely.Point(*rng.uniform(-20, 20, 2)).buffer(12))
+            for _ in range(12):
+                shape, floor, want, last = shapely.Point(*rng.uniform(-45, 45, 2)).buffer(rng.uniform(1, 8)), s.top - rng.uniform(1, 30), None, None
+                for h in s.heights(max(floor, s.low), s.top):
+                    if s.section(h).intersection(shape).area > 1e-3:
+                        want = (last if last is not None and s.graded else h) + stock.EPS
+                        break
+                    last = h
+                assert s.height(shape, floor) == (want if want is not None else floor)

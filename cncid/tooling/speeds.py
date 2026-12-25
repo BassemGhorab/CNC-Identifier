@@ -59,12 +59,12 @@ class Speeds:
         else:
             insert = t["info"].get("indexable")
             row = self.data["ream" if t["kind"] == "reamer" else "indexable_drill" if insert else "drill"]
-            slow = self._slow("slender_drill", t["flute_len"] / dia) if t["kind"] == "drill" else 1
+            slow = self._slow("slender_drill", (t["stickout"] if t["info"].get("flat") else t["flute_len"]) / dia) if t["kind"] == "drill" else 1
             rpm, more = self._rpm(row["vc"] * slow, dia, top), {}
             f = float(np.interp(dia, [21, 30, 40] if insert else self.shared["drill_dia"], row["f"])) * slow
             if t["kind"] == "drill" and not insert:                         # an indexable drill goes through in one push
                 f *= min(1, dia / self.shared["drill_dia"][0])
-                if job.depth > 1.5 * dia:
+                if job.depth > 1.5 * dia and not t["info"].get("flat"):
                     more = {"peck": round(max(0.5, row["peck"] * dia * slow), 1)}
         if turning:
             return {"rpm": rpm, "feed": round(f, 3), "feed_unit": "mm/rev", **more}
@@ -78,8 +78,9 @@ class Speeds:
             return {"rpm": rpm, "feed": round(rpm * m["fz"] * t["flutes"]), "feed_unit": "mm/min",
                     "depth_of_cut": min(m["ap"], job.depth), "stepover": round(0.67 * dia, 1)}
         if t["kind"] == "t_slot_cutter":
-            m = d["t_slot"]
-            fz = float(np.interp(dia, self.shared["t_slot_dia"], m["fz"]))
+            ring = t["info"].get("ring") and not t["info"].get("hss")
+            m = d["ring_groove" if ring else "t_slot"]
+            fz = float(np.interp(dia, self.shared["ring_dia" if ring else "t_slot_dia"], m["fz"]))
             rpm = self._rpm(m["vc"], dia, self.mill_rpm)
             return {"rpm": rpm, "feed": round(rpm * fz * t["flutes"], 1), "feed_unit": "mm/min", "depth_of_cut": t["width"]}
         m, info, ratio = d["end_mill"], t["info"], t["info"].get("reach", dia) / dia

@@ -159,7 +159,7 @@ def select(part, features, plan, max_turn_rpm=None, max_mill_rpm=None):
             fields = {k: v for k, v in entry.items() if k != "info"}
             if job.pitch:
                 fields["pitch"] = job.pitch
-            info = {k: v for k, v in entry["info"].items() if k in ("reach", "standard", "holder", "overhang", "tap_drill")}
+            info = {k: v for k, v in entry["info"].items() if k in ("reach", "standard", "holder", "hand", "overhang", "tap_drill")}
             name = entry["name"].format(use="FINISH" if op["type"].endswith("finish") else "ROUGH")
             if any(t["name"] == name for t in tools):
                 name += f"_R{entry['nose_r']:g}" if "nose_r" in entry else f"_{len(tools) + 1}"
