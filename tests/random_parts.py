@@ -4,11 +4,12 @@
     python tests/random_parts.py --report DIR                                     the summary of everything in DIR again
     python tests/random_parts.py --check --seeds 1-300                            the generator alone, with statistics
 
-A seed always gives the same part; its family follows from the seed (1 a, 2 b, 3 c, 4 d, 5 e, 6 a ...), and --family keeps
-the seeds of the range that belong to the family.
+Within one VERSION a seed always gives the same part; VERSION is raised when seeds may give other parts, and it is printed
+with the results. The family follows from the seed (ORDER, over and over), and --family keeps the seeds of that family.
 
 Families: a shafts and pins; b discs, flanges, pulleys, bushings, rings; c mill-turn: a or b with holes, flats, keyways;
-d plates and blocks; e brackets, channels, clevises, ribs, housings.
+d plates and blocks; e brackets, channels, clevises, ribs, housings. In random_shapes.py: f turned outlines with arcs; g milled
+shapes; h mill-turn with a small round part; i mixtures of these, every fourth or fifth part.
 
 RULES. Every part can be made on a mill-turn machine with standard tools in two setups:
  1. Straight tools only, from the axis, the sides (B90, any C) or tilted between. No dovetails, T-slots, inner keyways, lofts.
@@ -26,7 +27,10 @@ RULES. Every part can be made on a mill-turn machine with standard tools in two 
     and 2 x its width deep. Outside grooves are 1.1 mm or wider, at most 2 x their width deep (belt grooves: DIN 2211), and
     6 mm from a shoulder of more than 2 mm. The shoulder beside an undercut stands at most 15 mm above the undercut's floor.
  8. One valid solid, no face under 0.05 mm2, no edge under 0.05 mm, and every feature is still there at the end.
-Rules 1, 2, 4 and 8 are also measured on the finished solid. A drawing that breaks one is thrown away and drawn again; the
+Rules 1 to 4 and 8 are also measured on the finished solid: `reach` asks of many points of the surface whether a cutter of a
+catalogue diameter, seen as a bundle of lines and not as one, stands there free with its holder 4 x its diameter + 8 mm up (a
+drill: 8 x + 10 mm), and `reach_corner` asks the same of sharp inner corners. Turned outlines are asked in random_shapes.
+Version 1: families a to e. Version 2: f to i, and the measured reach for all families. A drawing that breaks one is thrown away and drawn again; the
 reasons are counted in the description under "rejected" (whole parts) and "no_room" (single features).
 """
 import argparse
@@ -43,11 +47,15 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "samples"))
+from OCP.Bnd import Bnd_Box  # noqa: E402
 from OCP.BRep import BRep_Tool  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface  # noqa: E402
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Common  # noqa: E402
+from OCP.BRepBndLib import BRepBndLib  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Transform  # noqa: E402
 from OCP.BRepCheck import BRepCheck_Analyzer  # noqa: E402
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier  # noqa: E402
@@ -56,7 +64,8 @@ from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFille
 from OCP.BRepGProp import BRepGProp  # noqa: E402
 from OCP.BRepMesh import BRepMesh_IncrementalMesh  # noqa: E402
 from OCP.GCPnts import GCPnts_AbscissaPoint  # noqa: E402
-from OCP.GeomAbs import GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane  # noqa: E402
+from OCP.GeomAbs import (GeomAbs_Cone, GeomAbs_Cylinder, GeomAbs_Plane, GeomAbs_Sphere, GeomAbs_SurfaceOfRevolution,  # noqa: E402
+                         GeomAbs_Torus)  # noqa: E402
 from OCP.gp import gp_Ax1, gp_Ax3, gp_Dir, gp_Lin, gp_Pnt, gp_Trsf, gp_Vec  # noqa: E402
 from OCP.GProp import GProp_GProps  # noqa: E402
 from OCP.IntCurvesFace import IntCurvesFace_ShapeIntersector  # noqa: E402
@@ -69,7 +78,10 @@ from build import explore, volume, write_step  # noqa: E402
 from cad import _corner, box, clean, cut, fuse, prism, turned  # noqa: E402
 
 as_face, as_edge = (getattr(TopoDS, f"{k}_s", None) or getattr(TopoDS, k) for k in ("Face", "Edge"))   # by OCP version
-FAMILIES = "abcde"
+sys.modules.setdefault("random_parts", sys.modules[__name__])                # random_shapes imports this very module
+VERSION = 2                                                 # raise it when a seed may give another part than before
+FAMILIES = "abcdefghi"
+ORDER = "afgibhcifgdihe"                                    # the family of seeds 1, 2, 3 ...; every fourth or fifth is a mixture (i)
 MILLS = (4, 5, 6, 8, 10, 12, 16, 20)
 RADII = (2, 2.5, 3, 4, 5, 6, 8, 10)
 STD = (6, 8, 10, 12, 14, 15, 16, 17, 18, 20, 22, 24, 25, 28, 30, 32, 35, 38, 40, 42, 45, 48, 50, 55, 60, 65, 70, 75, 80, 85, 90,
@@ -110,6 +122,9 @@ OPTIONS = {
     "e": """angle bracket|channel|clevis|pillow block|housing|ribbed plate|tee|rib|inner fillet|rounded ends|cross bore|
         through hole|blind hole|counterbore|countersink|corner posts|cover holes|wall bore|slot"""}
 OPTIONS = {k: tuple(" ".join(s.split()) for s in v.split("|")) for k, v in OPTIONS.items()}
+
+
+NO_PART = (IndexError, ValueError, ZeroDivisionError)       # an empty choice or impossible sizes: draw again, but count it
 
 
 class Reject(Exception):
@@ -231,6 +246,19 @@ class Solid:
         return not self.hits(p, d)
 
 
+def boxes_gap(a, b):
+    """Distance between the bounding boxes: quick, and never more than that between the shapes."""
+    boxes = []
+    for shape in (a, b):
+        q = Bnd_Box()
+        BRepBndLib.Add_s(shape, q)
+        if q.IsVoid():
+            return 0.0
+        boxes.append(xyz(q.CornerMin()) + xyz(q.CornerMax()))
+    p, q = boxes
+    return math.hypot(*(max(0.0, p[k] - q[k + 3], q[k] - p[k + 3]) for k in range(3)))
+
+
 class Body:
     """The part while it is being made."""
 
@@ -293,7 +321,7 @@ class Body:
                     raise Miss("outside the material")
                 chip = BRepAlgoAPI_Common(self.solid.shape, tool).Shape()
                 for i, other in enumerate(self.removed):
-                    if i not in within and (i < mark[3] or apart) and BRepExtrema_DistShapeShape(chip, other).Value() < 1.99:
+                    if i not in within and (i < mark[3] or apart) and boxes_gap(chip, other) < 1.99 and BRepExtrema_DistShapeShape(chip, other).Value() < 1.99:
                         raise Miss("under 2 mm from another feature")
                 self.removed.append(chip)
                 for p, n in pts:
@@ -320,9 +348,11 @@ class Body:
                 return make() or True
             except Miss as e:
                 why = str(e)
-            except Reject:
-                raise
-            except Exception as e:                          # the kernel gave up on this one
+            except NO_PART as e:
+                why = f"fault: {type(e).__name__}"
+            except Exception as e:
+                if not type(e).__module__.startswith("OCP"):
+                    raise
                 why = f"kernel: {type(e).__name__}"
         self.no_room[f"{name}: {why}"] += 1
         return None
@@ -354,11 +384,15 @@ def _surface(face):
     if k == GeomAbs_Cone:
         c = s.Cone()
         return "cone", xyz(c.Axis().Direction()), xyz(c.Axis().Location()), None
-    try:
+    if k == GeomAbs_Torus:
         a = s.Torus().Axis()
         return "torus", xyz(a.Direction()), xyz(a.Location()), None
-    except Exception:
-        return "other", None, None, None
+    if k == GeomAbs_Sphere:                                 # it has every axis; take the main one
+        return "sphere", (0.0, 0.0, 1.0), xyz(s.Sphere().Location()), s.Sphere().Radius()
+    if k == GeomAbs_SurfaceOfRevolution:
+        a = s.AxeOfRevolution()
+        return "revolved", xyz(a.Direction()), xyz(a.Location()), None
+    return "other", None, None, None
 
 
 def _same_axis(a, b):
@@ -379,7 +413,93 @@ def _normal(face, p):
     return xyz(n.Normalized().Multiplied(-1.0 if face.Orientation() == TopAbs_REVERSED else 1.0)) if n.Magnitude() > 1e-9 else None
 
 
-def inspect(shape, turned_part):
+def tool_fits(s, tip, d, r, stick):
+    """Can a tool of radius r stand with its tip here, seen as a bundle of lines, and its holder `stick` mm further up?"""
+    axes, c = _ring_axes(d), add(tip, d, 0.05)
+    if not all(s.free(q, d) for q in [c, *_ring(c, axes, 0.97 * r, 12), *_ring(c, axes, 0.5 * r, 6)]):
+        return False
+    return stick is None or all(s.free(q, d) for q in _ring(add(tip, d, stick), axes, holder_radius(2 * r), 12))
+
+
+def _tangent(curve):
+    p, d = gp_Pnt(), gp_Vec()
+    curve.D1((curve.FirstParameter() + curve.LastParameter()) / 2, p, d)
+    return d.Normalized() if d.Magnitude() > 1e-12 else d
+
+
+def _hollow(p, n, at, axis):
+    """Does the normal at p point to the axis of its cylinder or cone?"""
+    w = add(p, at, -1)
+    return dot(n, add(w, axis, -dot(w, axis))) < 0
+
+
+def reach(s, p, n, surface, dirs):
+    """Is there a straight tool of real width, at most 4 x its diameter deep below its holder, that touches the surface point p?"""
+    _, kind, axis, at, radius = surface
+    if kind in ("cylinder", "cone") and at is not None:
+        w = add(p, at, -1)
+        foot_ = add(at, axis, dot(w, axis))
+        r = math.dist(p, foot_)
+        if r > 0.02 and dot(n, add(p, foot_, -1)) < 0:      # hollow: the drill, countersink or boring tool that made it
+            for d in (axis, neg(axis)):
+                if kind == "cylinder" and tool_fits(s, foot_, d, r, 16 * r + 10) or \
+                        kind == "cone" and dot(n, d) > 0 and tool_fits(s, foot_, d, r, None):
+                    return True
+    out = math.hypot(p[0], p[1])                            # any C: straight away from the main axis too
+    more = [n] + ([(p[0] / out, p[1] / out, 0.0)] if out > 1 else [])
+    ways = [d for d in [*dirs, *more] if dot(n, d) > -1e-3 and s.free(add(p, n, 0.02), d)]
+    for size in reversed(MILLS):
+        r = size / 2
+        for d in ways:
+            c = dot(n, d)
+            side, tips = add(n, d, -c), []
+            k = math.sqrt(dot(side, side))
+            if c > 0.9999:                                  # a floor under the end of the tool, pushed off the walls near by
+                axes = _ring_axes(d)
+                tips, low = [p, *_ring(p, axes, 0.95 * r, 8)], add(p, d, 0.05)
+                for q in _ring(low, axes, 1.0, 12):
+                    h = s.hits(low, add(q, low, -1), r)
+                    m = h and _normal(as_face(s._r.Face(h[0][1])), xyz(s._r.Pnt(h[0][1])))
+                    if m:
+                        t = add(add(low, add(q, low, -1), h[0][0]), m, r + 0.02)
+                        tips += [add(t, d, dot(add(p, t, -1), d))] if math.dist(t, p) < 1.05 * r else []
+            if k > 1e-4:                                    # a wall or slope: square, bull-nose or ball end, seen from its corner's centre up
+                tips += [add(add(p, n, q), side, (r - q + 0.02) / k) for q in ((0,) if c < 1e-3 else (0, 0.5, 1, 2, r))]
+            if any(tool_fits(s, t, d, r, 4 * size + 8) for t in tips):
+                return True
+    return False
+
+
+def reach_corner(s, p, na, nb):
+    """Can a square end mill cut the sharp corner between two surfaces, with its end on one and its side on the other?"""
+    if dot(na, nb) < -0.02:
+        return False                                        # narrower than 90 degrees
+    for floor, wall in ((na, nb), (nb, na)):
+        side = add(wall, floor, -dot(floor, wall))
+        k = math.sqrt(dot(side, side))
+        for size in reversed(MILLS):
+            if tool_fits(s, add(p, side, (size / 2 + 0.02) / k), floor, size / 2, 4 * size + 8):
+                return True
+    return False
+
+
+def on_contour(contour):
+    """A test whether a point lies on the turned outline: those surfaces obey rules 6 and 7, the lathe reaches them."""
+    if contour is None:
+        return lambda p: False
+    line = contour.line(0, len(contour.points) - 1)
+    a = np.array(line)
+    d = np.array(line[1:] + line[:1]) - a
+    k = np.maximum((d * d).sum(1), 1e-12)
+
+    def test(p):
+        q = np.array((math.hypot(p[0], p[1]), p[2]))
+        t = np.clip(((q - a) * d).sum(1) / k, 0, 1)
+        return float(np.min(np.hypot(*(a + d * t[:, None] - q).T))) < 0.02
+    return test
+
+
+def inspect(shape, contour=None):
     """Raise Reject when the finished solid breaks a rule that can be measured on it."""
     if len(explore(shape, TopAbs_SOLID)) != 1:
         raise Reject(f"{len(explore(shape, TopAbs_SOLID))} solids")
@@ -394,9 +514,8 @@ def inspect(shape, turned_part):
         BRepGProp.SurfaceProperties_s(f, g)
         if g.Mass() < 0.05:
             raise Reject("sliver face")
-    main = ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0))
+    lathe = on_contour(contour)
     kinds = [(f, *_surface(f)) for f in faces]
-    on_axis = lambda k: turned_part and _same_axis(k[2:4], main)
     owners = {}
     for i, f in enumerate(faces):
         for e in explore(f, TopAbs_EDGE):
@@ -418,35 +537,31 @@ def inspect(shape, turned_part):
         if len(own) != 2:
             continue
         a, b = kinds[own[0]], kinds[own[1]]
-        if on_axis(a) and on_axis(b):
-            continue
         if "cone" in (a[1], b[1]) and _same_axis(a[2:4], b[2:4]):
             continue                                        # the point of a drill
         p = xyz(c.Value((c.FirstParameter() + c.LastParameter()) / 2))
+        if lathe(p) and lathe(add(p, xyz(_tangent(c)), 0.01)) and all(_same_axis(k[2:4], ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0))) for k in (a, b)):
+            continue
         na, nb = _normal(a[0], p), _normal(b[0], p)
         if na is None or nb is None or dot(na, nb) > 0.98:
             continue
         d = add(na, nb, -1)
-        if s.inside(add(p, d, 0.02)) and s.inside(add(p, d, -0.02)):
-            q = add(add(p, na, 0.05), nb, 0.05)
-            if not (s.free(q, na) or s.free(q, nb)):
-                raise Reject("sharp inner corner that no tool reaches")
+        if s.inside(add(p, d, 0.02)) and s.inside(add(p, d, -0.02)) and not reach_corner(s, p, na, nb):
+            raise Reject("sharp inner corner that no tool reaches")
     points = surface_samples(shape, step=4.0, cap=900)
     for f, kind, d, at, r in kinds:
-        if kind == "cylinder" and f.Orientation() == TopAbs_REVERSED and r < 1.99 and not on_axis((f, kind, d, at, r)):
+        if kind == "cylinder" and r < 1.99:
             u = BRepAdaptor_Surface(f)                      # a radius along a floor is a bull-nose cutter's, a corner lies along the tool
-            q = next((add(p, n, 0.02) for p, n, g in points if g.IsSame(f)), None)
+            q = next((add(p, n, 0.02) for p, n, g in points if g.IsSame(f) and _hollow(p, n, at, d) and not lathe(p)), None)
             if u.LastUParameter() - u.FirstUParameter() < 6 and q and (s.free(q, d) or s.free(q, neg(d))):
                 raise Reject("inner corner radius under 2 mm")
     index = {f.TShape(): k for f, k in zip(faces, kinds)}
     for p, n, f in points:
         k = index[f.TShape()]
-        if not on_axis(k) and k[1] != "plane" or not turned_part:
-            q = add(p, n, 0.02)
-            if not any(dot(n, d) > -1e-3 and s.free(q, d) for d in dirs):
-                raise Reject("surface without straight access")
+        if not lathe(p) and not reach(s, p, n, k, dirs):
+            raise Reject("surface that no straight tool reaches")
         for way, limit, why in ((-1, 1.95, "wall under 2 mm"), (1, 4.95, "gap under 5 mm")):
-            if way == 1 and (k[1] != "plane" or on_axis(k)):
+            if way == 1 and (k[1] != "plane" or lathe(p)):
                 continue
             t = next((t for t, _ in s.hits(add(p, n, 0.02 * way), n if way == 1 else neg(n), limit) if t > 1e-3), None)
             if t is not None:
@@ -457,13 +572,13 @@ def inspect(shape, turned_part):
                     raise Reject(why)
 
 
-def finish(body, turned_part, contour=None):
+def finish(body, contour=None):
     shape = clean(body.solid.shape)
     solids = explore(shape, TopAbs_SOLID)
     if len(solids) != 1:
         raise Reject(f"{len(solids)} solids")
     shape = solids[0]
-    inspect(shape, turned_part)
+    inspect(shape, contour)
     s = Solid(shape)
     for name, own in body.witness:                          # what stands out must stay whole; a pocket may hold another one
         need = 0.85 if name in ("eccentric pin", "boss", "rib") else 0.4
@@ -739,16 +854,22 @@ def pocket(body, rng, site, kind, extra=(), max_depth=1e9):
 # ---------------------------------------------------------------------------------------------------- turned contours
 
 class Contour:
-    """A closed (radius, z) polygon that runs from the front mouth outwards, back along the outside, home along the inside."""
+    """A closed (radius, z) polygon that runs from the front mouth outwards, back along the outside, home along the inside.
+    A point may carry a corner ("r" or "c", size), or ("a", radius, z): the way to the next point is the arc through that middle."""
 
     def __init__(self, points):
         self.points = points = [p for i, p in enumerate(points) if math.dist(p[:2], points[i - 1][:2]) > 1e-9]
         n = len(points)
-        self.corners = [_corner(points[i - 1], points[i], points[(i + 1) % n]) for i in range(n)]
+        if any(len(p) > 2 and p[2] != "a" and len(points[i - 1]) > 2 and points[i - 1][2] == "a" for i, p in enumerate(points)):
+            raise Miss("a corner beside an arc")
+        self.corners = [(p[:2], p[:2], None) if len(p) > 2 and p[2] == "a" else _corner(points[i - 1], p, points[(i + 1) % n])
+                        for i, p in enumerate(points)]
         self.lands, self.flats = [], []
         for i in range(n):
             p, q, a, b = points[i], points[(i + 1) % n], self.corners[i][1], self.corners[(i + 1) % n][0]
             full, left = math.dist(p[:2], q[:2]), math.dist(a, b)
+            if len(p) > 2 and p[2] == "a":
+                continue
             if full < 0.09 or (len(p) > 2 or len(q) > 2) and (
                     left < 0.1 or (b[0] - a[0]) * (q[0] - p[0]) + (b[1] - a[1]) * (q[1] - p[1]) < 0):
                 raise Miss("a corner is larger than its edge")
@@ -763,12 +884,35 @@ class Contour:
         out = []
         for i in range(first, last + 1):
             a, b, m = self.corners[i]
-            out += [a, m, b] if m else [a, b]
+            out += [a, *arc_points(a, m, b, 0.2), b] if m else [a, b]
+            p = self.points[i]
+            if i < last and len(p) > 2 and p[2] == "a":
+                out += arc_points(p[:2], p[3:5], self.points[(i + 1) % len(self.points)][:2])
         dense = [out[0]]
         for a, b in zip(out, out[1:]):
             k = max(1, math.ceil(math.dist(a, b) / 0.5))
             dense += [(a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k) for j in range(1, k + 1)]
         return dense
+
+
+def arc_points(p, m, q, step=0.5):
+    """Points on the arc from p through m to q, without its ends."""
+    d = 2 * (p[0] * (m[1] - q[1]) + m[0] * (q[1] - p[1]) + q[0] * (p[1] - m[1]))
+    if abs(d) < 1e-9:
+        return [m]
+    w = [v[0] ** 2 + v[1] ** 2 for v in (p, m, q)]
+    c = ((w[0] * (m[1] - q[1]) + w[1] * (q[1] - p[1]) + w[2] * (p[1] - m[1])) / d, (w[0] * (q[0] - m[0]) + w[1] * (p[0] - q[0]) + w[2] * (m[0] - p[0])) / d)
+    r, (a, b, e) = math.dist(c, p), (math.atan2(v[1] - c[1], v[0] - c[0]) for v in (p, m, q))
+    turn = (e - a) % (2 * math.pi)
+    if (b - a) % (2 * math.pi) > turn:
+        turn -= 2 * math.pi
+    k = max(2, math.ceil(abs(turn) * r / step))
+    return [(c[0] + r * math.cos(a + turn * i / k), c[1] + r * math.sin(a + turn * i / k)) for i in range(1, k)]
+
+
+def broken(p):
+    """How much of the edges beside this contour point its corner takes."""
+    return p[3] if len(p) > 2 and p[2] != "a" else 0
 
 
 def clear_of(outer, inner, need):
@@ -879,7 +1023,7 @@ def centre_hole(rng, r_out, notes):
 
 def with_inside(rng, outer, length, notes, choice, need=2.5):
     """Close an outer contour (front to back) with an inside of this kind."""
-    r0, r1 = outer[0][0] - (outer[0][3] if len(outer[0]) > 2 else 0), outer[-1][0] - (outer[-1][3] if len(outer[-1]) > 2 else 0)
+    r0, r1 = outer[0][0] - broken(outer[0]), outer[-1][0] - broken(outer[-1])
     why = "no room for a bore"
     for _ in range(12):
         n, front, back = [], [], []
@@ -1295,6 +1439,8 @@ def milled_on_turned(body, rng, contour, length, kind):
         dip = r - math.sqrt(max(0, r * r - (d / 2 + 2) ** 2)) + 0.3
         frames = [radial_frame(r, a0 + 360 * i / n, z) for i in range(n)]
         h = body.solid.hits(frames[0].at(0, 0, -0.01), neg(frames[0].n))
+        if not h:
+            raise Miss("no material under the hole")
         t = h[0][0] + 0.01
         if into:
             if t > r - 1 or t > 8 * d or len(h) < 2 or h[1][0] - t < 1.3 * d:
@@ -1509,7 +1655,7 @@ def milled_on_turned(body, rng, contour, length, kind):
 
 def family_a(rng):
     c, _, notes = shaft(rng)
-    return Body(turned(c.points), notes), True
+    return Body(turned(c.points), notes), c
 
 
 def family_b(rng):
@@ -1520,7 +1666,7 @@ def family_b(rng):
         axial_holes(body, rng, c, "bolt circle")
     if what in ("pulley", "flange", "cover") and rng.random() < 0.6:
         axial_holes(body, rng, c, "lightening holes", big=True)
-    return body, True
+    return body, c
 
 
 def family_c(rng):
@@ -1530,7 +1676,7 @@ def family_c(rng):
     kinds = ["radial blind holes", "radial holes into the bore", "cross hole", "one flat", "two flats", "square", "hex", "flat with hole",
              "keyway", "open keyway", "slot across the face", "cross slot", "tilted hole", "eccentric pin"]
     if on_shaft:
-        kinds += ["keyway", "keyway"]
+        kinds += ["keyway", "open keyway"]
     done, want = 0, rng.randint(1, 4)
     for kind in rng.sample(kinds, 9):
         done += bool(milled_on_turned(body, rng, c, length, kind))
@@ -1540,7 +1686,7 @@ def family_c(rng):
         done += bool(axial_holes(body, rng, c, "axial holes"))
     if not done:
         raise Reject("no milled feature found room")
-    return body, True
+    return body, c
 
 
 def break_edges(shape, z, c):
@@ -1702,7 +1848,7 @@ def family_d(rng):
             holes(body, rng, s, ("side hole",), patterns=("single", "single", "row"))
     if len(body.options) == len(notes):
         raise Reject("no feature found room")
-    return body, False
+    return body, None
 
 
 def family_e(rng):
@@ -1885,17 +2031,23 @@ def family_e(rng):
         holes(body, rng, Site(Frame(((-(nx - 1) / 2) * (px + rib), (-(ny - 1) / 2) * (py + rib), -float(deep)), up, X), px / 2, py / 2))
         if H >= 15 and rng.random() < 0.5:
             holes(body, rng, Site(Frame((W / 2, 0.0, -H / 2), X, (0.0, 1.0, 0.0)), D / 2, H / 2), ("side hole",), patterns=("single", "row"), kinds=("blind",))
-    return body, False
+    return body, None
 
 
 def _reject(why):
     raise Reject(why)
 
 
+BUILDERS = {"a": family_a, "b": family_b, "c": family_c, "d": family_d, "e": family_e}
+import random_shapes  # noqa: E402  families f to i; it needs all of the above
+BUILDERS.update(random_shapes.BUILDERS)
+OPTIONS.update(random_shapes.OPTIONS)
+
+
 # ------------------------------------------------------------------------------------------------------- one part
 
 def family_of(seed):
-    return FAMILIES[(seed - 1) % len(FAMILIES)]
+    return ORDER[(seed - 1) % len(ORDER)]
 
 
 def make(seed):
@@ -1905,10 +2057,13 @@ def make(seed):
     for attempt in range(60):
         rng = random.Random(f"part {seed} {attempt}")
         try:
-            body, round_part = {"a": family_a, "b": family_b, "c": family_c, "d": family_d, "e": family_e}[family](rng)
-            shape = finish(body, round_part)
+            shape = finish(*(built := BUILDERS[family](rng)))
+            body = built[0]
         except (Reject, Miss) as e:
             rejected[str(e)] += 1
+            continue
+        except NO_PART as e:
+            rejected[f"fault: {type(e).__name__}"] += 1
             continue
         except Exception as e:                              # OpenCASCADE raises its own classes
             if not type(e).__module__.startswith("OCP"):
@@ -1919,7 +2074,7 @@ def make(seed):
         for p, _, _ in surface_samples(shape, cap=10 ** 9):
             size = [[min(a, c), max(b, c)] for (a, b), c in zip(size, p)]
         return shape, {
-            "seed": seed, "family": family, "options": sorted(set(body.options)), "faces": len(explore(shape, TopAbs_FACE)),
+            "seed": seed, "version": VERSION, "family": family, "options": sorted(set(body.options)), "faces": len(explore(shape, TopAbs_FACE)),
             "volume": round(volume(shape), 2), "size": [round(b - a) for a, b in size], "attempts": attempt + 1,
             "rejected": dict(sorted(rejected.items())), "no_room": dict(sorted(body.no_room.items()))}
     raise RuntimeError(f"seed {seed}: no part in 60 attempts: {dict(rejected)}")
@@ -2022,7 +2177,8 @@ def run_one(seed, out, limit):
 
 def summary(results):
     lines, n = [], len(results)
-    lines.append(f"\n{n} parts" + (f", median {statistics.median(r['seconds'] for r in results):.0f} s" if n else ""))
+    versions = sorted({r.get("part", {}).get("version", 0) for r in results} - {0})
+    lines.append(f"\ngenerator version {', '.join(map(str, versions)) or VERSION}: {n} parts" + (f", median {statistics.median(r['seconds'] for r in results):.0f} s" if n else ""))
     lines.append(f"{'family':28}" + "".join(f"{f:>6}" for f in FAMILIES) + f"{'all':>6}")
     count = collections.Counter((r["outcome"], r["family"]) for r in results)
     for o in OUTCOMES:
@@ -2061,7 +2217,7 @@ def check(seeds):
         missed.update({f"{about['family']}: {k}": v for k, v in about["no_room"].items()})
         slow.append((time.time() - start, s))
         assert math.isfinite(about["volume"]) and about["volume"] > 0
-    print(f"{len(tries)} parts, {statistics.mean(tries):.1f} drawings per part, {sum(t for t, _ in slow) / len(slow):.1f} s each, slowest {max(slow)}")
+    print(f"generator version {VERSION}: {len(tries)} parts, {statistics.mean(tries):.1f} drawings per part, {sum(t for t, _ in slow) / len(slow):.1f} s each, slowest {max(slow)}")
     absent = []
     for f in FAMILIES:
         if faces[f]:
