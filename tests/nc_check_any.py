@@ -20,11 +20,13 @@ from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
+from OCP.BRepGProp import BRepGProp_Face
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
+from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
 from OCP.Message import Message
 from OCP.STEPControl import STEPControl_Reader
-from OCP.gp import gp_Pnt
+from OCP.gp import gp_Pnt, gp_Vec
 from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
@@ -368,13 +370,36 @@ def run(stp, folder):
         for x in faces:
             e = BRepExtrema_DistShapeShape(v, x)
             q = e.PointOnShape2(1)
-            near.append((e.Value(), (w.X() - q.X(), w.Y() - q.Y(), w.Z() - q.Z()), e.SupportTypeShape2(1) == BRepExtrema_IsInFace))
-        near.sort()
-        # for a corner only faces met square on count: a face split in the file has its other pieces close by as well
-        return solid.State() == TopAbs_IN, [n[0] for n in near], [n[:2] for n in near if n[2]]
+            near.append((e.Value(), (w.X() - q.X(), w.Y() - q.Y(), w.Z() - q.Z()), e.SupportTypeShape2(1) == BRepExtrema_IsInFace, x))
+        near.sort(key=lambda n: n[0])
+        return solid.State() == TopAbs_IN, [n[0] for n in near], (w, near)
 
-    def in_corner(near, r=0.4):
+    def walls(w, near):
+        """The two walls nearest to a point as (distance, vector from the wall), each as if it ran on beyond its edge.
+
+        A face split in the file has its other pieces close by: they are the same wall, and count once."""
+        out = []
+        for d, to, square, x in near:
+            if d > 1.5 or len(out) == 2:
+                break
+            if not square:                                  # met at its edge: measure to the surface that runs on
+                on = GeomAPI_ProjectPointOnSurf(w, BRep_Tool.Surface_s(TopoDS.Face(x)))
+                if not on.NbPoints():
+                    continue
+                q, d = on.NearestPoint(), on.LowerDistance()
+                to = (w.X() - q.X(), w.Y() - q.Y(), w.Z() - q.Z())
+                at, normal = gp_Pnt(), gp_Vec()
+                BRepGProp_Face(TopoDS.Face(x)).Normal(*on.LowerDistanceParameters(), at, normal)
+                # behind that wall, where its edge sticks out, or beside it, where a spline ends: no corner
+                if normal.Dot(gp_Vec(*to)) < 0.999 * normal.Magnitude() * d:
+                    continue
+            if d < 1e-9 or not out or abs(sum(a * b for a, b in zip(to, out[0][1])) / (d * max(out[0][0], 1e-12))) < 0.99:
+                out.append((d, to))
+        return sorted(out, key=lambda n: n[0])
+
+    def in_corner(at, r=0.4):
         """Is it what a radius of 0.4 that touches both faces leaves between them, whatever the angle of the corner?"""
+        near = walls(*at)
         if len(near) < 2:
             return False
         (d, a), (e, b) = near[:2]
