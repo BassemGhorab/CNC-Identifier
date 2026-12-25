@@ -19,7 +19,7 @@ import shapely
 from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
 from OCP.BRepTools import BRepTools
 from OCP.Message import Message
@@ -213,6 +213,12 @@ def cutter(t):
             q = np.minimum(r, h * math.tan(math.radians(t["point_angle"] / 2)))
         elif kind == "chamfer_mill":
             q = np.minimum(r, t.get("tip_dia", 0) / 2 + h * math.tan(math.radians(t.get("point_angle", 90) / 2)))
+        elif kind == "dovetail_cutter":                         # widest at the tip, which is round where the flank and the bottom meet
+            a = math.radians(t["angle"])
+            q = r - h / math.tan(a)
+            if cr:
+                mid = r - cr / math.tan(a / 2)
+                q = np.where(h < cr * (1 + math.cos(a)), np.minimum(q, mid + np.sqrt(np.maximum(0, cr * cr - (cr - h) ** 2))), q)
         elif cr:
             q = np.where(h < cr, r - cr + np.sqrt(np.maximum(0, cr * cr - (cr - h) ** 2)), r)
         return np.where((h < 0) | (h > flute), -1.0, q)
@@ -327,7 +333,7 @@ def run(stp, folder):
                 cut, body, reach, r = shapes[tool]
                 hits, bodies = [], []
                 for idx, h, d in swept(local, order, xs, p0, p1, r, reach):
-                    if t["kind"] == "t_slot_cutter" and abs(p0[2] - p1[2]) > 1e-9 and math.dist(p0[:2], p1[:2]) < 1e-9:
+                    if t["kind"] in ("t_slot_cutter", "dovetail_cutter") and abs(p0[2] - p1[2]) > 1e-9 and math.dist(p0[:2], p1[:2]) < 1e-9:
                         top = h - abs(p0[2] - p1[2])            # going straight down, the head passes every height
                         h = np.where(top > 0, top, np.minimum(h, 0.0 * h))
                     bodies.append(idx[d < body(h)])
@@ -362,12 +368,15 @@ def run(stp, folder):
         for x in faces:
             e = BRepExtrema_DistShapeShape(v, x)
             q = e.PointOnShape2(1)
-            near.append((e.Value(), (w.X() - q.X(), w.Y() - q.Y(), w.Z() - q.Z())))
+            near.append((e.Value(), (w.X() - q.X(), w.Y() - q.Y(), w.Z() - q.Z()), e.SupportTypeShape2(1) == BRepExtrema_IsInFace))
         near.sort()
-        return solid.State() == TopAbs_IN, [d for d, _ in near], near
+        # for a corner only faces met square on count: a face split in the file has its other pieces close by as well
+        return solid.State() == TopAbs_IN, [n[0] for n in near], [n[:2] for n in near if n[2]]
 
     def in_corner(near, r=0.4):
         """Is it what a radius of 0.4 that touches both faces leaves between them, whatever the angle of the corner?"""
+        if len(near) < 2:
+            return False
         (d, a), (e, b) = near[:2]
         if d < 1e-9 or e < 1e-9:
             return True

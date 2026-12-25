@@ -52,7 +52,7 @@ CONTOUR = obj({"closed": BOOL, "segments": arr(SEG3, least=1)}, {"islands": arr(
 
 TURNED = ("face", "od_step", "od_taper", "od_groove", "bore", "id_taper", "id_groove", "od_chamfer", "od_fillet",
           "id_chamfer", "id_fillet")
-MILLED = ("flat_face", "outer_profile", "step", "slot", "keyway", "t_slot", "pocket", "boss", "flat", "angled_face",
+MILLED = ("flat_face", "outer_profile", "step", "slot", "keyway", "t_slot", "dovetail", "pocket", "boss", "flat", "angled_face",
           "chamfer", "fillet", "freeform_surface")
 
 FEATURE = obj(
@@ -69,7 +69,7 @@ FEATURES = obj(
 
 OPS = ("face_turn", "od_rough", "od_finish", "od_groove", "od_thread", "id_rough", "id_finish", "id_groove", "id_thread",
        "cutoff", "face_mill", "contour_rough", "contour_finish", "pocket_rough", "pocket_finish", "slot_mill",
-       "area_rough", "area_finish", "t_slot_mill", "surface_finish", "waterline_finish", "chamfer_mill", "bore_mill", "spot_drill", "drill", "ream", "tap")
+       "area_rough", "area_finish", "t_slot_mill", "dovetail_mill", "surface_finish", "waterline_finish", "chamfer_mill", "bore_mill", "spot_drill", "drill", "ream", "tap")
 STOCK = obj({"form": enum("round_bar", "tube", "plate", "block")},
             {"dia": POS, "bore": POS, "z": RZ, "min": VEC, "max": VEC, "info": INFO})
 OPERATION = obj(
@@ -86,11 +86,11 @@ PLAN = obj(
     {"info": INFO})
 
 TOOL_KINDS = ("turn_od", "turn_id", "groove_od", "groove_id", "thread_od", "thread_id", "cutoff", "drill", "spot_drill",
-              "center_drill", "reamer", "tap", "end_mill", "bull_mill", "ball_mill", "face_mill", "chamfer_mill", "t_slot_cutter")
+              "center_drill", "reamer", "tap", "end_mill", "bull_mill", "ball_mill", "face_mill", "chamfer_mill", "t_slot_cutter", "dovetail_cutter")
 TOOL_FIELDS = (
     {"t": OP_ID, "catalogue": STR, "kind": enum(*TOOL_KINDS), "name": STR},
     {"nose_r": NONNEG, "tip": arr(enum(-1, 0, 1), 2), "insert": STR, "insert_angle": POS, "lead_angle": POS, "edge_len": POS,
-     "width": POS, "min_bore": POS, "max_depth": POS, "dia": POS, "corner_r": NONNEG, "point_angle": POS, "tip_dia": NONNEG,
+     "width": POS, "min_bore": POS, "max_depth": POS, "dia": POS, "corner_r": NONNEG, "point_angle": POS, "angle": POS, "tip_dia": NONNEG,
      "flutes": OP_ID, "flute_len": POS, "stickout": POS, "shank_dia": POS, "neck_dia": POS, "holder_dia": POS, "pitch": POS,
      "info": INFO})
 TOOL = obj(*TOOL_FIELDS)

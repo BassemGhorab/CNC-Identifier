@@ -72,6 +72,10 @@ heights along the tool axis in the **PLANE** frame.
 - `floor_r` is the smallest fillet at the foot of the walls; `info.sharp_foot` when another part of the foot is sharp.
 - An `id_groove` across the main axis, such as a circlip groove in a cross bore, has `at`, `dir` and `depth` like a hole. A
   slotting cutter mills it (`t_slot_mill`), if one fits down the hole and is no wider than the groove.
+- `dovetail`: flat walls that lean over a flat floor and run straight out at one end or both; a groove (two walls), a slide
+  that stands between two of them, or one wall alone. `at` on the floor, `dir`, `depth`, `angle` between floor and wall inside
+  the material that is removed (45, 55, 60), `floor_width` and `width` (at the mouth) for a groove. `info.walls`: one per wall
+  `{"foot": [p, q], "into": [x, y, z]}`: the sharp edge between floor and wall, and the direction from it into the material.
 - `info.open_floor`: a closed pocket, slot or keyway whose floor is partly open, because it breaks into a bore.
 - A hole with several countersinks has the further ones in `info.sinks`: `at`, `dir`, `csink_dia`, `csink_angle`, `dia` each.
   The edge where it opens into the floor of a larger hole belongs to the smaller one.
@@ -165,6 +169,10 @@ outside it). Closed pockets and plain outlines may keep their own operations.
 mill where a ball cannot reach the foot of a steep wall.
 
 **T-slot.** The neck as an open slot, then `t_slot_mill`, entered from the open end.
+**Dovetail.** First all that a straight cutter can take between the upper edges, down to the floor; then `dovetail_mill` along each
+foot, entered from an open end, never from above. The `dovetail_cutter` has its largest `dia` at the bottom, `angle` between
+its bottom and its flank, `flute_len` as the height of the cone, `corner_r` at the tip, and `neck_dia` where the cone ends. Its
+angle must be the wall's within 0.1 degree and its cone at least as high as the wall.
 
 **What no tool can do.** A sharp vertical corner in a pocket is milled with a sensible small cutter; the assignment carries
 `info.leaves_corner_r`, and the part ends `safe` but not `passed`.
