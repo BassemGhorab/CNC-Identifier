@@ -231,6 +231,8 @@ def insert(t, x, z):
     """The insert as a polygon in (radius, z) with its programmed point at x, z."""
     sx, r = t["tip"][0], t.get("nose_r", 0.0)
     if "width" in t:
+        r = min(r, t["width"] / 2 - 1e-4)                       # a full round one would shrink to nothing
+    if "width" in t:
         up = -sx * (t.get("max_depth", 5) + 0.2)
         return shapely.box(min(x, x + up), z, max(x, x + up), z + t["width"]).buffer(-r).buffer(r)
     cx, cz, parts = x - sx * r, z + r, []
