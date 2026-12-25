@@ -3,9 +3,8 @@
 Reads a `.stp` file and nothing else, works out how the part is oriented, which features it has and whether it needs
 turning, milling or both, then writes the cutting coordinates using standard off-the-shelf tools.
 
-**Status: early.** Simple turned shafts (outside only) and 2.5D milled plates work from `.stp` to G-code. Bores, threads,
-side features and mill-turn parts are recognised and planned in part, but not cut yet: such a part gets a report and no
-G-code. Nothing has been run on a machine. Simulate and dry-run every program first.
+**Nothing has been run on a machine.** Every program is simulated here before it is written, but simulate it again in your
+own software and dry-run it first.
 
 ## Use
 
@@ -17,26 +16,77 @@ pip install -r requirements.txt
 python -m cncid samples/parts/T01_motor_shaft.stp -o out/shaft
 ```
 
-The folder then holds `report.txt` (what was found, assumed and not done), the coordinates (`.cnci`), one G-code program
-per side (`_OP10.NC`, `_OP20.NC`) and each stage's result as `.json`. G-code is written only if the simulation passes.
+Most parts take 5 to 30 seconds, some with many curved surfaces several minutes. The output folder then holds:
+
+| File | What it is |
+|---|---|
+| `report.txt` | what was found, assumed, chosen and not done, in plain words |
+| `<part>.cnci` | the cutting coordinates, one move per line (like a Mastercam NCI file, but readable) |
+| `<part>_OP10.NC`, `_OP20.NC` | G-code, one program for each side the part is held from |
+| `part`, `features`, `plan`, `tools`, `verify` `.json` | the result of each stage |
+
+| Outcome | Exit code | G-code |
+|---|---|---|
+| Complete: the simulated part matches the `.stp` | 0 | written |
+| Safe, but some material is left; the report says where and why | 2 | written, named `_INCOMPLETE` |
+| The simulation found a gouge or a collision, or the file cannot be used | 1 | none |
 
 | Option | Meaning |
 |---|---|
-| `--material steel` | speeds and feeds for another material (default aluminium) |
+| `--material steel` | `aluminium` (default), `steel` or `stainless`; the `.stp` does not say |
+| `--tap` | cut metric threads too, where a hole has the size of a tap drill; otherwise it is only drilled |
 | `--axis -Z` | set the main axis yourself, in the file's coordinates |
-| `--force` | write G-code even if the simulation fails |
+| `--force` | write G-code even if the simulation fails (named `_FAILED`; never cut with it) |
 
-Tools and cutting data are in `cncid/tooling/`, stock sizes and allowances in `cncid/planning/stock.yaml`.
+Tools and cutting data are in `cncid/tooling/`, stock sizes and allowances in `cncid/planning/stock.yaml`. Both are plain
+text: put in the tools you own.
+
+## What it can do
+
+- **Turning:** faces, steps, tapers, curved profiles, grooves, bores, undercuts, from both ends.
+- **Milling, also in tilted planes:** outlines, steps, slots, keyways, T-slots, dovetails, pockets with islands, bosses, flats,
+  angled faces, chamfers, roundings, free-form surfaces with a ball cutter.
+- **Holes** in any direction: drilled, bored, counterbored, countersunk, stepped, ring grooves inside; metric threads on request.
+- **Both together** on parts that are round outside, with driven tools on the lathe.
+
+## How well it works
+
+On 126 realistic parts that were open during development, 119 come out complete and 7 safe but incomplete, none unsafe. On
+unseen parts it does less well: 9 of 16 ordinary parts drawn by someone who had not seen the program came out as they should
+in the last sealed exam. The final count is under way. All results are in [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md).
+
+## What it cannot do
+
+- Threads on the lathe, inch threads, cutting the part off, keyways in bores, more than two clampings, and anything that no
+  standard cutter reaches, such as sharp inner corners in deep pockets. The report names what is left.
+- Sharp inner corners keep the tool's radius of up to 0.4 mm. That counts as complete; the report mentions it.
+- Tolerance: a part passes within 0.02 mm if only turned, 0.05 mm if milled. Fits and surface finish are not in a `.stp`.
+
+## Check before you cut
+
+- Material, raw stock and clamping are assumed and listed in the report. Chuck and vice grips can be short.
+- The G-code follows the style of the reference programs. Four things could not be confirmed from them: the spindle direction of
+  turning tools and the angle of the tilting head (the program header says `CHECK`), what `M248` does, and whether the
+  control taps in steps when `G84` carries a `Q` value.
+- Some tool sizes (holder diameters, necks, tip radii of dovetail cutters) are marked as unverified in `catalogue.yaml`. Compare
+  them with your tools. A warning also tells where an end mill plunges straight into solid material.
+- Badly damaged `.stp` files can stop the CAD library with an error, or in rare cases be read wrongly. Look at the report's sizes.
 
 ## Read more
 
-- [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md): how the work is divided, what is done and what comes next
+- [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md): how the work was divided, and all test results
 - [docs/CONTRACTS.md](docs/CONTRACTS.md): the files and rules between the stages
 - [docs/OUTPUT_FORMAT.md](docs/OUTPUT_FORMAT.md): the toolpath and the G-code
 - [samples/](samples/): 12 sample parts with their ground truth in `manifest.json`
 
 ```bash
-python -m pytest -q
+python -m pytest -q -n 4
 ```
+
+```bash
+python tests/nc_check_any.py part.stp out/part
+```
+
+The second one is an independent check that reads only the G-code and the `.stp`.
 
 ![The sample parts](docs/samples.png)
