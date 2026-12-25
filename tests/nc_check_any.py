@@ -358,20 +358,37 @@ def run(stp, folder):
         w = gp_Pnt(*(f[:, :3] @ pts[i] + f[:, 3]))
         solid.Perform(w, 1e-7)
         v = BRepBuilderAPI_MakeVertex(w).Vertex()
-        return solid.State() == TopAbs_IN, sorted(BRepExtrema_DistShapeShape(v, x).Value() for x in faces)
+        near = []
+        for x in faces:
+            e = BRepExtrema_DistShapeShape(v, x)
+            q = e.PointOnShape2(1)
+            near.append((e.Value(), (w.X() - q.X(), w.Y() - q.Y(), w.Z() - q.Z())))
+        near.sort()
+        return solid.State() == TopAbs_IN, [d for d, _ in near], near
+
+    def in_corner(near, r=0.4):
+        """Is it what a radius of 0.4 that touches both faces leaves between them, whatever the angle of the corner?"""
+        (d, a), (e, b) = near[:2]
+        if d < 1e-9 or e < 1e-9:
+            return True
+        c = sum(x * y for x, y in zip(a, b)) / (d * e)              # of the angle between the two normals
+        if abs(c) > 0.99 or e >= r * (1 - c):
+            return False
+        a, b = r - d, r - e
+        return math.sqrt((a * a + b * b - 2 * a * b * c) / (1 - c * c)) > r - 1e-3
 
     pick = lambda ids: [int(i) for i in (ids if len(ids) <= 250 else RNG.choice(ids, 250, replace=False))]
     gouges, corner, uncut = {}, 0, []
     for i in pick(list(touched)):
-        within, d = exact(i)
+        within, d, near = exact(i)
         if within and d[0] > 0.9 * delta:
             gouges[i] = d[0]
     for i in pick(np.flatnonzero(alive & ~keep)):
-        within, d = exact(i)
+        within, d, near = exact(i)
         if within or d[0] < 0.9 * delta:
             continue
-        if d[1] < 0.4 and math.hypot(0.4 - d[0], 0.4 - d[1]) > 0.4 - 1e-3:
-            corner += 1                                         # what a 0.4 radius leaves in a sharp corner
+        if in_corner(near):
+            corner += 1                                         # left in a sharp corner
         else:
             uncut.append(i)
     return dict(files=len(ncs), moves=moves_total, gouges=len(gouges), left=len(uncut), corner=corner, rapids=len(rapids),
