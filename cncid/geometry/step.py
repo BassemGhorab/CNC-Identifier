@@ -12,6 +12,7 @@ from OCP.IFSelect import IFSelect_RetDone
 from OCP.Message import Message
 from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCP.STEPControl import STEPControl_Reader
+from OCP.TCollection import TCollection_AsciiString as Text
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_SHELL, TopAbs_SOLID
 from OCP.TopoDS import TopoDS
 
@@ -25,11 +26,16 @@ UNITS = {"millimetre": "MM", "millimeter": "MM", "centimetre": "CM", "metre": "M
          "inch": "INCH", "foot": "FOOT"}
 SEW = 0.01                  # mm: the widest gap between loose surfaces that is closed
 GAP = 0.1                   # mm: a solid with wider gaps between its faces is refused
+OPEN = 1.0                  # mm: a solid with a longer open border is refused, with a shorter one there is a warning
 DAMAGED = "the solid is damaged (faces missing, crossing or inside out): export it again"
 
 
 class GeometryError(ValueError):
     """The file cannot be turned into one solid part."""
+
+
+class Damaged(GeometryError):
+    """There is one solid, but it is not closed."""
 
 
 def _schema(path):
@@ -65,14 +71,36 @@ def read(path):
         warnings.append("the file names no length unit: read as mm, check the size of the part")
     elif len(units) > 1:
         warnings.append(f"the file declares {len(units)} length units {units}: check the size of the part")
+    try:
+        solid, mesh, found = _body(reader, path.name)
+    except Damaged as first:
+        # OpenCASCADE's repair can also break what was sound: a hole that just touches an edge gets its border turned round.
+        # So once more without that step, but then the result has to be perfect.
+        again = STEPControl_Reader()
+        again.ReadFile(str(path))
+        options = again.GetShapeFixParameters()
+        options.Bind(Text("FixShape.FixOrientationMode"), Text("0"))
+        again.SetShapeFixParameters(options)
+        try:
+            solid, mesh, found = _body(again, path.name, strict=True)
+        except GeometryError:
+            raise first from None
+    warnings += found
+    source = {"file": path.name, "unit": "+".join(units) or "unknown", "schema": schema}
+    return solid, mesh, source, {"file_schema": raw}, warnings
+
+
+def _body(reader, name, strict=False):
+    """-> (solid in mm, its Mesh, warnings). `strict`: a solid with small faults is refused as well."""
+    warnings = []
     reader.TransferRoots()                                    # converts to mm, whatever unit the file is in
     shape = reader.OneShape() if reader.NbShapes() else None
     if shape is None or shape.IsNull():
-        raise GeometryError(f"{path.name} contains no solid: it holds no shape at all")
+        raise GeometryError(f"{name} contains no solid: it holds no shape at all")
     solids = explore(shape, TopAbs_SOLID)                     # placed where an assembly puts them; wires, points and
     if len(solids) > 1:                                       # annotation beside the solid are no solids and drop out here
         sizes = {f"{rough_volume(s):.4g}" for s in solids}
-        raise GeometryError(f"{path.name} contains {len(solids)}{' identical' * (len(sizes) == 1)} solids: export one part per file, "
+        raise GeometryError(f"{name} contains {len(solids)}{' identical' * (len(sizes) == 1)} solids: export one part per file, "
                             "not an assembly")
     if solids:
         solid = TopoDS.Solid(solids[0])
@@ -80,34 +108,39 @@ def read(path):
         loose = [] if len(own) == len(every) else [f for f in every if not any(f.IsSame(g) for g in own)]
         # Of a broken shell the reader may close up a fragment and leave the rest: that must not pass for the part.
         if len(loose) > len(own) or any(BRepExtrema_DistShapeShape(f, solid).Value() < SEW for f in loose):
-            raise GeometryError(f"{path.name}: {DAMAGED}")
+            raise Damaged(f"{name}: {DAMAGED}")
         if loose:
             warnings.append(f"{len(loose)} loose surface(s) beside the solid were ignored")
     else:
         faces = faces_of(shape)
         solid = _sewn(faces)
         if solid is None:
-            raise GeometryError(f"{path.name} contains no solid" + (f", only {len(faces)} surface(s) that do not close up"
+            raise GeometryError(f"{name} contains no solid" + (f", only {len(faces)} surface(s) that do not close up"
                                 if faces else ", only wires or points") + ": export the part as a solid body")
         warnings.append(f"the file holds {len(faces)} surfaces and no solid; they were sewn into one")
-    # The reader has repaired small faults; what is left is contradictory, and more ShapeFix or sewing does not help.
-    if not BRepCheck_Analyzer(solid).IsValid():
-        raise GeometryError(f"{path.name}: {DAMAGED}")
-    solid, found, rebuilt = recover(solid)
+    valid = BRepCheck_Analyzer(solid).IsValid()
+    solid, found, rebuilt = recover(solid) if valid else (solid, 0, False)
     if found:
         warnings.append(f"{found} faces stored as splines are planes, cylinders, cones, spheres or tori within {TOL} mm"
                         + ("" if rebuilt else ", but the solid could not be rebuilt on them: they stay free-form"))
     solid = _joined(solid)
+    # Whether the body is closed decides: OpenCASCADE's own check passes some that are not, and may object to one that is.
+    # The reader has repaired small faults; what is left is contradictory, and more ShapeFix or sewing does not help.
     mesh = Mesh(solid)
-    if mesh.empty or mesh.open_edges():                       # OpenCASCADE's own check passes some bodies that are not closed
-        raise GeometryError(f"{path.name}: {DAMAGED}")
+    opening = mesh.opening()
+    if opening > OPEN:                                        # a second opinion, as the mesh itself may have failed
+        mesh = Mesh(solid, fine=True)
+        opening = mesh.opening()
+    if opening > (0.01 if strict else OPEN) or strict and not valid or not valid and abs(mesh.volume() / rough_volume(solid) - 1) > 0.03:
+        raise Damaged(f"{name}: {DAMAGED}")
+    if opening > 0.01 or not valid:
+        warnings.append("the check of the solid found small faults, but it is closed: compare the volume with the drawing")
     gap = max(BRep_Tool.Tolerance_s(TopoDS.Edge(e)) for e in explore(solid, TopAbs_EDGE))
     if gap > GAP:
-        raise GeometryError(f"{path.name}: faces of the solid miss each other by {gap:.2f} mm; the limit is {GAP} mm")
+        raise GeometryError(f"{name}: faces of the solid miss each other by {gap:.2f} mm; the limit is {GAP} mm")
     if gap > 0.01:
         warnings.append(f"faces of the solid miss each other by up to {gap:.3f} mm: the file is not exact")
-    source = {"file": path.name, "unit": "+".join(units) or "unknown", "schema": schema}
-    return solid, mesh, source, {"file_schema": raw}, warnings
+    return solid, mesh, warnings
 
 
 def _sewn(faces):

@@ -472,6 +472,35 @@ def test_loose_surfaces_are_sewn(tmp_path):
     assert build.volume(inside_out) == pytest.approx(build.volume(_block()))
 
 
+def test_a_mesh_fault_is_not_a_damaged_solid():
+    """A hole that grazes a chamfer left four mesh edges of 0.0001 mm without a partner, and a sound file was refused."""
+    mesh = object.__new__(measure.Mesh)
+
+    def opening(points, tris):
+        mesh.points, mesh.nodes = np.array(points, float), np.array(tris)
+        mesh.corners = mesh.points[mesh.nodes]
+        return mesh.opening()
+
+    corners = [(0, 0, 0), (10, 0, 0), (0, 10, 0), (0, 0, 10)]
+    solid = [(0, 2, 1), (0, 1, 3), (1, 2, 3), (0, 3, 2)]
+    assert opening(corners, solid) == 0
+    split = [*corners, (4, 0, 0)]                                       # a point on an edge that only one of two faces has
+    assert opening(split, [(0, 2, 1), (0, 4, 3), (4, 1, 3), (1, 2, 3), (0, 3, 2)]) == 0
+    near = [*corners, (4, 0, 0), (4.0002, 0, 0.0001)]                   # points too close together to be told apart safely
+    assert opening(near, [(0, 2, 1), (0, 4, 3), (4, 5, 3), (5, 1, 3), (1, 2, 3), (0, 3, 2)]) < 0.01
+    assert opening(corners, solid[1:]) == pytest.approx(20 + 200 ** 0.5)                    # a face is missing
+    assert opening(corners, [(0, 1, 2), *solid[1:]]) == pytest.approx(2 * (20 + 200 ** 0.5))        # a face is inside out
+
+
+def test_a_hole_that_grazes_a_chamfer_is_read(tmp_path):
+    """The turned pin with a cross hole that ends in its chamfer, in many places; none of them may be refused."""
+    for k in range(6):
+        pin = turned([(0, 0), (10, 0, "c", 3), (10, -60), (0, -60)])
+        pin = cut(pin, drill(5, (0, 20, -5.5 - 1e-4 * k), (0, -1, 0), 40))
+        d = geometry.load(write(clean(pin), tmp_path / "p.stp", tumbled(20 + k)[0])).data
+        assert d["volume"] == pytest.approx(build.volume(pin), rel=1e-5) and "warnings" not in d
+
+
 def test_damage_is_not_passed_on(tmp_path):
     """Files spoilt in the text, so that no writer puts them right on the way."""
     text = (ROOT / "samples/parts/T03_belt_pulley.stp").read_text()

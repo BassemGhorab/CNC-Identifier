@@ -7,6 +7,7 @@ from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.BRepTools import BRepTools
 from OCP.gp import gp_Pnt, gp_Trsf, gp_Vec
 from OCP.GProp import GProp_GProps
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED
@@ -147,9 +148,11 @@ def reach(shape, o, axis):
 class Mesh:
     """Triangles of the whole solid; `owner` is the index of the face of each. Good to about 1 % on curved faces."""
 
-    def __init__(self, shape):
+    def __init__(self, shape, fine=False):
         faces, size = faces_of(shape), float(np.linalg.norm(np.ptp(box_of(shape), axis=0)))
-        BRepMesh_IncrementalMesh(shape, size * 1e-3, False, 0.25, False)
+        if fine:
+            BRepTools.Clean_s(shape)                    # or the coarse triangles would be kept
+        BRepMesh_IncrementalMesh(shape, size * (2e-4 if fine else 1e-3), False, 0.1 if fine else 0.25, False)
         points, tris, owner, base = [], [], [], 0
         for i, face in enumerate(faces):
             loc = TopLoc_Location()
@@ -172,18 +175,31 @@ class Mesh:
         n = np.cross(self.corners[:, 1] - self.corners[:, 0], self.corners[:, 2] - self.corners[:, 0])
         length = np.linalg.norm(n, axis=1)
         self.areas, self.normals = length / 2, n / np.maximum(length, 1e-12)[:, None]
-        self.empty = len(faces) - len(set(owner))       # faces that cover nothing
         self.tris = _merged(self.points)[self.nodes]    # corners shared between faces have the same number here
 
-    def open_edges(self):
-        """How many triangle edges have no partner running the other way: 0 for a closed body with all faces turned right."""
+    def opening(self):
+        """Length in mm of the triangle edges without a partner running the other way: 0 for a closed body whose faces are all
+        turned right. A length, not a count, and a partner may be a longer or a shorter edge: points of the mesh that lie
+        closer together than its rounding, or that only one of two faces has, are no hole in the solid."""
         alone = True
         for shift in (0.0, 0.5):                        # twice, so that no point is lost at a limit of the rounding
             tris = _merged(self.points, shift)[self.nodes]
             a, b = tris.ravel(), np.roll(tris, -1, axis=1).ravel()
             n = int(tris.max()) + 1
             alone = alone & (a != b) & ~np.isin(a * n + b, b * n + a)
-        return int(np.count_nonzero(alone))
+        a, b = self.corners.reshape(-1, 3)[alone], np.roll(self.corners, -1, axis=1).reshape(-1, 3)[alone]
+        length = np.linalg.norm(b - a, axis=1)
+        a, b, length = a[length > 1e-9], b[length > 1e-9], length[length > 1e-9]
+        way, total = (b - a) / length[:, None], 0.0
+        for m, w, size in zip((a + b) / 2, way, length):
+            back = way @ w < -0.99
+            along = np.clip(np.einsum("ij,ij->i", m - a, way), 0, length)
+            if not np.any(back & (np.linalg.norm(a + along[:, None] * way - m, axis=1) < 0.01)):
+                total += float(size)
+        return total
+
+    def volume(self):
+        return float(np.einsum("ij,ij", self.corners[:, 0], np.cross(self.corners[:, 1], self.corners[:, 2]))) / 6
 
     def sunk(self, face, normal, origin):
         """True if other material rises from the border of this plane: a floor or a shoulder, not a chamfer or an outside."""
