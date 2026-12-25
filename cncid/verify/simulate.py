@@ -69,11 +69,26 @@ class Cleared:
             self.turned = (turning.distance(turning.clean(section), np.stack([r.ravel(), z.ravel()], 1)) < -0.29).reshape(nr, nz)
         self.section = section
         new, self.seen = sweeps[self.seen:], len(sweeps)
-        left = np.flatnonzero(~self.empty)
-        if new and len(left):
+        left = self._beside(new, frame_list)
+        if len(left):
             mid = self.lo + (np.stack(np.unravel_index(left, self.dim), 1) + 0.5) * self.cell
             deep = -(0.8661 * self.cell + 1e-3)
             self.empty[left[milling.field(mid, new, frame_list, deep)[0] < deep]] = True
+
+    def _beside(self, sweeps, frame_list):
+        """Boxes not yet empty in the part of the stock where these moves work."""
+        lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+        for s in sweeps:
+            m, (a, b) = frames.invert(frame_list[s.frame]), s.box()
+            mid, half = m[:, :3] @ ((a + b) / 2) + m[:, 3], abs(m[:, :3]) @ ((b - a) / 2)
+            lo, hi = np.minimum(lo, mid - half), np.maximum(hi, mid + half)
+        if not (hi >= self.lo).all():
+            return np.zeros(0, int)
+        first = np.clip(np.floor((lo - self.lo) / self.cell), 0, self.dim).astype(int)
+        last = np.clip(np.floor((hi - self.lo) / self.cell) + 1, 0, self.dim).astype(int)
+        x, y, z = (np.arange(a, b) for a, b in zip(first, last))
+        at = ((x[:, None, None] * self.dim[1] + y[:, None]) * self.dim[2] + z).ravel()
+        return at[~self.empty[at]]
 
     def keep(self, pts):
         """The points (inside the stock) that do not lie in such a box."""

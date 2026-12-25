@@ -219,9 +219,32 @@ def distances(sweeps, q, i, j, known):
     z, low, high = q[i, 2], np.minimum(za, zb), np.maximum(za, zb)
     out = np.maximum(rho - cut.radius, np.maximum(low - z, z - high - cut.top - cut.round))
     todo = np.flatnonzero(out < known)
+    if len(todo):                                                   # where the tool itself, beside the point, is as near as that: done
+        real = _beside(sweeps, q[i[todo]], j[todo])
+        done = real <= out[todo] + 1e-9
+        out[todo[done]], todo = real[done], todo[~done]
     if len(todo):
         out[todo] = search(sweeps, q[i[todo]], j[todo])
     return out
+
+
+def _beside(sweeps, q, j):
+    """Distance to the cutter at the place of move j that lies nearest to the point in the plane."""
+    a, b = np.array([s.a for s in sweeps])[j], np.array([s.b for s in sweeps])[j]
+    if sweeps[0].centre is None:
+        d = b - a
+        u = np.clip(((q[:, :2] - a[:, :2]) * d[:, :2]).sum(1) / np.maximum((d[:, :2] ** 2).sum(1), 1e-18), 0, 1)
+        at = a + u[:, None] * d
+    else:
+        c, turn = np.array([s.centre for s in sweeps])[j], np.array([s.turn for s in sweeps])[j]
+        r0, r1 = np.hypot(*(a - c)[:, :2].T), np.hypot(*(b - c)[:, :2].T)
+        start = np.arctan2(a[:, 1] - c[:, 1], a[:, 0] - c[:, 0])
+        u = np.mod((np.arctan2(q[:, 1] - c[:, 1], q[:, 0] - c[:, 0]) - start) * np.sign(turn), 2 * np.pi) / np.abs(turn)
+        ends = np.where(np.hypot(*(q - a)[:, :2].T) <= np.hypot(*(q - b)[:, :2].T), 0.0, 1.0)
+        u = np.where(u <= 1, u, ends)
+        r, ang = r0 + u * (r1 - r0), start + u * turn
+        at = np.stack([c[:, 0] + r * np.cos(ang), c[:, 1] + r * np.sin(ang), a[:, 2] + u * (b[:, 2] - a[:, 2])], 1)
+    return body_distance(sweeps[0].cut, np.hypot(q[:, 0] - at[:, 0], q[:, 1] - at[:, 1]), q[:, 2] - at[:, 2])
 
 
 def search(sweeps, q, j):

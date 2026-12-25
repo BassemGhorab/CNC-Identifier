@@ -43,7 +43,7 @@ class _Path:
         n = 1 if self.plunge else n
         pose = np.stack([np.broadcast_to(k, n + 1) for k in s.pose(np.linspace(0, 1, n + 1))], 1) @ back[:, :3].T + back[:, 3]
         self.lines, self.tip, self.cut, self.side = [pose[:, :2]], pose[:, 2] * side, s.cut, side
-        self.level = np.ptp(self.tip) < 1e-9
+        self.level, self.low, self.high = np.ptp(self.tip) < 1e-9, float(self.tip.min()), float(self.tip.max())
         self.key = (id(s.cut), side, round(float(self.tip[0]), 6)) if self.level and not self.plunge else None
 
 
@@ -91,6 +91,7 @@ def opened(sweeps, frames, stock, section):
             extra.append(float(v))
             last = v
     layers = sorted([*layers, *extra])
+    near = [min(LineString(q).distance(Point(0, 0)) if len(q) > 1 else math.hypot(*q[0]) for q in k.lines) for k in moves]
     print_of, out = {}, []
 
     def ground(n, k, foot, whole):
@@ -108,44 +109,56 @@ def opened(sweeps, frames, stock, section):
                 parts = [LineString(k.lines[0][a:b + 1]).buffer(r, quad_segs=24) for a, b in zip(edges[::2], edges[1::2])]
             print_of[key] = shapely.union_all(parts) if parts else Polygon()
         return print_of[key]
-    last = None
+    last, yes = None, np.ones(1, bool)
     for lo, hi in zip(layers, layers[1:]):
         use = []
         for n, k in enumerate(moves):
             low, high = (lo, hi) if k.side > 0 else (-hi, -lo)      # heights along the tool, up
             rise, _, end = feet[id(k.cut)]
-            if k.plunge:
-                low, high, tip = low - k.tip.min(), high - k.tip.max(), None
-                whole = np.array([low >= -1e-9 and high <= end + 1e-9])
-            elif k.level:
-                low, high = low - k.tip[0], high - k.tip[0]
-                whole = np.array([low >= -1e-9 and high <= end + 1e-9])
+            if low < k.low - 1e-9 or high > k.high + end + 1e-9:
+                continue
+            if k.plunge or k.level:
+                low, whole = low - k.low, yes
             else:
                 under, over = np.maximum(k.tip[:-1], k.tip[1:]), np.minimum(k.tip[:-1], k.tip[1:])
                 whole = (low - under >= -1e-9) & (high - over <= end + 1e-9)
                 low = float((low - under[whole]).min()) if whole.any() else 0.0
-            if whole.any():
+            if whole is yes or whole.any():
                 foot = max(0, int(np.searchsorted(rise, low + 1e-7, side="right")) - 1)       # wider only from the next height on
                 use.append((n, k, foot, whole))
         if not use:
             continue
-        key = frozenset((n, h, w.tobytes()) for n, _, h, w in use)
-        if key != last:
-            last, covered = key, shapely.union_all([ground(n, k, h, w) for n, k, h, w in use])
         # what turning has taken out of this layer already, as rings
         rest = section.intersection(Polygon([(0, lo), (stock.r + 1, lo), (stock.r + 1, hi), (0, hi)]).buffer(-1e-6))
         spans = sorted((g.bounds[0], g.bounds[2]) for g in getattr(rest, "geoms", [rest]) if not g.is_empty)
+        if not spans:
+            continue
         free, at = [], 0.0
         for a, b in spans:
             if a > at + 1e-3:
                 free.append((at, a - 1e-3))
             at = max(at, b)
-        rings = []
-        for a, b in [*free, (at + 1e-3 if at else 0.0, stock.r + 1)]:
-            ring = Point(0, 0).buffer(b, quad_segs=180)
-            rings.append(ring.difference(Point(0, 0).buffer(a / math.cos(math.pi / 360), quad_segs=180)) if a else ring)
-        left = Point(0, 0).buffer(stock.r + 0.5, quad_segs=90).difference(shapely.union_all([covered, *rings]))
-        radius = stock.r + 0.5 if left.is_empty else left.distance(Point(0, 0))
-        if radius > 0.05:
+        rings, radius, touch = None, spans[0][0], set()
+        while True:                                                 # let the circle grow; only moves that reach it can help
+            now = {(n, foot, whole.tobytes()): (n, k, foot, whole) for n, k, foot, whole in use
+                   if near[n] - feet[id(k.cut)][1][foot] <= radius + 1e-6}
+            if now.keys() == touch:
+                break
+            touch = set(now)
+            key = frozenset(touch)
+            if key != last:
+                last, covered = key, shapely.union_all([ground(*v) for v in now.values()])
+            if rings is None:
+                rings = []
+                for a, b in [*free, (at + 1e-3, stock.r + 1)]:
+                    ring = Point(0, 0).buffer(b, quad_segs=180)
+                    rings.append(ring.difference(Point(0, 0).buffer(a / math.cos(math.pi / 360), quad_segs=180)) if a else ring)
+                rings = shapely.union_all(rings)
+            left = Point(0, 0).buffer(stock.r + 0.5, quad_segs=90).difference(shapely.union(covered, rings))
+            grown = stock.r + 0.5 if left.is_empty else left.distance(Point(0, 0))
+            if grown <= radius + 1e-6:
+                break
+            radius = grown
+        if radius > max(0.05, spans[0][0]):
             out.append(Polygon([(0, lo), (radius, lo), (radius, hi), (0, hi)]))
     return shapely.union_all(out)

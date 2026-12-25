@@ -158,21 +158,94 @@ class Corner:
     line: np.ndarray        # (k, 3) points along the edge, chords within 0.001 mm
     half: float             # half the angle between the faces, on the air side
     index: np.ndarray       # where the same points are in Surface.pts
+    shapes: tuple           # the two faces themselves
+    normals: tuple          # of each face along the edge
+    into: tuple             # direction from the edge into each face
 
     def fillet(self, left):
-        """Radius of the fillet that leaves `left` mm in the corner itself."""
+        """Radius of the fillet that leaves `left` mm in the corner itself, if both faces were flat."""
         return left / (1 / math.sin(self.half) - 1)
 
-    def under(self, radius, pts):
-        """Depth of points on the two faces under a fillet of this radius in the corner; 0 beyond its end."""
-        reach = radius / math.tan(self.half)
+    def beside(self, pts):
+        """(distance from the edge, place along it as an index with fraction) of points."""
         a, e = self.line[:-1], np.diff(self.line, axis=0)
-        s = np.full(len(pts), np.inf)
+        s, at = np.full(len(pts), np.inf), np.zeros(len(pts))
         for block in np.array_split(np.arange(len(pts)), len(pts) // 2000 + 1):
             w = pts[block, None] - a
             k = np.clip((w * e).sum(2) / (e ** 2).sum(1), 0, 1)
-            s[block] = np.sqrt(((w - k[..., None] * e) ** 2).sum(2).min(1))
+            d = ((w - k[..., None] * e) ** 2).sum(2)
+            n = d.argmin(1)
+            s[block], at[block] = np.sqrt(d[np.arange(len(n)), n]), n + k[np.arange(len(n)), n]
+        return s, at
+
+    def under(self, radius, pts):
+        """Depth of points on the two faces under such a fillet, if both faces were flat; 0 beyond its end."""
+        reach, (s, _) = radius / math.tan(self.half), self.beside(pts)
         return np.where(s < reach, np.hypot(reach - np.minimum(s, reach), radius) - radius, 0.0)
+
+    def ball(self, k, radius):
+        """(centre, the two points of contact) of the ball that rests on both real faces beside edge point k; None if there is none."""
+        foot, u, v = self.line[k], self.into[0][k], self.normals[0][k]
+        middle = self.normals[0][k] + self.normals[1][k]
+        c = foot + middle / np.linalg.norm(middle) * radius / math.sin(self.half)
+        for _ in range(20):
+            vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*c.tolist())).Vertex()
+            touch = []
+            for shape in self.shapes:
+                q = BRepExtrema_DistShapeShape(vertex, shape).PointOnShape2(1)
+                touch.append(np.array([q.X(), q.Y(), q.Z()]))
+            away = [c - q for q in touch]
+            d = np.array([np.linalg.norm(w) for w in away])
+            if d.min() < 1e-6 or any(w @ n[k] <= 0 for w, n in zip(away, self.normals)):
+                return None                                             # through a face: not on its free side
+            if abs(d - radius).max() < 1e-7:
+                return c, touch
+            slope = np.array([[w @ u, w @ v] for w in away]) / d[:, None]
+            if abs(np.linalg.det(slope)) < 1e-6:
+                return None
+            step = np.linalg.solve(slope, radius - d)
+            c = c + step[0] * u + step[1] * v
+        return None
+
+    def rests(self, radius):
+        """What such a ball leaves, all along the edge: rows (index, depth at the edge, centre and ends of contact seen from it)."""
+        rows = []
+        for k in np.unique(np.linspace(0, len(self.line) - 1, 17).astype(int)):
+            found = self.ball(k, radius)
+            if found is None:
+                return None
+            c, touch = found
+            w = c - self.line[k]
+            rows.append([k, np.linalg.norm(w) - radius, w @ self.into[0][k], w @ self.normals[0][k],
+                         *((q - self.line[k]) @ t[k] for q, t in zip(touch, self.into))])
+        return np.array(rows)
+
+    def accept(self, left, limit, slack):
+        """Radius of the ball that leaves `left` mm along the edge, if it is `limit` or less, else None."""
+        most = self.rests(limit)
+        if most is None or (left - slack > np.interp(np.arange(len(left)), most[:, 0], most[:, 1])).any():
+            return None
+        k, lo, hi = int(left.argmax()), 0.0, limit
+        for _ in range(12):
+            mid = (lo + hi) / 2
+            found = self.ball(k, mid)
+            leaves = np.linalg.norm(found[0] - self.line[k]) - mid if found else math.inf
+            lo, hi = (mid, hi) if leaves < left[k] else (lo, mid)
+        return hi
+
+    def allowed(self, radius, pts, face):
+        """How much a ball of this radius leaves on points of the two faces: none beyond the point where it touches the face."""
+        rows, (_, at) = self.rests(radius), self.beside(pts)
+        if rows is None:
+            return np.zeros(len(pts))
+        n = np.minimum(at.astype(int), len(self.line) - 2)
+        along = lambda x: x[n] + (at - n)[:, None] * (x[n + 1] - x[n])
+        foot, a, b, *ends = along(self.line), *(np.interp(at, rows[:, 0], rows[:, i]) for i in (2, 3, 4, 5))
+        depth = np.linalg.norm(pts - foot - a[:, None] * along(self.into[0]) - b[:, None] * along(self.normals[0]), axis=1) - radius
+        short = np.zeros(len(pts), bool)
+        for k, t, end in zip(self.faces, self.into, ends):
+            short |= (face == k) & (((pts - foot) * along(t)).sum(1) < end + 1e-6)
+        return np.where(short, np.maximum(depth, 0), 0.0)
 
     def length(self):
         return float(np.linalg.norm(np.diff(self.line, axis=0), axis=1).sum())
@@ -258,15 +331,16 @@ def sample(shape, faces, target=None, least=300, seed=1):
     for pair in edges.values():
         if len(pair) != 2:
             continue
-        (i, (p, n1, into)), (j, (q, n2, _)) = pair
+        (i, (p, n1, into)), (j, (q, n2, other)) = pair
         if np.linalg.norm(p[0] - q[0]) > 1e-3 and np.linalg.norm(p[0] - q[-1]) < 1e-3:
-            q, n2 = q[::-1], n2[::-1]
+            q, n2, other = q[::-1], n2[::-1], other[::-1]
         climb = np.median((into * n2).sum(1))           # > 0: face i climbs out of the material of face j
         if abs(climb) < 0.05:
             continue
         if climb > 0:
             bend = math.acos(max(-1.0, min(1.0, float(np.median((n1 * n2).sum(1))))))
-            corners.append(Corner((i, j), p, (math.pi - bend) / 2, np.arange(count, count + len(p))))
+            corners.append(Corner((i, j), p, (math.pi - bend) / 2, np.arange(count, count + len(p)),
+                                  (faces[ids[i]], faces[ids[j]]), (n1, n2), (into, other)))
         for k, normals in ((i, n1), (j, n2)):
             rows.append(np.hstack([p, normals]))
             index.append(np.full(len(p), k))

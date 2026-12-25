@@ -320,6 +320,93 @@ def test_bigger_fillets_and_thin_layers_fail_at_a_sharp_corner():
         assert not v["passed"] and not feature(v, "F2")["passed"] and feature(v, "F2")["uncut"] == pytest.approx(0.25, abs=0.1), corner
 
 
+def v_groove(opening, bends):
+    """(solid, half-section, one wall) of a V turned into a 24 mm bar down to radius 10 at Z-20. A wall is flat (0) or an arc:
+    bends > 0 hollow, < 0 round, with that radius."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
+    from OCP.GC import GC_MakeArcOfCircle
+    from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+    walls = []
+    for side, bend in zip((1, -1), bends):                          # from the corner outwards
+        h = math.radians(opening / 2)
+        out, air = np.array([math.cos(h), side * math.sin(h)]), np.array([math.sin(h), -side * math.cos(h)])
+        t = np.linspace(0, 1, 400)
+        if bend:
+            pts = [np.array([10, -20]) + abs(bend) * (math.sin(a) * out + math.copysign(1 - math.cos(a), bend) * air) for a in t]
+        else:
+            pts = [np.array([10, -20]) + 12 * a * out for a in t]
+        n = next(k for k, q in enumerate(pts) if q[0] >= 12)
+        lo, hi = t[n - 1], t[n]
+        f = lambda a: (np.array([10, -20]) + (abs(bend) * (math.sin(a) * out + math.copysign(1 - math.cos(a), bend) * air) if bend else 12 * a * out))
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if f(mid)[0] >= 12 else (mid, hi)
+        walls.append([f(a) for a in np.linspace(0, hi, 200)])
+    up, down = walls
+    pnt = lambda q: gp_Pnt(float(q[0]), 0, float(q[1]))
+    wire, seg = BRepBuilderAPI_MakeWire(), lambda a, b: BRepBuilderAPI_MakeEdge(pnt(a), pnt(b)).Edge()
+    curve = lambda w, bend: (BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(pnt(w[0]), pnt(w[100]), pnt(w[-1])).Value()).Edge() if bend else seg(w[0], w[-1]))
+    for e in (seg((0, 0), (12, 0)), seg((12, 0), up[-1]), curve(up[::-1] if not bends[0] else up, bends[0]), curve(down, bends[1]),
+              seg(down[-1], (12, -40)), seg((12, -40), (0, -40)), seg((0, -40), (0, 0))):
+        wire.Add(e)
+    solid = BRepPrimAPI_MakeRevol(BRepBuilderAPI_MakeFace(wire.Wire()).Face(), gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))).Shape()
+    return solid, shapely.Polygon([(-9, 5), (12, 5), *up[::-1], *down[1:], (12, -45), (-9, -45)]), shapely.LineString(up)
+
+
+@pytest.mark.parametrize("bends", [(0, 0), (16, 0), (-20, 16)])
+@pytest.mark.parametrize("opening", [40, 53, 90, 120])
+def test_corner_fillet_between_real_faces(opening, bends):
+    solid, section, wall = v_groove(opening, bends)
+    part = as_part("vee", solid)
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+
+    def run(nose, shape=section):
+        ring = np.array(shape.buffer(nose, quad_segs=90).exterior.coords)
+        path = shapely.line_merge(shapely.LineString(np.vstack([ring[:-1], ring])).intersection(shapely.box(9, -30, 14, -10)))
+        pts = np.array(max(getattr(path, "geoms", [path]), key=lambda g: g.length).coords) - nose
+        pts = pts[::-1] if pts[0][1] < pts[-1][1] else pts
+        tool = {**DNMG, "nose_r": nose, "insert_angle": 20, "lead_angle": 80, "edge_len": 9}
+        return verify.run(part, feats, program({"form": "round_bar", "dia": 24, "z": [0, -40]}, {1: c.frames.IDENTITY}, {1: tool}, [
+            (1, 1, 1, "turn", "od_finish", ["F1"], [rapid(20, 0, 5), rapid(20, 0, pts[0][1]), *[line(x, 0, z) for x, z in pts.tolist()], rapid(20, 0, pts[-1][1]),
+                                                  rapid(20, 0, 5)])]))
+    v = run(0.4)
+    assert v["passed"], v
+    assert [k["radius"] for k in v["corners"]] == [pytest.approx(0.4, abs=0.004)] and v["uncut"]["max"] < 0.005
+    assert run(0.2)["passed"]
+    for nose in (0.5, 0.8):
+        v = run(nose)
+        assert v["safe"] and not v["passed"] and not v["corners"], nose
+    v = run(0.4, section.union(wall.buffer(0.15)))                  # a layer left on one wall
+    assert v["safe"] and not v["passed"] and v["uncut"]["max"] > 0.14
+
+
+def test_corner_cut_short_by_a_hexagon():
+    """Only slivers of the turned corner are left between the flats: the same 0.4 fillet, though the edge itself shows less of it."""
+    ways = [(math.cos(math.radians(60 * k)), math.sin(math.radians(60 * k)), 0.0) for k in range(6)]
+    solid = cad.cut(cad.turned([(0, 0), (8, 0), (8, -20), (12, -20), (12, -40), (0, -40)]),
+                    *[cad.prism([(-11, -20), (10, -20), (10, 20), (-11, 20)], tuple(7 * v for v in w[:2]) + (-10,), (0, 0, -1), w, 9) for w in ways])
+    part = as_part("hex", cad.clean(solid))
+    feats = features(part, F1=lambda p: p[:, 2] < 9)
+
+    def run(nose):
+        tools = {1: {**DNMG, "nose_r": nose}, 2: {"kind": "end_mill", "dia": 10, "corner_r": 0, "flute_len": 22}}
+        ops = [(1, 1, 1, "turn", "od_finish", ["F1"], finish([(8, 0), (8, -20), (12, -20), (12, -45)], 12, r=nose))]
+        for n, w in enumerate(ways, 2):
+            plane = c.frames.plane_for([-v for v in w])
+            to = lambda along, z: c.frames.point(c.frames.plane_from_setup(plane), np.array(w) * 7 + along * np.array([-w[1], w[0], 0]) + [0, 0, z]).tolist()
+            moves = []
+            for z in (-3, -9, -15):
+                a, b = to(-20, z), to(20, z)
+                moves += [rapid(*a[:2], 40), rapid(*a), line(*b), rapid(*b[:2], 40)]
+            ops.append((n, 1, 2, "mill", "contour_finish", ["F1"], moves, plane))
+        return verify.run(part, feats, program({"form": "round_bar", "dia": 24, "z": [0, -40]}, {1: c.frames.IDENTITY}, tools, ops))
+    v = run(0.4)
+    assert v["passed"] and len(v["corners"]) == 6 and all(k["radius"] == pytest.approx(0.4, abs=0.01) for k in v["corners"]), v
+    v = run(0.6)
+    assert v["safe"] and not v["passed"]
+
+
 def test_a_radius_in_the_design_gets_no_allowance():
     part, feats, rec = pin()
     sharp = [rapid(20, 0, 5), rapid(7 - K, 0, 2), line(9 - K, 0, 0), line(10, 0, -1 - K), line(10, 0, -19.1), line(10.9, 0, -20),

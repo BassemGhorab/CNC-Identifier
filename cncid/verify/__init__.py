@@ -104,11 +104,20 @@ def _corners(surf, uncut, tol):
     out = []
     for corner in surf.corners:
         left = uncut[corner.index]
-        radius = corner.fillet(float(left.max()) - 0.002)              # 0.002: rounded coordinates
-        if left.max() > tol[list(corner.faces)].min() and radius <= FILLET:
-            radius = min(FILLET, corner.fillet(float(left.max())))
+        if not tol[list(corner.faces)].min() < left.max() < 5:
+            continue
+        radius = corner.accept(left, FILLET, 0.002)                     # 0.002: rounded coordinates
+        if radius:
             idx = np.flatnonzero(np.isin(surf.face, corner.faces) & (uncut > 1e-3))
-            out.append((corner, radius, idx[uncut[idx] <= corner.under(radius, surf.pts[idx]) + 0.004]))
+            idx = idx[corner.beside(surf.pts[idx])[0] < 5]
+            fits = lambda r: uncut[idx] <= corner.allowed(r, surf.pts[idx], surf.face[idx]) + 0.004
+            inside = fits(FILLET)
+            # at a short edge, cut off by milling, the edge shows less than the radius that was left: ask the faces as well
+            for more in (radius, *(k * FILLET for k in (.25, .375, .5, .625, .75, .875)), FILLET):
+                if more >= radius and (more == FILLET or fits(more)[inside].all()):
+                    radius = more
+                    break
+            out.append((corner, radius, idx[inside]))
     return out
 
 
