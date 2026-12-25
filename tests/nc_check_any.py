@@ -232,14 +232,14 @@ def insert(t, x, z):
     sx, r = t["tip"][0], t.get("nose_r", 0.0)
     if "width" in t:
         r = min(r, t["width"] / 2 - 1e-4)                       # a full round one would shrink to nothing
-    if "width" in t:
         up = -sx * (t.get("max_depth", 5) + 0.2)
         return shapely.box(min(x, x + up), z, max(x, x + up), z + t["width"]).buffer(-r).buffer(r)
-    cx, cz, parts = x - sx * r, z + r, []
+    sz = t["tip"][1]                                           # +1: a left-hand tool, the mirror image
+    cx, cz, parts = x - sx * r, z - sz * r, []
     for a in (None, t["lead_angle"], t["lead_angle"] + t["insert_angle"]):
         e = 0 if a is None else 0.85 * t["edge_len"]
         a = math.radians(a or 0)
-        parts.append(shapely.Point(cx - sx * e * math.sin(a), cz - e * math.cos(a)).buffer(max(r, 1e-3), 48))
+        parts.append(shapely.Point(cx - sx * e * math.sin(a), cz + sz * e * math.cos(a)).buffer(max(r, 1e-3), 48))
     return shapely.union_all(parts).convex_hull
 
 

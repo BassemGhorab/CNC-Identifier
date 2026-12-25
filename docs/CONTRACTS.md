@@ -119,7 +119,7 @@ One JSON record per line: `program`, every `setup`, every `tool`, then operation
 |---|---|
 | End mill, bull mill, ball mill, face mill | centre of the lowest point, on the axis |
 | Drill, spot drill, centre drill, tap, reamer | the very tip |
-| Turning insert | the imaginary sharp corner. Nose centre = `p - nose_r * tip`, as `(x, z)`; `tip` is `[-1, -1]` for an outside tool feeding to -Z, `[1, -1]` for a boring bar |
+| Turning insert | the imaginary sharp corner. Nose centre = `p - nose_r * tip`, as `(x, z)`; `tip` is `[-1, -1]` for an outside tool feeding to -Z, `[-1, 1]` for a left-hand one feeding to +Z (`info.hand: left` in the plan), `[1, -1]` for a boring bar |
 | Grooving insert | the cutting corner on the -Z side: `tip` `[-1, -1]` outside, `[1, -1]` inside. The insert spans `z` to `z + width` |
 
 ## 8. verify.json
