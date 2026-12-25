@@ -79,7 +79,7 @@ def toolpath(part, features, plan, tools, solid=None):
 ROUNDS = 3                                                  # how often the Planner may look for another way
 
 
-def attempt(stp, axis, material, tap):
+def attempt(stp, axis, material, tap, say=lambda text: None):
     """Every stage in memory, for one orientation.
 
     When an operation gets no tool or no toolpath, the Planner is told and plans again another way; the round that loses
@@ -103,7 +103,8 @@ def attempt(stp, axis, material, tap):
         return {**r, "verify": c.check("verify", verify.run(solid, feats, r["cnci"]))}
 
     avoid, best = [], None
-    for _ in range(ROUNDS):
+    for k in range(ROUNDS):
+        say(f"planning and cutting paths, round {k + 1}")
         try:
             new, r = round_of(avoid)
         except Exception:                                   # a refusal or a fault of ours: the same here
@@ -116,10 +117,12 @@ def attempt(stp, axis, material, tap):
         if not lost or all(e in avoid for e in new):
             break
         avoid = avoid + new
+    say("simulating")
     result = judged(best[1])
     if not result["verify"]["passed"]:                      # what only the simulation could see gets another way too
         seen = planning.leftovers(result["plan"], result["verify"])
         if any(e not in avoid for e in seen):
+            say("material is left: trying another way")
             try:
                 other = judged(round_of(avoid + seen)[1])
             except Exception:
@@ -133,12 +136,13 @@ def _rank(r):
     return v["passed"], v["safe"], -v["uncut"]["volume"]
 
 
-def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
+def run(stp, out, material="aluminium", axis=None, force=False, tap=False, say=lambda text: None):
     """Convert one .stp file; writes every stage's file into `out` and returns them all in a dict.
 
     If the first orientation leaves material, the runner-up of the Geometry stage is tried too and the better result kept.
     G-code is written when the simulation passes. When it is safe (no gouge, no collision) but leaves material that no
-    tool or stage could remove, the files are named _INCOMPLETE. Anything else gets no G-code unless `force` is set."""
+    tool or stage could remove, the files are named _INCOMPLETE. Anything else gets no G-code unless `force` is set.
+    `say` is told what is being done, since a part with many curved surfaces can take several minutes."""
     from . import geometry, output
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -148,7 +152,7 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
         old.unlink(missing_ok=True)                         # never leave G-code of an earlier run beside a failed one
     result, trouble = None, None
     try:
-        result = attempt(stp, axis, material, tap)
+        result = attempt(stp, axis, material, tap, say)
     except Exception as e:
         if axis is not None:
             raise
@@ -157,8 +161,9 @@ def run(stp, out, material="aluminium", axis=None, force=False, tap=False):
         first = (result["part"] if result else geometry.load(stp).data)["orientation"]
         other, second = None, first.get("runner_up")
         if second:
+            say("not complete this way up: trying the second choice of the main axis")
             try:
-                other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap)
+                other = attempt(stp, ",".join(repr(float(x)) for x in second["axis_in_file"]), material, tap, say)
             except Exception:
                 pass                                        # the first orientation stands
         if other and (result is None or _rank(other) > _rank(result)):
