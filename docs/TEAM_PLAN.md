@@ -101,7 +101,10 @@ run unseen on frozen code: 6 right, 6 not (4 unfinished, 2 faults in the program
 material now. Because hand-made parts keep finding new gaps, `tests/random_parts.py` generates them by the hundred. On commit 3ba9938 the
 Lead's count on 200 untouched seeds (1001-1200) gave 197 complete, 3 safe but incomplete, none unsafe. Exam 5 (P, 16 parts,
 sealed, same commit): 11 right, 5 unfinished, none unsafe with G-code; one unsafe plan was stopped by the Verifier.
-Exams 1 to 5 are open to everyone; the next one is not.
+On 150 untouched seeds of the harder generator (2001-2150, commit 1b4e75a) 135 were complete, 15 safe but incomplete, none
+unsafe; the independent check agreed on all 135. Exam 6 (Q, 16 parts, sealed, same commit): only 9 right, one crash, one sound
+file refused. So 40 more realistic parts were drawn for development, R and S, and run once before anyone saw them.
+Exams 1 to 6 and set S are open to everyone; set R until the Lead opens it, and the last exam, are not.
 
 ## 3. The contracts
 
