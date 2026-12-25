@@ -104,7 +104,15 @@ sealed, same commit): 11 right, 5 unfinished, none unsafe with G-code; one unsaf
 On 150 untouched seeds of the harder generator (2001-2150, commit 1b4e75a) 135 were complete, 15 safe but incomplete, none
 unsafe; the independent check agreed on all 135. Exam 6 (Q, 16 parts, sealed, same commit): only 9 right, one crash, one sound
 file refused. So 40 more realistic parts were drawn for development, R and S, and run once before anyone saw them.
-Exams 1 to 6 and set S are open to everyone; set R until the Lead opens it, and the last exam, are not.
+On first sight 24 of these 40 came out as expected.
+Exam 7 (T, 16 parts, sealed, commit 845715c): 9 right; one unsafe plan was stopped by the Verifier. It led to dovetails, inch drills and
+several rules. Acceptance test (U, 16 parts, sealed, commit beb084b): 11 right, one plan stopped by the Verifier. On the same commit
+136 of 150 untouched seeds (2201-2350) were complete and 14 safe but incomplete; the independent check agreed on all 136.
+
+**Final state** (commit 6aadf7c): of all 158 parts 148 are complete and 10 safe but incomplete: seven for sharp inner corners, two for
+a keyway in a bore, one for a bore 37 diameters deep. On 100 untouched seeds (2351-2450) 92 are complete, 7 safe but incomplete, and one
+(2361, a groove 0.04 mm deeper than the insert reaches) was stopped by the Verifier. The independent check agrees on every
+complete part. All parts are open now; a further exam needs new ones.
 
 ## 3. The contracts
 

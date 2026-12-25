@@ -16,7 +16,7 @@ pip install -r requirements.txt
 python -m cncid samples/parts/T01_motor_shaft.stp -o out/shaft
 ```
 
-Most parts take 5 to 30 seconds, some with many curved surfaces several minutes. The output folder then holds:
+Half the parts take less than 10 seconds; some with many curved surfaces take several minutes. The output folder then holds:
 
 | File | What it is |
 |---|---|
@@ -51,9 +51,17 @@ text: put in the tools you own.
 
 ## How well it works
 
-On 126 realistic parts that were open during development, 119 come out complete and 7 safe but incomplete, none unsafe. On
-unseen parts it does less well: 9 of 16 ordinary parts drawn by someone who had not seen the program came out as they should
-in the last sealed exam. The final count is under way. All results are in [docs/TEAM_PLAN.md](docs/TEAM_PLAN.md).
+| Parts | Complete | Safe but incomplete | Stopped by the simulation |
+|---|---|---|---|
+| 158 realistic parts (shafts, brackets, housings, valves ...), all known during development | 148 | 10 | 0 |
+| 100 new computer-generated parts, never seen before | 92 | 7 | 1 |
+
+On **ordinary parts it has never seen** expect less. In the last test, 16 parts drawn by someone who had not seen the program,
+11 came out as they should at the first try, and 9 of 16 in each of the two tests before. The misses were then mended, so they
+are in the first row now, but the next new part may well bring up something else. No unsafe G-code was written in any of these
+tests: what does not work ends as an incomplete program with a list of what is left, or without G-code.
+
+A second, independent check, which follows the finished G-code with the tool sizes and compares with the `.stp`, agrees with the result on all complete parts.
 
 ## What it cannot do
 
@@ -87,6 +95,6 @@ python -m pytest -q -n 4
 python tests/nc_check_any.py part.stp out/part
 ```
 
-The second one is an independent check that reads only the G-code and the `.stp`.
+The second one is an independent check: it follows the G-code and compares with the `.stp`.
 
 ![The sample parts](docs/samples.png)
